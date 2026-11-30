@@ -218,6 +218,136 @@
             </el-table-column>
           </el-table>
         </el-tab-pane>
+      <el-tab-pane label="知识来源" name="sources">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-select v-model="sourceStatus" style="width: 140px" @change="loadSources">
+                <el-option label="全部" value="all" />
+                <el-option label="草稿" value="draft" />
+                <el-option label="启用" value="active" />
+                <el-option label="停用" value="disabled" />
+                <el-option label="隔离" value="quarantined" />
+              </el-select>
+              <el-input v-model="sourceSearch" clearable placeholder="筛选名称 / URL" style="width: 220px" />
+              <el-button type="primary" :loading="loading.sources" @click="loadSources">刷新</el-button>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button v-if="canManage" type="primary" @click="openSourceDialog">新建来源</el-button>
+            </div>
+          </div>
+
+          <el-table v-loading="loading.sources" :data="filteredSources" stripe empty-text="暂无知识来源">
+            <el-table-column label="来源" min-width="260">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.name || row.canonical_url }}</span>
+                  <span class="netops-device-sub">{{ row.canonical_url }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="类型" min-width="150">
+              <template #default="{ row }">
+                <span>{{ registryTypeLabel(row.source_type) }}</span>
+                <span class="netops-device-sub">{{ row.source_kind || '-' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="厂商 / 平台" min-width="150">
+              <template #default="{ row }">
+                <span>{{ row.metadata?.vendor || '-' }}</span>
+                <span class="netops-device-sub">{{ row.metadata?.platform_code || '-' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="statusTagType(row.status)">{{ statusLabel(row.status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="校验" width="110">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.validation_status === 'valid' ? 'success' : row.validation_status === 'invalid' ? 'danger' : 'info'">
+                  {{ row.validation_status === 'valid' ? '通过' : row.validation_status === 'invalid' ? '未通过' : '待校验' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="更新时间" min-width="160">
+              <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
+            </el-table-column>
+            <el-table-column label="操作" width="250" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="sourceAction(row, 'validate')">校验</el-button>
+                <el-button v-if="canManage && row.status !== 'active'" link type="primary" size="small" @click="sourceAction(row, 'enable')">启用</el-button>
+                <el-button v-if="canManage && row.status === 'active'" link type="warning" size="small" @click="sourceAction(row, 'disable')">停用</el-button>
+                <el-button v-if="canManage" link type="danger" size="small" @click="sourceAction(row, 'delete')">删除</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane label="产品目录" name="catalog">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-input v-model="catalogSearch" clearable placeholder="搜索厂商 / 系列 / 型号" style="width: 240px" @keyup.enter="loadCatalog" />
+              <el-select v-model="catalogStatus" style="width: 130px" @change="loadCatalog">
+                <el-option label="全部" value="all" />
+                <el-option label="启用" value="active" />
+                <el-option label="草稿" value="draft" />
+                <el-option label="停用" value="disabled" />
+              </el-select>
+              <el-button type="primary" :loading="loading.catalog" @click="loadCatalog">查询</el-button>
+              <el-input v-model="aliasQuery" clearable placeholder="型号别名解析，如 S5735" style="width: 220px" @keyup.enter="resolveAlias" />
+              <el-button :loading="loading.alias" @click="resolveAlias">解析</el-button>
+            </div>
+          </div>
+
+          <el-alert
+            v-if="aliasResult.length"
+            class="netops-knowledge-job"
+            type="success"
+            :closable="true"
+            show-icon
+            :title="`别名解析命中 ${aliasResult.length} 个型号`"
+            @close="aliasResult = []"
+          >
+            <div class="netops-tag-row">
+              <el-tag v-for="item in aliasResult" :key="item.product_model_id || item.model_code" size="small">
+                {{ item.model?.vendor_name || item.model?.vendor_id }} {{ item.model?.series_name || '' }} {{ item.model?.model_code || '' }}
+              </el-tag>
+            </div>
+          </el-alert>
+
+          <el-table v-loading="loading.catalog" :data="catalog.items" stripe empty-text="没有匹配的产品型号">
+            <el-table-column label="厂商" min-width="120">
+              <template #default="{ row }">{{ row.vendor_name || row.vendor_id }}</template>
+            </el-table-column>
+            <el-table-column label="系列 / 型号" min-width="220">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.display_name || row.model_code }}</span>
+                  <span class="netops-device-sub">{{ row.family_name || row.family_code }} / {{ row.series_name || row.series_code }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="软件范围" min-width="180">
+              <template #default="{ row }">
+                <span>{{ row.software_scope?.os_family || '-' }}</span>
+                <span class="netops-device-sub">{{ row.software_scope?.primary_version || row.software_scope?.software_train || '-' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="来源" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.mutable ? 'success' : 'info'">{{ row.mutable ? '自定义' : '官方' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="statusTagType(row.status)">{{ statusLabel(row.status) }}</el-tag>
+              </template>
+            </el-table-column>
+          </el-table>
+          <div class="netops-knowledge-pager">
+            <span class="netops-device-sub">共 {{ catalog.total }} 个型号；目录 {{ catalog.collectionKind || '-' }}</span>
+          </div>
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -357,6 +487,45 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="sourceDialog.visible" title="新建知识来源" width="560px">
+      <el-form label-width="110px">
+        <el-form-item label="名称" required>
+          <el-input v-model="sourceDialog.name" maxlength="256" placeholder="来源名称" />
+        </el-form-item>
+        <el-form-item label="URL" required>
+          <el-input v-model="sourceDialog.canonicalUrl" maxlength="500" placeholder="https://..." />
+        </el-form-item>
+        <el-form-item label="来源类型">
+          <el-select v-model="sourceDialog.sourceType" style="width: 100%">
+            <el-option label="厂商官网" value="official_vendor" />
+            <el-option label="官方产品资料" value="official_product" />
+            <el-option label="企业资料" value="enterprise" />
+            <el-option label="内部资料" value="internal" />
+            <el-option label="用户上传" value="user_upload" />
+            <el-option label="API 来源" value="api" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="信任级别">
+          <el-select v-model="sourceDialog.trustLevel" style="width: 100%">
+            <el-option label="官方" value="official" />
+            <el-option label="已复核" value="reviewed" />
+            <el-option label="内部" value="internal" />
+            <el-option label="未验证" value="untrusted" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="厂商">
+          <el-input v-model="sourceDialog.vendor" maxlength="128" placeholder="可选，如 Huawei" />
+        </el-form-item>
+        <el-form-item label="平台编码">
+          <el-input v-model="sourceDialog.platform" maxlength="128" placeholder="可选，如 huawei_vrp" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="sourceDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="sourceDialog.saving" @click="submitSource">创建</el-button>
+      </template>
+    </el-dialog>
+
     <input ref="fileInputRef" type="file" accept=".zip,application/zip" hidden @change="onImportFile" />
   </div>
 </template>
@@ -371,6 +540,11 @@ import {
   createKnowledgeDirectory,
   deleteKnowledgeDirectory,
   exportKnowledgeDocuments,
+  createKnowledgeSource,
+  deleteKnowledgeSource,
+  disableKnowledgeSource,
+  enableKnowledgeSource,
+  getKnowledgeCatalog,
   getKnowledgeDocument,
   getKnowledgeReindexJob,
   getKnowledgeStats,
@@ -378,14 +552,24 @@ import {
   listKnowledgeBases,
   listKnowledgeDirectories,
   listKnowledgeDocuments,
+  listKnowledgeSources,
   performKnowledgeDocumentAction,
   reindexKnowledgeDocument,
   renameKnowledgeDirectory,
+  resolveKnowledgeCatalogAlias,
+  validateKnowledgeSource,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
 const canManage = computed(() => authStore.hasPermission('netops.knowledge.manage'))
+const filteredSources = computed(() => {
+  const needle = sourceSearch.value.trim().toLowerCase()
+  if (!needle) return sources.items
+  return sources.items.filter((item) =>
+    `${item.name || ''} ${item.canonical_url || ''}`.toLowerCase().includes(needle)
+  )
+})
 const reindexJobType = computed(() => {
   const status = String(reindexJob.status || '').toLowerCase()
   if (status === 'completed') return reindexJob.errors?.length ? 'warning' : 'success'
@@ -408,7 +592,7 @@ const activeTab = ref('documents')
 const exporting = ref(false)
 const importing = ref(false)
 const fileInputRef = ref(null)
-const loading = reactive({ stats: false, documents: false, directories: false, bases: false })
+const loading = reactive({ stats: false, documents: false, directories: false, bases: false, sources: false, catalog: false, alias: false })
 const reindexJob = reactive({ id: '', status: '', operation: '', processed: 0, total: 0, progress_percent: 0, errors: [] })
 let reindexTimer = null
 
@@ -418,6 +602,24 @@ const documents = reactive({ items: [], total: 0, page: 1, pageSize: 20 })
 const selectedDocuments = ref([])
 const directories = reactive({ items: [], total: 0 })
 const bases = reactive({ items: [] })
+const sources = reactive({ items: [] })
+const sourceStatus = ref('all')
+const sourceSearch = ref('')
+const catalog = reactive({ items: [], total: 0, collectionKind: '' })
+const catalogSearch = ref('')
+const catalogStatus = ref('all')
+const aliasQuery = ref('')
+const aliasResult = ref([])
+const sourceDialog = reactive({
+  visible: false,
+  saving: false,
+  name: '',
+  canonicalUrl: '',
+  sourceType: 'official_vendor',
+  trustLevel: 'official',
+  vendor: '',
+  platform: '',
+})
 
 const detail = reactive({ visible: false, loading: false, tab: 'chunks', document: null })
 const directoryDialog = reactive({
@@ -460,6 +662,17 @@ function statusTagType(value) {
 }
 function sourceTypeLabel(value) {
   const map = { user_document: '用户文档', sample: '样例数据', 'kb_import': '知识库导入' }
+  return map[String(value || '')] || value || '-'
+}
+function registryTypeLabel(value) {
+  const map = {
+    official_vendor: '厂商官网',
+    official_product: '官方产品资料',
+    enterprise: '企业资料',
+    internal: '内部资料',
+    user_upload: '用户上传',
+    api: 'API 来源',
+  }
   return map[String(value || '')] || value || '-'
 }
 function trustLabel(value) {
@@ -563,13 +776,152 @@ async function loadBases() {
   }
 }
 
+async function loadSources() {
+  loading.sources = true
+  try {
+    const data = await listKnowledgeSources({ status: sourceStatus.value })
+    sources.items = Array.isArray(data?.items) ? data.items : []
+  } catch (error) {
+    sources.items = []
+  } finally {
+    loading.sources = false
+  }
+}
+
+async function loadCatalog() {
+  loading.catalog = true
+  try {
+    const data = await getKnowledgeCatalog({
+      search: catalogSearch.value.trim(),
+      status: catalogStatus.value,
+    })
+    catalog.items = Array.isArray(data?.items) ? data.items : []
+    catalog.total = Number(data?.total || 0)
+    catalog.collectionKind = data?.collection_kind || ''
+  } catch (error) {
+    catalog.items = []
+    catalog.total = 0
+  } finally {
+    loading.catalog = false
+  }
+}
+
+async function resolveAlias() {
+  const query = aliasQuery.value.trim()
+  if (!query) {
+    ElMessage.warning('请输入型号或别名')
+    return
+  }
+  loading.alias = true
+  try {
+    const data = await resolveKnowledgeCatalogAlias({ query, limit: 10 })
+    aliasResult.value = Array.isArray(data?.candidates) ? data.candidates : []
+    if (!aliasResult.value.length) ElMessage.info('未匹配到产品型号')
+  } catch (error) {
+    aliasResult.value = []
+  } finally {
+    loading.alias = false
+  }
+}
+
+function openSourceDialog() {
+  Object.assign(sourceDialog, {
+    visible: true,
+    saving: false,
+    name: '',
+    canonicalUrl: '',
+    sourceType: 'official_vendor',
+    trustLevel: 'official',
+    vendor: '',
+    platform: '',
+  })
+}
+
+async function submitSource() {
+  const name = sourceDialog.name.trim()
+  const canonicalUrl = sourceDialog.canonicalUrl.trim()
+  if (!name || !canonicalUrl) {
+    ElMessage.warning('请填写名称与 URL')
+    return
+  }
+  const metadata = {}
+  if (sourceDialog.vendor.trim()) metadata.vendor = sourceDialog.vendor.trim()
+  if (sourceDialog.platform.trim()) metadata.platform_code = sourceDialog.platform.trim()
+  sourceDialog.saving = true
+  try {
+    await createKnowledgeSource({
+      name,
+      canonical_url: canonicalUrl,
+      source_type: sourceDialog.sourceType,
+      trust_level: sourceDialog.trustLevel,
+      metadata,
+    })
+    sourceDialog.visible = false
+    ElMessage.success('来源已创建，请先校验再启用')
+    await loadSources()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    sourceDialog.saving = false
+  }
+}
+
+async function sourceAction(row, action) {
+  if (action === 'validate') {
+    try {
+      const result = await validateKnowledgeSource(row.id)
+      if (result?.valid) ElMessage.success('校验通过')
+      else ElMessage.warning((result?.reasons || []).join('；') || '校验未通过')
+      await loadSources()
+    } catch (error) {
+      // 错误提示由请求层统一处理
+    }
+    return
+  }
+  if (action === 'enable') {
+    try {
+      await enableKnowledgeSource(row.id)
+      ElMessage.success('来源已启用')
+      await loadSources()
+    } catch (error) {
+      // 错误提示由请求层统一处理
+    }
+    return
+  }
+  const label = action === 'disable' ? '停用' : '删除'
+  try {
+    await ElMessageBox.confirm(`确认${label}来源「${row.name || row.canonical_url}」？文档会保留。`, `${label}确认`, {
+      type: 'warning',
+    })
+  } catch (error) {
+    return
+  }
+  try {
+    if (action === 'disable') await disableKnowledgeSource(row.id, { reason: '页面停用' })
+    else await deleteKnowledgeSource(row.id)
+    ElMessage.success(`已${label}`)
+    await loadSources()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  }
+}
+
 async function refreshAll() {
-  await Promise.all([loadStats(), loadDocuments(), loadDirectories(), loadBases()])
+  await Promise.all([
+    loadStats(),
+    loadDocuments(),
+    loadDirectories(),
+    loadBases(),
+    loadSources(),
+    loadCatalog(),
+  ])
 }
 
 function onTabChange() {
   if (activeTab.value === 'directories' && !directories.items.length) loadDirectories()
   if (activeTab.value === 'bases' && !bases.items.length) loadBases()
+  if (activeTab.value === 'sources' && !sources.items.length) loadSources()
+  if (activeTab.value === 'catalog' && !catalog.items.length) loadCatalog()
 }
 
 async function openDocument(row) {

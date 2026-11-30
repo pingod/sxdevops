@@ -10,7 +10,7 @@ from django.urls import reverse
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
-from netops.knowledge import services
+from netops.knowledge import catalog, services, sources
 from netops.knowledge.urls import router
 from netops.knowledge.views import (
     KnowledgeBaseViewSet,
@@ -32,6 +32,8 @@ class KnowledgeRouteTests(SimpleTestCase):
                 'knowledge/directories',
                 'knowledge/documents',
                 'knowledge/reindex-jobs',
+                'knowledge/sources',
+                'knowledge/catalog',
             },
         )
 
@@ -82,6 +84,22 @@ class KnowledgeRouteTests(SimpleTestCase):
         self.assertEqual(
             reverse('netops-knowledge-reindex-job-detail', args=['job-1']),
             '/api/netops/knowledge/reindex-jobs/job-1/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-source-list'),
+            '/api/netops/knowledge/sources/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-source-validate', args=['s-1']),
+            '/api/netops/knowledge/sources/s-1/validate/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-catalog-aliases'),
+            '/api/netops/knowledge/catalog/aliases/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-catalog-resolve'),
+            '/api/netops/knowledge/catalog/resolve/',
         )
 
 
@@ -271,6 +289,24 @@ class KnowledgePayloadTests(SimpleTestCase):
         with mock.patch.object(services, '_reindex_service', return_value=fake):
             with self.assertRaisesMessage(LookupError, '重建任务不存在'):
                 services.get_reindex_job('job-x')
+
+    def test_source_disable_passes_reason(self):
+        fake = mock.Mock()
+        fake.disable_source.return_value = {'id': 's-1', 'status': 'disabled'}
+        with mock.patch.object(sources, '_engine', return_value=fake):
+            result = sources.disable_source('s-1', {'reason': '过时'}, {'username': 't'})
+        self.assertEqual(result['status'], 'disabled')
+        fake.disable_source.assert_called_once_with(
+            's-1', {'username': 't'}, reason='过时'
+        )
+
+    def test_catalog_resolve_requires_query_and_bounded_limit(self):
+        with self.assertRaisesMessage(ValueError, 'query 不能为空'):
+            catalog.resolve_alias({}, {'username': 't'})
+        with self.assertRaisesMessage(ValueError, 'limit'):
+            catalog.resolve_alias(
+                {'query': 'S5735', 'limit': 100}, {'username': 't'}
+            )
 
     def test_flag_accepts_common_truthy_values(self):
         for value in ('1', 'true', 'yes', 'on', True):

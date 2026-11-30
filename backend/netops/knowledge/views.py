@@ -8,7 +8,7 @@ from rest_framework.response import Response
 from netops.core.audit import mirror_event
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
-from . import services
+from . import catalog, services, sources
 
 
 def _run(function, *args, **kwargs):
@@ -118,6 +118,138 @@ class KnowledgeDirectoryViewSet(NetopsServiceViewSet):
             resource_id=pk,
         )
         return Response(payload)
+
+
+class KnowledgeSourceViewSet(NetopsServiceViewSet):
+    netops_module = 'knowledge'
+    rbac_permissions = {
+        'list': 'netops.knowledge.view',
+        'retrieve': 'netops.knowledge.view',
+        'create': 'netops.knowledge.manage',
+        'update': 'netops.knowledge.manage',
+        'partial_update': 'netops.knowledge.manage',
+        'destroy': 'netops.knowledge.manage',
+        'validate': 'netops.knowledge.manage',
+        'enable': 'netops.knowledge.manage',
+        'disable': 'netops.knowledge.manage',
+    }
+
+    def list(self, request):
+        payload = _run(
+            sources.list_sources, request.query_params, self.netops_user()
+        )
+        return Response({'items': payload, 'total': len(payload)})
+
+    def retrieve(self, request, pk=None):
+        return Response(_run(sources.get_source, pk, self.netops_user()))
+
+    def create(self, request):
+        payload = _run(sources.create_source, request.data or {}, self.netops_user())
+        mirror_event(
+            request=request,
+            action='knowledge.source.create',
+            title=f'创建知识来源 {_summary_text(payload, "name", "canonical_url", "id")}',
+            summary=_summary_text(payload, 'canonical_url'),
+            resource_type='netops_knowledge_source',
+            resource_id=str(payload.get('id') or ''),
+            resource_name=_summary_text(payload, 'name'),
+        )
+        return Response(payload, status=201)
+
+    def update(self, request, pk=None):
+        payload = _run(
+            sources.update_source, pk, request.data or {}, self.netops_user()
+        )
+        mirror_event(
+            request=request,
+            action='knowledge.source.update',
+            title=f'更新知识来源 {pk}',
+            summary=_summary_text(payload, 'canonical_url'),
+            resource_type='netops_knowledge_source',
+            resource_id=pk,
+        )
+        return Response(payload)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    def destroy(self, request, pk=None):
+        payload = _run(sources.delete_source, pk, self.netops_user())
+        mirror_event(
+            request=request,
+            action='knowledge.source.delete',
+            title=f'停用知识来源 {pk}',
+            summary='来源被停用，文档保留',
+            resource_type='netops_knowledge_source',
+            resource_id=pk,
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['post'], url_path='validate')
+    def validate(self, request, pk=None):
+        payload = _run(sources.validate_source, pk, self.netops_user())
+        mirror_event(
+            request=request,
+            action='knowledge.source.validate',
+            title=f'校验知识来源 {pk}',
+            summary='通过' if payload.get('valid') else '未通过',
+            resource_type='netops_knowledge_source',
+            resource_id=pk,
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['post'], url_path='enable')
+    def enable(self, request, pk=None):
+        payload = _run(sources.enable_source, pk, self.netops_user())
+        mirror_event(
+            request=request,
+            action='knowledge.source.enable',
+            title=f'启用知识来源 {pk}',
+            resource_type='netops_knowledge_source',
+            resource_id=pk,
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['post'], url_path='disable')
+    def disable(self, request, pk=None):
+        payload = _run(
+            sources.disable_source, pk, request.data or {}, self.netops_user()
+        )
+        mirror_event(
+            request=request,
+            action='knowledge.source.disable',
+            title=f'停用知识来源 {pk}',
+            summary=_summary_text(request.data or {}, 'reason'),
+            resource_type='netops_knowledge_source',
+            resource_id=pk,
+        )
+        return Response(payload)
+
+
+class KnowledgeCatalogViewSet(NetopsServiceViewSet):
+    netops_module = 'knowledge'
+    rbac_permissions = {
+        'list': 'netops.knowledge.view',
+        'aliases': 'netops.knowledge.view',
+        'resolve': 'netops.knowledge.view',
+    }
+
+    def list(self, request):
+        return Response(
+            _run(catalog.list_catalog, request.query_params, self.netops_user())
+        )
+
+    @action(detail=False, methods=['get'], url_path='aliases')
+    def aliases(self, request):
+        return Response(
+            _run(catalog.list_aliases, request.query_params, self.netops_user())
+        )
+
+    @action(detail=False, methods=['get'], url_path='resolve')
+    def resolve(self, request):
+        return Response(
+            _run(catalog.resolve_alias, request.query_params, self.netops_user())
+        )
 
 
 class KnowledgeReindexJobViewSet(NetopsServiceViewSet):

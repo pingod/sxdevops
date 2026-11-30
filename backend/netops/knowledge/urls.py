@@ -3,10 +3,12 @@ from rest_framework.routers import DefaultRouter
 
 from .views import (
     KnowledgeBaseViewSet,
+    KnowledgeCatalogViewSet,
     KnowledgeDirectoryViewSet,
     KnowledgeDocumentViewSet,
     KnowledgeOverviewViewSet,
     KnowledgeReindexJobViewSet,
+    KnowledgeSourceViewSet,
 )
 
 router = DefaultRouter()
@@ -28,6 +30,12 @@ router.register(
     'knowledge/reindex-jobs',
     KnowledgeReindexJobViewSet,
     basename='netops-knowledge-reindex-job',
+)
+router.register(
+    'knowledge/sources', KnowledgeSourceViewSet, basename='netops-knowledge-source'
+)
+router.register(
+    'knowledge/catalog', KnowledgeCatalogViewSet, basename='netops-knowledge-catalog'
 )
 
 urlpatterns = [*router.urls]
