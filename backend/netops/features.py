@@ -1,7 +1,8 @@
 """网络运维吸收模块的开关。
 
 ``NETOPS_MODULES`` 控制哪些吸收波次对用户可见；``core`` 常开，
-``inventory`` / ``config`` 在 Wave 1–2 开启，``monitoring`` 在 Wave 3 开启。
+``inventory`` / ``config`` 在 Wave 1–2 开启，``monitoring`` 在 Wave 3 开启，
+``cmdb`` / ``ipam`` 在 Wave 4 开启（对账与 IP 定位归入 ``ipam``）。
 权限与菜单都按这里判定，未开启的模块既不显示菜单，也不授予权限。
 """
 from django.conf import settings
@@ -20,6 +21,10 @@ PERMISSION_MODULE_MAP = {
     'topology': 'monitoring',
     'wan': 'monitoring',
     'capacity': 'monitoring',
+    'cmdb': 'cmdb',
+    'ipam': 'ipam',
+    'reconcile': 'ipam',
+    'locate': 'ipam',
 }
 BASE_PERMISSION_SCOPES = {'view', 'operate', 'admin'}
 

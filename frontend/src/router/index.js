@@ -536,6 +536,30 @@ const routes = [
         meta: { title: 'Telemetry', icon: 'DataLine', permission: 'netops.monitoring.view' },
       },
       {
+        path: 'netops/cmdb',
+        name: 'NetopsCmdb',
+        component: () => import('@/views/netops/NetopsCmdb.vue'),
+        meta: { title: '网络 CMDB', icon: 'OfficeBuilding', permission: 'netops.cmdb.view' },
+      },
+      {
+        path: 'netops/ipam',
+        name: 'NetopsIpam',
+        component: () => import('@/views/netops/NetopsIpam.vue'),
+        meta: { title: 'IPAM', icon: 'LocationInformation', permission: 'netops.ipam.view' },
+      },
+      {
+        path: 'netops/reconcile',
+        name: 'NetopsReconcile',
+        component: () => import('@/views/netops/NetopsReconcile.vue'),
+        meta: { title: 'IP 对账', icon: 'Aim', permission: 'netops.reconcile.view' },
+      },
+      {
+        path: 'netops/locator',
+        name: 'NetopsIpLocator',
+        component: () => import('@/views/netops/NetopsIpLocator.vue'),
+        meta: { title: 'IP 定位', icon: 'Guide', permission: 'netops.locate.view' },
+      },
+      {
         path: 'network/noc',
         name: 'NetworkNoc',
         component: () => import('@/views/NetworkNoc.vue'),

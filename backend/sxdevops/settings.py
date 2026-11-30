@@ -484,6 +484,7 @@ INSTALLED_APPS = [
     'netops.inventory.apps.NetopsInventoryConfig',
     'netops.config.apps.NetopsConfigConfig',
     'netops.monitoring.apps.NetopsMonitoringConfig',
+    'netops.network.apps.NetopsNetworkConfig',
 ]
 
 MIDDLEWARE = [
@@ -525,14 +526,16 @@ DATABASES['netops'] = _build_netops_database_config(DATABASES)
 
 DATABASE_ROUTERS = ['netops.core.router.NetopsDatabaseRouter']
 
-# 网络运维（吸收自 NEXORA）：core 常开，inventory/config 在 Wave 1 开启。
+# 网络运维（吸收自 NEXORA）：core 常开，各波次模块按 NETOPS_MODULES 开启。
 # 引擎只支持 PostgreSQL；MySQL/SQLite 部署自动关闭，避免菜单指向不可用功能。
 NETOPS_ENABLED = _bool_value(os.getenv('NETOPS_ENABLED'), True) and (
     DATABASES['default'].get('ENGINE') == 'django.db.backends.postgresql'
 )
 NETOPS_MODULES = [
     item.strip().lower()
-    for item in os.getenv('NETOPS_MODULES', 'core,inventory,config,monitoring').split(',')
+    for item in os.getenv(
+        'NETOPS_MODULES', 'core,inventory,config,monitoring,cmdb,ipam'
+    ).split(',')
     if item.strip()
 ]
 NETOPS_SUPPORTED_POSTGRES_VERSIONS = (16, 17, 18)

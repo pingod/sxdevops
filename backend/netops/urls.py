@@ -6,4 +6,5 @@ urlpatterns = [
     path('', include('netops.inventory.urls')),
     path('', include('netops.config.urls')),
     path('', include('netops.monitoring.urls')),
+    path('', include('netops.network.urls')),
 ]

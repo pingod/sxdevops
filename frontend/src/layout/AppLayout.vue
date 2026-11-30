@@ -288,6 +288,10 @@ const menuItems = [
       { path: '/netops/wan', visibilityKey: 'netops.wan', title: 'WAN 链路', icon: 'Connection', permission: 'netops.wan.view' },
       { path: '/netops/capacity', visibilityKey: 'netops.capacity', title: '容量规划', icon: 'TrendCharts', permission: 'netops.capacity.view' },
       { path: '/netops/telemetry', visibilityKey: 'netops.telemetry', title: 'Telemetry', icon: 'DataLine', permission: 'netops.monitoring.view' },
+      { path: '/netops/cmdb', visibilityKey: 'netops.cmdb', title: '网络 CMDB', icon: 'OfficeBuilding', permission: 'netops.cmdb.view' },
+      { path: '/netops/ipam', visibilityKey: 'netops.ipam', title: 'IPAM', icon: 'LocationInformation', permission: 'netops.ipam.view' },
+      { path: '/netops/reconcile', visibilityKey: 'netops.reconcile', title: 'IP 对账', icon: 'Aim', permission: 'netops.reconcile.view' },
+      { path: '/netops/locator', visibilityKey: 'netops.locator', title: 'IP 定位', icon: 'Guide', permission: 'netops.locate.view' },
     ],
   },
   {

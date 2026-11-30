@@ -1,0 +1,767 @@
+"""Wave 4：网络 CMDB（站点/机架/VLAN/VRF）、IPAM、对账与 IP 定位接口。"""
+from __future__ import annotations
+
+from rest_framework import status
+from rest_framework.decorators import action
+from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.response import Response
+
+from netops.core.audit import mirror_event
+from netops.core.db import engine_connection
+from netops.core.views import NetopsServiceViewSet, translate_engine_exception
+
+from . import services as helpers
+
+
+def _run(function, *args, **kwargs):
+    """调用本模块的辅助函数并统一异常边界。"""
+    try:
+        return function(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001
+        raise translate_engine_exception(exc) from exc
+
+
+def _paged(request, default_size=20, max_size=200):
+    page = helpers.int_param(request.query_params.get('page'), 1)
+    page_size = helpers.int_param(
+        request.query_params.get('page_size') or request.query_params.get('limit'),
+        default_size,
+        maximum=max_size,
+    )
+    return page, page_size
+
+
+def _query(request, name, default=''):
+    value = request.query_params.get(name)
+    return default if value is None else str(value).strip()
+
+
+def _auth_context(view, request):
+    return helpers.audit_context(request.user, request)
+
+
+class SiteViewSet(NetopsServiceViewSet):
+    netops_module = 'cmdb'
+    rbac_permissions = {
+        'list': 'netops.cmdb.view',
+        'retrieve': 'netops.cmdb.view',
+        'create': 'netops.cmdb.manage',
+        'update': 'netops.cmdb.manage',
+        'partial_update': 'netops.cmdb.manage',
+        'destroy': 'netops.cmdb.manage',
+    }
+
+    def list(self, request):
+        page, page_size = _paged(request)
+        with engine_connection() as conn:
+            payload = self.call_service(
+                'cmdb_service', 'list_sites', conn,
+                tenant_id=_query(request, 'tenant_id'),
+                q=_query(request, 'q') or _query(request, 'search'),
+                page=page, page_size=page_size,
+            )
+        return Response(payload)
+
+    def retrieve(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = self.call_service('cmdb_service', 'get_site', conn, pk)
+        return Response(payload)
+
+    def create(self, request):
+        payload = helpers.payload_fields(request.data, helpers.SITE_FIELDS)
+        if not payload.get('site_name'):
+            raise ValidationError('站点名称不能为空')
+        with engine_connection() as conn:
+            site = self.call_service('cmdb_service', 'create_site', conn, **payload)
+        mirror_event(
+            request, action='netops.cmdb.site.create', title='创建网络站点',
+            summary=str(site.get('site_name') or ''),
+            resource_type='site', resource_id=str(site.get('id') or ''),
+        )
+        return Response(site, status=status.HTTP_201_CREATED)
+
+    def update(self, request, pk=None):
+        payload = helpers.payload_fields(request.data, helpers.SITE_UPDATE_FIELDS)
+        with engine_connection() as conn:
+            site = self.call_service('cmdb_service', 'update_site', conn, pk, **payload)
+        mirror_event(
+            request, action='netops.cmdb.site.update', title='更新网络站点',
+            summary=str(site.get('site_name') or ''),
+            resource_type='site', resource_id=pk,
+        )
+        return Response(site)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    def destroy(self, request, pk=None):
+        replacement = str(request.query_params.get('replacement_site_id') or '')
+        with engine_connection() as conn:
+            result = self.call_service(
+                'cmdb_service', 'delete_site', conn, pk,
+                replacement_site_id=replacement,
+            )
+        mirror_event(
+            request, action='netops.cmdb.site.delete', title='删除网络站点',
+            resource_type='site', resource_id=pk,
+        )
+        return Response(result)
+
+
+class RackViewSet(NetopsServiceViewSet):
+    netops_module = 'cmdb'
+    rbac_permissions = {
+        'list': 'netops.cmdb.view',
+        'retrieve': 'netops.cmdb.view',
+        'layout': 'netops.cmdb.view',
+        'stats': 'netops.cmdb.view',
+        'create': 'netops.cmdb.manage',
+        'update': 'netops.cmdb.manage',
+        'partial_update': 'netops.cmdb.manage',
+        'destroy': 'netops.cmdb.manage',
+    }
+
+    def list(self, request):
+        page, page_size = _paged(request, 50)
+        with engine_connection() as conn:
+            payload = self.call_service(
+                'rack_service', 'list_rack_summaries', conn,
+                page=page, page_size=page_size,
+                keyword=_query(request, 'q') or _query(request, 'keyword'),
+                site_id=_query(request, 'site_id'),
+                floor=_query(request, 'floor'),
+                room=_query(request, 'room'),
+                row=_query(request, 'row'),
+                status=_query(request, 'status'),
+                health=_query(request, 'health'),
+            )
+        return Response(payload)
+
+    def retrieve(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = self.call_service('rack_service', 'get_rack', conn, pk)
+        return Response(payload)
+
+    @action(detail=True, methods=['get'])
+    def layout(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = self.call_service('rack_service', 'get_rack_layout', conn, pk)
+        return Response(payload)
+
+    @action(detail=False, methods=['get'])
+    def stats(self, request):
+        with engine_connection() as conn:
+            payload = self.call_service('rack_service', 'get_rack_stats', conn)
+        return Response(payload)
+
+    def create(self, request):
+        payload = helpers.payload_fields(request.data, helpers.RACK_FIELDS)
+        if not payload.get('name'):
+            raise ValidationError('机架名称不能为空')
+        if not payload.get('site_id'):
+            raise ValidationError('机架必须指定站点')
+        with engine_connection() as conn:
+            rack = self.call_service('rack_service', 'create_rack', conn, **payload)
+        mirror_event(
+            request, action='netops.cmdb.rack.create', title='创建机架',
+            summary=str(rack.get('name') or ''),
+            resource_type='rack', resource_id=str(rack.get('id') or ''),
+        )
+        return Response(rack, status=status.HTTP_201_CREATED)
+
+    def update(self, request, pk=None):
+        payload = helpers.payload_fields(request.data, helpers.RACK_UPDATE_FIELDS)
+        with engine_connection() as conn:
+            rack = self.call_service('rack_service', 'update_rack', conn, pk, **payload)
+        mirror_event(
+            request, action='netops.cmdb.rack.update', title='更新机架',
+            summary=str(rack.get('name') or ''),
+            resource_type='rack', resource_id=pk,
+        )
+        return Response(rack)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    def destroy(self, request, pk=None):
+        with engine_connection() as conn:
+            self.call_service('rack_service', 'delete_rack', conn, pk)
+        mirror_event(
+            request, action='netops.cmdb.rack.delete', title='删除机架',
+            resource_type='rack', resource_id=pk,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class VrfViewSet(NetopsServiceViewSet):
+    netops_module = 'cmdb'
+    rbac_permissions = {
+        'list': 'netops.cmdb.view',
+        'retrieve': 'netops.cmdb.view',
+        'create': 'netops.cmdb.manage',
+        'update': 'netops.cmdb.manage',
+        'partial_update': 'netops.cmdb.manage',
+        'destroy': 'netops.cmdb.manage',
+    }
+
+    def list(self, request):
+        page, page_size = _paged(request)
+        with engine_connection() as conn:
+            payload = self.call_service(
+                'cmdb_service', 'list_vrfs', conn,
+                tenant_id=_query(request, 'tenant_id'),
+                q=_query(request, 'q') or _query(request, 'search'),
+                page=page, page_size=page_size,
+            )
+        return Response(payload)
+
+    def retrieve(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = self.call_service('cmdb_service', 'get_vrf', conn, pk)
+        return Response(payload)
+
+    def create(self, request):
+        payload = helpers.payload_fields(request.data, helpers.VRF_FIELDS)
+        if not payload.get('vrf_name'):
+            raise ValidationError('VRF 名称不能为空')
+        with engine_connection() as conn:
+            vrf = self.call_service('cmdb_service', 'create_vrf', conn, **payload)
+        mirror_event(
+            request, action='netops.cmdb.vrf.create', title='创建 VRF',
+            summary=str(vrf.get('vrf_name') or ''),
+            resource_type='vrf', resource_id=str(vrf.get('id') or ''),
+        )
+        return Response(vrf, status=status.HTTP_201_CREATED)
+
+    def update(self, request, pk=None):
+        payload = helpers.payload_fields(request.data, helpers.VRF_FIELDS)
+        with engine_connection() as conn:
+            vrf = self.call_service('cmdb_service', 'update_vrf', conn, pk, **payload)
+        mirror_event(
+            request, action='netops.cmdb.vrf.update', title='更新 VRF',
+            summary=str(vrf.get('vrf_name') or ''),
+            resource_type='vrf', resource_id=pk,
+        )
+        return Response(vrf)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    def destroy(self, request, pk=None):
+        with engine_connection() as conn:
+            self.call_service('cmdb_service', 'delete_vrf', conn, pk)
+        mirror_event(
+            request, action='netops.cmdb.vrf.delete', title='删除 VRF',
+            resource_type='vrf', resource_id=pk,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class VlanViewSet(NetopsServiceViewSet):
+    netops_module = 'cmdb'
+    rbac_permissions = {
+        'list': 'netops.cmdb.view',
+        'retrieve': 'netops.cmdb.view',
+        'create': 'netops.cmdb.manage',
+        'update': 'netops.cmdb.manage',
+        'partial_update': 'netops.cmdb.manage',
+        'destroy': 'netops.cmdb.manage',
+    }
+
+    def list(self, request):
+        page, page_size = _paged(request)
+        with engine_connection() as conn:
+            payload = self.call_service(
+                'cmdb_service', 'list_vlans', conn,
+                site_id=_query(request, 'site_id'),
+                tenant_id=_query(request, 'tenant_id'),
+                q=_query(request, 'q') or _query(request, 'search'),
+                status=_query(request, 'status', 'all'),
+                page=page, page_size=page_size,
+            )
+        return Response(payload)
+
+    def retrieve(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = self.call_service('cmdb_service', 'get_vlan', conn, pk)
+        return Response(payload)
+
+    def create(self, request):
+        payload = helpers.payload_fields(request.data, helpers.VLAN_FIELDS)
+        try:
+            payload['vlan_id'] = int(payload.get('vlan_id'))
+        except (TypeError, ValueError):
+            raise ValidationError('VLAN ID 必须是 1-4094 的整数')
+        if not payload.get('name'):
+            raise ValidationError('VLAN 名称不能为空')
+        with engine_connection() as conn:
+            vlan = self.call_service('cmdb_service', 'create_vlan', conn, **payload)
+        mirror_event(
+            request, action='netops.cmdb.vlan.create', title='创建 VLAN',
+            summary=f"VLAN {vlan.get('vlan_id')} · {vlan.get('name') or ''}",
+            resource_type='vlan', resource_id=str(vlan.get('id') or ''),
+        )
+        return Response(vlan, status=status.HTTP_201_CREATED)
+
+    def update(self, request, pk=None):
+        payload = helpers.payload_fields(request.data, helpers.VLAN_FIELDS)
+        if 'vlan_id' in payload:
+            try:
+                payload['vlan_id'] = int(payload['vlan_id'])
+            except (TypeError, ValueError):
+                raise ValidationError('VLAN ID 必须是 1-4094 的整数')
+        with engine_connection() as conn:
+            vlan = self.call_service('cmdb_service', 'update_vlan', conn, pk, **payload)
+        mirror_event(
+            request, action='netops.cmdb.vlan.update', title='更新 VLAN',
+            summary=f"VLAN {vlan.get('vlan_id')} · {vlan.get('name') or ''}",
+            resource_type='vlan', resource_id=pk,
+        )
+        return Response(vlan)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    def destroy(self, request, pk=None):
+        with engine_connection() as conn:
+            self.call_service('cmdb_service', 'delete_vlan', conn, pk)
+        mirror_event(
+            request, action='netops.cmdb.vlan.delete', title='删除 VLAN',
+            resource_type='vlan', resource_id=pk,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class AddressSpaceViewSet(NetopsServiceViewSet):
+    netops_module = 'ipam'
+    rbac_permissions = {
+        'list': 'netops.ipam.view',
+        'create': 'netops.ipam.manage',
+    }
+
+    def list(self, request):
+        page, page_size = _paged(request, 50)
+        rows = self.call_service(
+            'ipam_address_space_service', 'list_address_spaces',
+            security_tenant_id=_query(request, 'tenant_id') or None,
+            include_inactive=helpers.as_bool(request.query_params.get('include_inactive')),
+        )
+        keyword = _query(request, 'q').lower()
+        if keyword:
+            rows = [
+                row for row in rows
+                if keyword in str(row.get('name') or '').lower()
+                or keyword in str(row.get('vrf_name') or '').lower()
+            ]
+        start = (page - 1) * page_size
+        return Response({
+            'items': rows[start:start + page_size],
+            'total': len(rows),
+            'page': page,
+            'page_size': page_size,
+        })
+
+    def create(self, request):
+        name = str(request.data.get('name') or '').strip()
+        kind = str(request.data.get('kind') or '').strip().lower()
+        if not name:
+            raise ValidationError('地址空间名称不能为空')
+        if kind not in {'global', 'vrf'}:
+            raise ValidationError('kind 必须为 global 或 vrf')
+        space = self.call_service(
+            'ipam_address_space_service', 'create_address_space',
+            name=name,
+            kind=kind,
+            vrf_id=str(request.data.get('vrf_id') or '').strip() or None,
+            security_tenant_id=str(
+                request.data.get('tenant_id') or helpers.DEFAULT_TENANT
+            ).strip(),
+        )
+        mirror_event(
+            request, action='netops.ipam.space.create', title='创建 IPAM 地址空间',
+            summary=name, resource_type='address_space',
+            resource_id=str(space.get('id') or ''),
+        )
+        return Response(space, status=status.HTTP_201_CREATED)
+
+
+class SubnetViewSet(NetopsServiceViewSet):
+    netops_module = 'ipam'
+    rbac_permissions = {
+        'list': 'netops.ipam.view',
+        'retrieve': 'netops.ipam.view',
+        'tree': 'netops.ipam.view',
+        'addresses': 'netops.ipam.view',
+        'create': 'netops.ipam.manage',
+        'update': 'netops.ipam.manage',
+        'partial_update': 'netops.ipam.manage',
+        'destroy': 'netops.ipam.manage',
+        'allocate': 'netops.ipam.manage',
+    }
+
+    def get_permissions(self):
+        # ``addresses`` 同时承载 GET（查看）与 POST（登记地址），按 HTTP 方法细分权限。
+        if (
+            getattr(self, 'action', None) == 'addresses'
+            and getattr(self.request, 'method', 'GET') == 'POST'
+        ):
+            from rest_framework.permissions import IsAuthenticated
+            from rbac.permissions import build_rbac_permission
+
+            return [
+                IsAuthenticated(),
+                build_rbac_permission('netops.ipam.manage')(),
+            ]
+        return super().get_permissions()
+
+    def list(self, request):
+        page, page_size = _paged(request)
+        payload = self.call_service(
+            'ipam_service', 'list_subnets',
+            site=_query(request, 'site', 'all') or 'all',
+            status=_query(request, 'status', 'all') or 'all',
+            q=_query(request, 'q') or _query(request, 'search'),
+            family=_query(request, 'family', 'all') or 'all',
+            classification=_query(request, 'classification', 'all') or 'all',
+            page=page, page_size=page_size,
+        )
+        return Response(payload)
+
+    def retrieve(self, request, pk=None):
+        with engine_connection() as conn:
+            row = _run(helpers.get_prefix_detail, conn, pk)
+        if not row:
+            raise NotFound('前缀不存在')
+        return Response(row)
+
+    @action(detail=False, methods=['get'])
+    def tree(self, request):
+        payload = self.call_service('ipam_service', 'get_subnets_tree')
+        return Response({'items': payload, 'total': len(payload)})
+
+    @action(detail=True, methods=['get', 'post'])
+    def addresses(self, request, pk=None):
+        if request.method == 'POST':
+            return self._create_address(request, pk)
+        page, page_size = _paged(request)
+        payload = self.call_service(
+            'ipam_service', 'list_addresses', pk,
+            q=_query(request, 'q') or _query(request, 'search'),
+            status=_query(request, 'status', 'all') or 'all',
+            device_type=_query(request, 'device_type', 'all') or 'all',
+            purpose=_query(request, 'purpose', 'all') or 'all',
+            page=page, page_size=page_size,
+        )
+        return Response(payload)
+
+    def _create_address(self, request, pk):
+        payload = helpers.payload_fields(request.data, helpers.ADDRESS_CREATE_FIELDS)
+        if not payload.get('address'):
+            raise ValidationError('IP 地址不能为空')
+        payload.setdefault('requested_by', request.user.username)
+        if request.user.username:
+            payload['audit_context'] = _auth_context(self, request)
+        address = self.call_service('ipam_service', 'create_address', pk, **payload)
+        mirror_event(
+            request, action='netops.ipam.address.create', title='登记 IP 地址',
+            summary=str(address.get('address') or ''),
+            resource_type='ip_address', resource_id=str(address.get('id') or ''),
+        )
+        return Response(address, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'])
+    def allocate(self, request, pk=None):
+        payload = helpers.payload_fields(request.data, helpers.ALLOCATE_FIELDS)
+        payload.setdefault('requested_by', request.user.username)
+        if request.user.username:
+            payload['audit_context'] = _auth_context(self, request)
+        address = self.call_service(
+            'ipam_service', 'allocate_next_address', pk, **payload
+        )
+        mirror_event(
+            request, action='netops.ipam.address.allocate', title='自动分配 IP 地址',
+            summary=str(address.get('address') or ''),
+            resource_type='ip_address', resource_id=str(address.get('id') or ''),
+        )
+        return Response(address, status=status.HTTP_201_CREATED)
+
+    def create(self, request):
+        payload = helpers.payload_fields(request.data, helpers.PREFIX_CREATE_FIELDS)
+        if not payload.get('prefix'):
+            raise ValidationError('前缀不能为空')
+        payload['audit_context'] = _auth_context(self, request)
+        prefix = self.call_service('ipam_service', 'create_subnet', **payload)
+        mirror_event(
+            request, action='netops.ipam.prefix.create', title='创建 IP 前缀',
+            summary=str(prefix.get('prefix') or ''),
+            resource_type='prefix', resource_id=str(prefix.get('id') or ''),
+        )
+        return Response(prefix, status=status.HTTP_201_CREATED)
+
+    def update(self, request, pk=None):
+        payload = helpers.payload_fields(request.data, helpers.PREFIX_UPDATE_FIELDS)
+        payload['audit_context'] = _auth_context(self, request)
+        self.call_service('ipam_service', 'update_subnet', pk, **payload)
+        with engine_connection() as conn:
+            row = _run(helpers.get_prefix_detail, conn, pk)
+        if not row:
+            raise NotFound('前缀不存在')
+        mirror_event(
+            request, action='netops.ipam.prefix.update', title='更新 IP 前缀',
+            summary=str(row.get('prefix') or ''), resource_type='prefix', resource_id=pk,
+        )
+        return Response(row)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    def destroy(self, request, pk=None):
+        revision = request.query_params.get('expected_revision')
+        with engine_connection() as conn:
+            row = _run(helpers.get_prefix_detail, conn, pk)
+        if not row:
+            raise NotFound('前缀不存在')
+        expected = None
+        if revision not in (None, ''):
+            try:
+                expected = int(revision)
+            except (TypeError, ValueError):
+                raise ValidationError('expected_revision 必须是整数')
+        self.call_service(
+            'ipam_service', 'delete_subnet', pk,
+            expected_revision=expected,
+            audit_context=_auth_context(self, request),
+        )
+        mirror_event(
+            request, action='netops.ipam.prefix.delete', title='删除 IP 前缀',
+            summary=str(row.get('prefix') or ''), resource_type='prefix', resource_id=pk,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class AddressViewSet(NetopsServiceViewSet):
+    netops_module = 'ipam'
+    rbac_permissions = {
+        'retrieve': 'netops.ipam.view',
+        'update': 'netops.ipam.manage',
+        'partial_update': 'netops.ipam.manage',
+        'destroy': 'netops.ipam.manage',
+        'release': 'netops.ipam.manage',
+    }
+
+    def retrieve(self, request, pk=None):
+        payload = self.call_service('ipam_service', 'get_address_detail', pk)
+        if not payload:
+            raise NotFound('IP 地址不存在')
+        return Response(payload)
+
+    def update(self, request, pk=None):
+        payload = helpers.payload_fields(request.data, helpers.ADDRESS_UPDATE_FIELDS)
+        payload['audit_context'] = _auth_context(self, request)
+        self.call_service('ipam_service', 'update_address', pk, **payload)
+        mirror_event(
+            request, action='netops.ipam.address.update', title='更新 IP 地址',
+            resource_type='ip_address', resource_id=pk,
+        )
+        return Response(self.call_service('ipam_service', 'get_address_detail', pk) or {})
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    @action(detail=True, methods=['post'])
+    def release(self, request, pk=None):
+        self.call_service(
+            'ipam_service', 'release_address', pk,
+            released_by=request.user.username,
+            audit_context=_auth_context(self, request),
+        )
+        mirror_event(
+            request, action='netops.ipam.address.release', title='释放 IP 地址',
+            resource_type='ip_address', resource_id=pk,
+        )
+        return Response({'id': pk, 'status': 'released'})
+
+    def destroy(self, request, pk=None):
+        self.call_service(
+            'ipam_service', 'delete_address', pk,
+            audit_context=_auth_context(self, request),
+        )
+        mirror_event(
+            request, action='netops.ipam.address.delete', title='删除 IP 地址',
+            resource_type='ip_address', resource_id=pk,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class IpInventoryViewSet(NetopsServiceViewSet):
+    netops_module = 'ipam'
+    required_permissions = ('netops.ipam.view',)
+
+    def list(self, request):
+        page, page_size = _paged(request)
+        payload = self.call_service(
+            'ipam_service', 'list_ip_inventory',
+            site_id=_query(request, 'site_id', 'all') or 'all',
+            prefix_id=_query(request, 'prefix_id'),
+            q=_query(request, 'q') or _query(request, 'search'),
+            status=_query(request, 'status', 'all') or 'all',
+            device_type=_query(request, 'device_type', 'all') or 'all',
+            purpose=_query(request, 'purpose', 'all') or 'all',
+            page=page, page_size=page_size,
+            registered_only=helpers.as_bool(request.query_params.get('registered_only')),
+        )
+        return Response(payload)
+
+
+class ReconciliationViewSet(NetopsServiceViewSet):
+    netops_module = 'ipam'
+    rbac_permissions = {
+        'list': 'netops.reconcile.view',
+        'findings': 'netops.reconcile.view',
+        'materialize': 'netops.reconcile.operate',
+        'request_action': 'netops.reconcile.operate',
+        'approve_action': 'netops.reconcile.operate',
+        'reject_action': 'netops.reconcile.operate',
+    }
+
+    def list(self, request):
+        page, page_size = _paged(request, 50)
+        payload = self.call_service(
+            'reconciliation_service', 'list_runs',
+            status=_query(request, 'status'),
+            page=page, page_size=page_size,
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['get'])
+    def findings(self, request):
+        rows = self.call_service(
+            'reconciliation_service', 'list_findings',
+            run_id=_query(request, 'run_id'),
+            status=_query(request, 'status'),
+            risk_level=_query(request, 'risk_level'),
+        )
+        return Response({'items': rows, 'total': len(rows)})
+
+    @action(detail=False, methods=['post'])
+    def materialize(self, request):
+        result = self.call_service(
+            'reconciliation_service', 'materialize_current_ipam_findings',
+            requested_by=request.user.username,
+        )
+        mirror_event(
+            request, action='netops.reconcile.materialize', title='生成 IPAM 对账发现',
+            summary=str(result.get('run_id') or result.get('id') or ''),
+            resource_type='reconciliation_run',
+            resource_id=str(result.get('run_id') or result.get('id') or ''),
+        )
+        return Response(result, status=status.HTTP_201_CREATED)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'findings/(?P<finding_id>[^/.]+)/actions',
+    )
+    def request_action(self, request, finding_id=None):
+        action_type = str(request.data.get('action_type') or '').strip()
+        if not action_type:
+            raise ValidationError('action_type 不能为空')
+        result = self.call_service(
+            'reconciliation_service', 'request_action',
+            finding_id,
+            action_type=action_type,
+            requested_by=request.user.username,
+            payload=request.data.get('payload') or {},
+        )
+        mirror_event(
+            request, action='netops.reconcile.action.request', title='提交对账处理动作',
+            summary=action_type, resource_type='reconciliation_finding',
+            resource_id=finding_id,
+        )
+        return Response(result, status=status.HTTP_201_CREATED)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'actions/(?P<action_id>[^/.]+)/approve',
+    )
+    def approve_action(self, request, action_id=None):
+        result = self.call_service(
+            'reconciliation_service', 'approve_action',
+            action_id, approved_by=request.user.username,
+        )
+        mirror_event(
+            request, action='netops.reconcile.action.approve', title='审批对账处理动作',
+            resource_type='reconciliation_action', resource_id=action_id,
+        )
+        return Response(result)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'actions/(?P<action_id>[^/.]+)/reject',
+    )
+    def reject_action(self, request, action_id=None):
+        result = self.call_service(
+            'reconciliation_service', 'reject_action',
+            action_id,
+            rejected_by=request.user.username,
+            reason=str(request.data.get('reason') or ''),
+        )
+        mirror_event(
+            request, action='netops.reconcile.action.reject', title='驳回对账处理动作',
+            resource_type='reconciliation_action', resource_id=action_id,
+        )
+        return Response(result)
+
+
+class IpLocatorViewSet(NetopsServiceViewSet):
+    netops_module = 'ipam'
+    rbac_permissions = {
+        'locate': 'netops.locate.operate',
+        'endpoints': 'netops.locate.view',
+        'arp_table': 'netops.locate.view',
+        'mac_changes': 'netops.locate.view',
+        'route_cache': 'netops.locate.view',
+    }
+
+    @action(detail=False, methods=['post', 'get'])
+    def locate(self, request):
+        target_ip = str(
+            request.data.get('target_ip')
+            or request.query_params.get('target_ip')
+            or ''
+        ).strip()
+        if not target_ip:
+            raise ValidationError('target_ip 不能为空')
+        force_refresh = helpers.as_bool(
+            request.data.get('force_refresh')
+            if request.method == 'POST'
+            else request.query_params.get('force_refresh')
+        )
+        payload = self.call_service(
+            'ip_locator_service', 'locate_ip', target_ip,
+            force_refresh=force_refresh,
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['get'])
+    def endpoints(self, request):
+        payload = self.call_service('ip_locator_service', 'get_network_endpoints')
+        return Response(payload)
+
+    @action(detail=False, methods=['get'], url_path='arp-table')
+    def arp_table(self, request):
+        payload = self.call_service('ip_locator_service', 'get_arp_table')
+        return Response(payload)
+
+    @action(detail=False, methods=['get'], url_path='mac-changes')
+    def mac_changes(self, request):
+        limit = helpers.int_param(request.query_params.get('limit'), 200, maximum=1000)
+        offset = helpers.int_param(request.query_params.get('offset'), 0, minimum=0)
+        payload = self.call_service(
+            'ip_locator_service', 'get_mac_changes', limit, offset
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['get'], url_path='route-cache')
+    def route_cache(self, request):
+        payload = self.call_service('ip_locator_service', 'get_route_cache')
+        return Response(payload)
