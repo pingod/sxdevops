@@ -259,3 +259,6 @@ export const createPamAccessRequest = (data) => request.post('/netops/pam/access
 export const approvePamAccessRequest = (id, data = {}) => request.post(`/netops/pam/access-requests/${id}/approve/`, data)
 export const rejectPamAccessRequest = (id, data = {}) => request.post(`/netops/pam/access-requests/${id}/reject/`, data)
 export const listPamAssets = (params = {}) => request.get('/netops/pam/assets/', { params })
+
+// ── Wave 8 运行报表 ──
+export const getReportsDashboard = (params = {}) => request.get('/netops/reports/dashboard/', { params })

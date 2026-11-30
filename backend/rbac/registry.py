@@ -140,6 +140,7 @@ PERMISSION_DEFINITIONS = [
     ('netops.pam.view', '查看受控会话', 'netops', '查看 PAM 会话审计、命令流水与访问申请'),
     ('netops.pam.request', '申请受控访问', 'netops', '提交 PAM 资产访问申请'),
     ('netops.pam.operate', '处理受控访问', 'netops', '强制关闭会话并审批或驳回 PAM 访问申请'),
+    ('netops.report.view', '查看运行报表', 'netops', '查看 SLA 可用率、MTTR/MTTA、事件趋势与资源热点'),
     ('sqlaudit.datasource.view', '查看 SQL 数据源', 'sqlaudit', '查看数据库数据源与库列表'),
     ('sqlaudit.datasource.manage', '管理 SQL 数据源', 'sqlaudit', '维护数据库数据源与测试连通性'),
     ('sqlaudit.order.view', '查看 SQL 工单', 'sqlaudit', '查看 SQL 工单与检查结果'),
@@ -242,6 +243,7 @@ BUILTIN_ROLES = [
             'netops.service.view', 'netops.service.request', 'netops.service.manage',
             'netops.sla.view', 'netops.sla.manage',
             'netops.pam.view', 'netops.pam.request', 'netops.pam.operate',
+            'netops.report.view',
         ],
     },
     {
@@ -285,7 +287,7 @@ BUILTIN_ROLES = [
             'netops.cmdb.view', 'netops.ipam.view', 'netops.reconcile.view',
             'netops.locate.view', 'netops.job.view', 'netops.inspection.view',
             'netops.ticket.view', 'netops.service.view', 'netops.sla.view',
-            'netops.pam.view',
+            'netops.pam.view', 'netops.report.view',
         ],
     },
     {
@@ -311,7 +313,7 @@ BUILTIN_ROLES = [
             'netops.cmdb.view', 'netops.ipam.view', 'netops.reconcile.view',
             'netops.locate.view', 'netops.job.view', 'netops.inspection.view',
             'netops.ticket.view', 'netops.service.view', 'netops.sla.view',
-            'netops.pam.view',
+            'netops.pam.view', 'netops.report.view',
         ],
     },
 ]

@@ -602,6 +602,12 @@ const routes = [
         meta: { title: '会话审计', icon: 'Lock', permission: 'netops.pam.view' },
       },
       {
+        path: 'netops/reports',
+        name: 'NetopsReports',
+        component: () => import('@/views/netops/NetopsReports.vue'),
+        meta: { title: '运行报表', icon: 'DataAnalysis', permission: 'netops.report.view' },
+      },
+      {
         path: 'network/noc',
         name: 'NetworkNoc',
         component: () => import('@/views/NetworkNoc.vue'),

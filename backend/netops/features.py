@@ -4,7 +4,8 @@
 ``inventory`` / ``config`` 在 Wave 1–2 开启，``monitoring`` 在 Wave 3 开启，
 ``cmdb`` / ``ipam`` 在 Wave 4 开启（对账与 IP 定位归入 ``ipam``），
 ``automation`` 在 Wave 5 开启（作业中心与巡检），``tickets`` 在 Wave 6 开启
-（故障工单、服务申请与 SLA），``pam`` 在 Wave 7 开启（会话审计与访问申请）。
+（故障工单、服务申请与 SLA），``pam`` 在 Wave 7 开启（会话审计与访问申请），
+``reporting`` 在 Wave 8 开启（运行报表）。
 权限与菜单都按这里判定，未开启的模块既不显示菜单，也不授予权限。
 """
 from django.conf import settings
@@ -33,6 +34,7 @@ PERMISSION_MODULE_MAP = {
     'service': 'tickets',
     'sla': 'tickets',
     'pam': 'pam',
+    'report': 'reporting',
 }
 BASE_PERMISSION_SCOPES = {'view', 'operate', 'admin'}
 
