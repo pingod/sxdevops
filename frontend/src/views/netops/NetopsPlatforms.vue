@@ -115,6 +115,7 @@
                 <el-option label="已忽略" value="IGNORED" />
               </el-select>
               <el-button type="primary" :loading="loading.conflicts" @click="loadConflicts">查询</el-button>
+              <el-button v-if="canManage" @click="openIdentifyDialog()">平台识别</el-button>
             </div>
           </div>
           <el-table v-loading="loading.conflicts" :data="conflicts.items" stripe>
@@ -151,6 +152,12 @@
             </el-table-column>
             <el-table-column label="更新时间" min-width="160">
               <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
+            </el-table-column>
+            <el-table-column v-if="canManage" label="操作" width="160" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="identifyExisting(row)">识别</el-button>
+                <el-button v-if="row.status === 'OPEN'" link type="primary" size="small" @click="openBindDialog(row)">绑定档案</el-button>
+              </template>
             </el-table-column>
           </el-table>
         </el-tab-pane>
@@ -354,6 +361,64 @@
         <el-button type="danger" :loading="rejectDialog.saving" @click="submitReject">驳回</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="identifyDialog.visible" title="设备平台识别" width="640px">
+      <el-form label-width="100px" size="small">
+        <el-form-item label="设备 ID">
+          <el-input v-model="identifyDialog.deviceId" placeholder="设备 ID" />
+        </el-form-item>
+        <el-form-item label="命令输出">
+          <el-input v-model="identifyDialog.observations" type="textarea" :rows="6" placeholder='可选。JSON 对象，如 {"show version": "..."}；留空则使用已采集库存版本' />
+        </el-form-item>
+      </el-form>
+      <div v-if="identifyDialog.result" class="netops-platform-section-head">
+        <span class="title">识别结果：{{ identifyDialog.result.status || '-' }}</span>
+        <span class="sub">{{ identifyDialog.result.source || '' }}</span>
+      </div>
+      <el-table v-if="identifyDialog.result?.suggestions?.length" :data="identifyDialog.result.suggestions" size="small" max-height="260">
+        <el-table-column label="平台" min-width="180">
+          <template #default="{ row }">
+            <span>{{ row.platform_code }}</span>
+            <span class="netops-platform-section-head sub">{{ row.name_zh || row.name_en || '' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="评分" width="90">
+          <template #default="{ row }">{{ row.score ?? '-' }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="120">
+          <template #default="{ row }">
+            <el-button v-if="canManage && row.platform_profile_id" link type="primary" size="small" @click="openBindDialog({ device_id: identifyDialog.deviceId, platform_profile_id: row.platform_profile_id })">绑定此档案</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="identifyDialog.visible = false">关闭</el-button>
+        <el-button type="primary" :loading="identifyDialog.loading" @click="submitIdentify">识别</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="bindDialog.visible" title="绑定平台档案" width="520px">
+      <el-form label-width="100px" size="small">
+        <el-form-item label="设备 ID">
+          <span>{{ bindDialog.deviceId }}</span>
+        </el-form-item>
+        <el-form-item label="平台档案">
+          <el-select v-model="bindDialog.profileId" filterable placeholder="选择平台档案" style="width: 100%">
+            <el-option v-for="item in profiles.items" :key="item.id" :label="`${item.platform_code} · ${item.name_zh || item.name_en || ''}`" :value="item.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="兼容性">
+          <el-switch v-model="bindDialog.allowVersionMismatch" active-text="允许版本不一致" />
+        </el-form-item>
+        <el-form-item label="强制覆盖">
+          <el-switch v-model="bindDialog.force" active-text="管理员强制换绑" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="bindDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="bindDialog.saving" @click="submitBind">绑定</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -370,6 +435,8 @@ import {
   getPlatformCapabilities,
   getPlatformProfile,
   getPlatformProfileHealth,
+  bindDevicePlatform,
+  identifyDevicePlatform,
   listPlatformConflicts,
   listPlatformProfileActions,
   listPlatformProfiles,
@@ -418,6 +485,15 @@ const profileDialog = reactive({
 })
 const actionDialog = reactive({ visible: false, saving: false, row: null, command: '', contract: '{}' })
 const rejectDialog = reactive({ visible: false, saving: false, release: null, reason: '' })
+const identifyDialog = reactive({ visible: false, loading: false, deviceId: '', observations: '', result: null })
+const bindDialog = reactive({
+  visible: false,
+  saving: false,
+  deviceId: '',
+  profileId: '',
+  allowVersionMismatch: false,
+  force: false,
+})
 
 const filteredProfiles = computed(() => {
   const keyword = profileSearch.value.trim().toLowerCase()
@@ -840,6 +916,94 @@ async function saveAction() {
     // 错误提示由请求层统一处理
   } finally {
     actionDialog.saving = false
+  }
+}
+
+function openIdentifyDialog(row = null) {
+  identifyDialog.deviceId = row?.device_id || ''
+  identifyDialog.observations = ''
+  identifyDialog.result = null
+  identifyDialog.visible = true
+}
+
+function observationsPayload(value) {
+  const text = String(value || '').trim()
+  if (!text) return {}
+  try {
+    const parsed = JSON.parse(text)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      ElMessage.warning('命令输出必须是 JSON 对象')
+      return null
+    }
+    return parsed
+  } catch (error) {
+    ElMessage.warning(`命令输出不是合法 JSON：${error.message}`)
+    return null
+  }
+}
+
+async function submitIdentify() {
+  if (!identifyDialog.deviceId.trim()) {
+    ElMessage.warning('请填写设备 ID')
+    return
+  }
+  const observations = observationsPayload(identifyDialog.observations)
+  if (observations === null) return
+  identifyDialog.loading = true
+  try {
+    identifyDialog.result = observations && Object.keys(observations).length
+      ? await identifyDevicePlatform(identifyDialog.deviceId.trim(), { observations })
+      : await identifyDevicePlatform(identifyDialog.deviceId.trim(), {})
+    await loadConflicts()
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '平台识别失败')
+  } finally {
+    identifyDialog.loading = false
+  }
+}
+
+async function identifyExisting(row) {
+  openIdentifyDialog(row)
+  identifyDialog.observations = ''
+  try {
+    identifyDialog.loading = true
+    identifyDialog.result = await identifyDevicePlatform(row.device_id, {})
+    await loadConflicts()
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '平台识别失败')
+  } finally {
+    identifyDialog.loading = false
+  }
+}
+
+function openBindDialog(row) {
+  bindDialog.deviceId = row?.device_id || identifyDialog.deviceId
+  bindDialog.profileId = row?.platform_profile_id || ''
+  bindDialog.allowVersionMismatch = false
+  bindDialog.force = false
+  bindDialog.visible = true
+}
+
+async function submitBind() {
+  if (!bindDialog.deviceId || !bindDialog.profileId) {
+    ElMessage.warning('请选择平台档案')
+    return
+  }
+  bindDialog.saving = true
+  try {
+    await bindDevicePlatform(bindDialog.deviceId, {
+      platform_profile_id: bindDialog.profileId,
+      allow_version_mismatch: bindDialog.allowVersionMismatch,
+      force: bindDialog.force,
+    })
+    ElMessage.success('设备平台档案已绑定')
+    bindDialog.visible = false
+    await loadConflicts()
+    await loadProfiles()
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '绑定平台档案失败')
+  } finally {
+    bindDialog.saving = false
   }
 }
 

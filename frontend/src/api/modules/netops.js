@@ -248,6 +248,11 @@ export const revokePamJitGrant = (id) => request.post(`/netops/pam/jit-grants/${
 export const checkPamJitGrant = (id, data) => request.post(`/netops/pam/jit-grants/${id}/check/`, data)
 export const reviewPamBreakGlass = (id, data) => request.post(`/netops/pam/jit-grants/${id}/review/`, data)
 
+// Wave 8：设备平台识别与绑定
+export const identifyPlatform = (data) => request.post('/netops/platforms/identify/', data)
+export const identifyDevicePlatform = (deviceId, data) => request.post(`/netops/platforms/devices/${deviceId}/identify/`, data)
+export const bindDevicePlatform = (deviceId, data) => request.post(`/netops/platforms/devices/${deviceId}/bind/`, data)
+
 // ── Wave 6 工单、服务申请与 SLA ──
 export const listUnifiedTickets = (params = {}) => request.get('/netops/tickets/', { params })
 export const getTicketSummary = (params = {}) => request.get('/netops/tickets/summary/', { params })

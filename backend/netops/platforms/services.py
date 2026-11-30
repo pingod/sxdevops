@@ -246,3 +246,79 @@ def preview_platform_action(data, user):
         user=user,
         parameters=payload['parameters'],
     )
+
+# ──────────────────────────────────────────────
+# 设备平台识别与绑定
+# ──────────────────────────────────────────────
+
+MAX_IDENTIFICATION_COMMANDS = 20
+MAX_IDENTIFICATION_OUTPUT = 100_000
+
+
+def _observations(value):
+    if value in (None, ''):
+        return {}
+    if isinstance(value, str):
+        import json
+
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f'识别命令输出不是合法 JSON：{exc}') from exc
+    if not isinstance(value, dict):
+        raise ValueError('observations 必须是「命令 -> 输出」的对象')
+    normalized = {}
+    for key, output in value.items():
+        command = str(key or '').strip()
+        if not command:
+            continue
+        text = str(output or '')
+        if len(text) > MAX_IDENTIFICATION_OUTPUT:
+            raise ValueError(f'命令输出过长：{command}')
+        normalized[command] = text
+    if len(normalized) > MAX_IDENTIFICATION_COMMANDS:
+        raise ValueError(f'识别命令最多 {MAX_IDENTIFICATION_COMMANDS} 条')
+    return normalized
+
+
+def identify_observations(data, user):
+    """根据调用方粘贴的命令输出推断设备平台，不连接设备。"""
+    data = data if isinstance(data, dict) else {}
+    observations = _observations(data.get('observations'))
+    if not observations:
+        raise ValueError('请提供至少一条识别命令输出')
+    platform_code = _text(data.get('platform_code'), 'platform_code', max_length=64)
+    return _identification().identify_platforms(
+        observations, user, platform_code=platform_code
+    )
+
+
+def identify_device(device_id, data, user):
+    """优先用已采集库存版本识别；仅当调用方提供命令输出时才比对规则。"""
+    data = data if isinstance(data, dict) else {}
+    observations = _observations(data.get('observations'))
+    service = _identification()
+    if observations:
+        platform_code = _text(data.get('platform_code'), 'platform_code', max_length=64)
+        return service.identify_device(
+            device_id, observations, user, platform_code=platform_code
+        )
+    result = service.identify_device_from_inventory(device_id, user)
+    if result is None:
+        raise ValueError('设备没有已采集的版本信息，请提供识别命令输出后再试')
+    return result
+
+
+def bind_device(device_id, data, user):
+    data = data if isinstance(data, dict) else {}
+    profile_id = _text(
+        data.get('platform_profile_id'), 'platform_profile_id', max_length=64, required=True
+    )
+    return _identification().bind_device(
+        device_id,
+        profile_id,
+        user,
+        force=bool(data.get('force')),
+        allow_version_mismatch=bool(data.get('allow_version_mismatch')),
+        binding_source='MANUAL',
+    )

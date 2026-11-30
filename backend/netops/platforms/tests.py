@@ -90,6 +90,18 @@ class PlatformRouteTests(SimpleTestCase):
             reverse('netops-librenms-binding-disable'),
             '/api/netops/platforms/librenms/bindings/disable/',
         )
+        self.assertEqual(
+            reverse('netops-platform-identify'),
+            '/api/netops/platforms/identify/',
+        )
+        self.assertEqual(
+            reverse('netops-platform-device-identify', args=['d-1']),
+            '/api/netops/platforms/devices/d-1/identify/',
+        )
+        self.assertEqual(
+            reverse('netops-platform-device-bind', args=['d-1']),
+            '/api/netops/platforms/devices/d-1/bind/',
+        )
 
 
 class PlatformFeatureTests(SimpleTestCase):
@@ -125,6 +137,14 @@ class PlatformFeatureTests(SimpleTestCase):
         )
         self.assertEqual(
             PlatformRegistryViewSet.rbac_permissions['action_preview'],
+            'netops.platform.manage',
+        )
+        self.assertEqual(
+            PlatformRegistryViewSet.rbac_permissions['identify'],
+            'netops.platform.view',
+        )
+        self.assertEqual(
+            PlatformRegistryViewSet.rbac_permissions['device_bind'],
             'netops.platform.manage',
         )
 
@@ -261,3 +281,32 @@ class LibreNMSPayloadTests(SimpleTestCase):
             LibreNMSBindingViewSet.rbac_permissions['list'],
             'netops.platform.view',
         )
+
+
+class PlatformIdentificationPayloadTests(SimpleTestCase):
+    def test_identify_requires_observations(self):
+        with self.assertRaisesMessage(ValueError, '至少一条识别命令输出'):
+            services.identify_observations({}, {'username': 'tester'})
+
+    def test_observations_accept_json_string(self):
+        with self.assertRaisesMessage(ValueError, '至少一条识别命令输出'):
+            services.identify_observations(
+                {'observations': '{}'}, {'username': 'tester'}
+            )
+
+    def test_observations_reject_non_object(self):
+        with self.assertRaisesMessage(ValueError, 'observations 必须是'):
+            services.identify_observations(
+                {'observations': ['show version']}, {'username': 'tester'}
+            )
+
+    def test_observations_limit_command_count(self):
+        observations = {f'show {index}': 'x' for index in range(21)}
+        with self.assertRaisesMessage(ValueError, '最多 20 条'):
+            services.identify_observations(
+                {'observations': observations}, {'username': 'tester'}
+            )
+
+    def test_bind_requires_profile(self):
+        with self.assertRaisesMessage(ValueError, 'platform_profile_id 不能为空'):
+            services.bind_device('d-1', {}, {'username': 'tester'})

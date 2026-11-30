@@ -44,6 +44,9 @@ class PlatformRegistryViewSet(NetopsServiceViewSet):
         'migration_preview': 'netops.platform.view',
         'identification_conflicts': 'netops.platform.view',
         'action_preview': 'netops.platform.manage',
+        'identify': 'netops.platform.view',
+        'device_identify': 'netops.platform.view',
+        'device_bind': 'netops.platform.manage',
     }
 
     @action(detail=False, methods=['get'])
@@ -72,6 +75,47 @@ class PlatformRegistryViewSet(NetopsServiceViewSet):
     def action_preview(self, request):
         payload = _run(
             services.preview_platform_action, request.data or {}, self.netops_user()
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['post'])
+    def identify(self, request):
+        payload = _run(
+            services.identify_observations, request.data or {}, self.netops_user()
+        )
+        return Response(payload)
+
+    @action(
+        detail=False,
+        methods=['post'],
+        url_path=r'devices/(?P<device_id>[^/.]+)/identify',
+    )
+    def device_identify(self, request, device_id=None):
+        payload = _run(
+            services.identify_device, device_id, request.data or {}, self.netops_user()
+        )
+        return Response(payload)
+
+    @action(
+        detail=False,
+        methods=['post'],
+        url_path=r'devices/(?P<device_id>[^/.]+)/bind',
+    )
+    def device_bind(self, request, device_id=None):
+        payload = _run(
+            services.bind_device, device_id, request.data or {}, self.netops_user()
+        )
+        profile = payload.get('platform_profile') or {}
+        profile_id = str(profile.get('id') or payload.get('platform_profile_id') or '')
+        mirror_event(
+            request=request,
+            action='platform.device.bind',
+            title=f'绑定设备平台档案 {device_id}',
+            summary=profile_id,
+            resource_type='netops_device',
+            resource_id=str(device_id),
+            resource_name=str(payload.get('hostname') or device_id),
+            metadata={'platform_profile_id': profile_id},
         )
         return Response(payload)
 
