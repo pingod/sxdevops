@@ -226,6 +226,20 @@ export const reviewAutomationScript = (id, data) => request.post(`/netops/automa
 export const validateAutomationScript = (data) => request.post('/netops/automation/scripts/validate/', data)
 export const listAutomationScriptApprovers = () => request.get('/netops/automation/scripts/approvers/')
 
+// Wave 5：Playbook 版本治理
+export const listPlaybookFamilies = (params = {}) => request.get('/netops/automation/playbooks/', { params })
+export const listPlaybookPlatforms = () => request.get('/netops/automation/playbooks/platforms/')
+export const listPlaybookScenarios = () => request.get('/netops/automation/playbooks/scenarios/')
+export const listPlaybookVersions = (playbookId, params = {}) => request.get(`/netops/automation/playbooks/${playbookId}/versions/`, { params })
+export const createPlaybookVersion = (playbookId, data) => request.post(`/netops/automation/playbooks/${playbookId}/versions/`, data)
+export const getPlaybookVersion = (versionId) => request.get(`/netops/automation/playbook-versions/${versionId}/`)
+export const updatePlaybookVersion = (versionId, data) => request.put(`/netops/automation/playbook-versions/${versionId}/`, data)
+export const validatePlaybookVersion = (versionId) => request.post(`/netops/automation/playbook-versions/${versionId}/validate/`)
+export const submitPlaybookVersion = (versionId) => request.post(`/netops/automation/playbook-versions/${versionId}/submit/`)
+export const approvePlaybookVersion = (versionId) => request.post(`/netops/automation/playbook-versions/${versionId}/approve/`)
+export const publishPlaybookVersion = (versionId) => request.post(`/netops/automation/playbook-versions/${versionId}/publish/`)
+export const rollbackPlaybookVersion = (playbookId, versionId) => request.post(`/netops/automation/playbooks/${playbookId}/rollback/`, { version_id: versionId })
+
 // ── Wave 6 工单、服务申请与 SLA ──
 export const listUnifiedTickets = (params = {}) => request.get('/netops/tickets/', { params })
 export const getTicketSummary = (params = {}) => request.get('/netops/tickets/summary/', { params })

@@ -1,0 +1,528 @@
+<template>
+  <div class="fade-in release-page workbench-page-shell">
+    <section class="hero panel">
+      <div class="release-hero-copy">
+        <div class="release-hero-title-row release-hero-title-inline">
+          <span class="release-header-icon"><el-icon><Tickets /></el-icon></span>
+          <h2>Playbook 版本</h2>
+        </div>
+      </div>
+    </section>
+
+    <div class="audit-grid">
+      <div class="audit-card audit-card--inline">
+        <div class="stat-value">{{ families.length }}</div>
+        <div class="stat-label">剧本总数</div>
+      </div>
+      <div class="audit-card audit-card--inline audit-card--success">
+        <div class="stat-value">{{ statusCount('PUBLISHED') }}</div>
+        <div class="stat-label">已发布</div>
+      </div>
+      <div class="audit-card audit-card--inline" :class="{ 'audit-card--warning': statusCount('IN_REVIEW') > 0 }">
+        <div class="stat-value">{{ statusCount('IN_REVIEW') }}</div>
+        <div class="stat-label">待审批</div>
+      </div>
+      <div class="audit-card audit-card--inline">
+        <div class="stat-value">{{ statusCount('DRAFT') }}</div>
+        <div class="stat-label">草稿</div>
+      </div>
+    </div>
+
+    <div class="workbench-card release-content-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
+          <span class="toolbar-title">剧本目录</span>
+          <span class="toolbar-desc">版本需先通过校验才能提交审批；创建人不能审批自己的版本，发布后旧版本自动弃用。</span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-button :loading="loading" @click="reload">
+            <el-icon><RefreshRight /></el-icon>
+            刷新
+          </el-button>
+          <el-button @click="openScenarios">场景模板</el-button>
+          <el-button v-if="canManage" type="primary" @click="openCreate">新建剧本</el-button>
+        </div>
+      </div>
+
+      <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+        <div class="workbench-toolbar-left">
+          <el-input v-model="filters.q" clearable placeholder="搜索剧本标识" style="width: 260px" @keyup.enter="applyFilters" />
+          <el-button type="primary" @click="applyFilters">查询</el-button>
+        </div>
+      </div>
+
+      <el-table v-loading="loading" :data="families" stripe>
+        <el-table-column label="剧本" min-width="220">
+          <template #default="{ row }">
+            <div class="netops-device-cell">
+              <span class="netops-device-name">{{ row.playbook_id }}</span>
+              <span class="netops-device-sub">{{ row.name || '未命名版本' }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="最新版本" width="120">
+          <template #default="{ row }">v{{ row.version_number }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="110">
+          <template #default="{ row }">
+            <el-tag size="small" :type="statusTagType(row.status)">{{ row.status_label || row.status }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="校验" width="100">
+          <template #default="{ row }">
+            <span class="netops-device-sub">{{ row.validation_label || '-' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="版本数" width="90">
+          <template #default="{ row }">{{ row.version_count }}</template>
+        </el-table-column>
+        <el-table-column label="线上版本" width="130">
+          <template #default="{ row }">
+            <span v-if="row.published_version_number">v{{ row.published_version_number }}</span>
+            <span v-else class="netops-device-sub">未发布</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="更新时间" width="170">
+          <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="170" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="openVersions(row)">版本列表</el-button>
+            <el-button v-if="canManage" link type="primary" size="small" @click="openCreate(row)">新建版本</el-button>
+          </template>
+        </el-table-column>
+        <template #empty><el-empty description="暂无 Playbook 版本" :image-size="80" /></template>
+      </el-table>
+
+      <div class="netops-pagination">
+        <el-pagination v-model:current-page="filters.page" v-model:page-size="filters.page_size" :total="total" :page-sizes="[10, 20, 50, 100]" layout="total, sizes, prev, pager, next" @current-change="load" @size-change="applyFilters" />
+      </div>
+    </div>
+
+    <el-drawer v-model="versionsDrawer.visible" :title="`版本列表 · ${versionsDrawer.playbookId || ''}`" size="72%">
+      <div v-loading="versionsDrawer.loading">
+        <div class="workbench-card-actions version-toolbar">
+          <el-button v-if="canManage" size="small" type="primary" @click="openCreate({ playbook_id: versionsDrawer.playbookId })">新建版本</el-button>
+          <el-button size="small" @click="loadVersions(versionsDrawer.playbookId)">刷新</el-button>
+        </div>
+        <el-table :data="versionsDrawer.items" stripe>
+          <el-table-column label="版本" width="110">
+            <template #default="{ row }">v{{ row.version_number }}</template>
+          </el-table-column>
+          <el-table-column label="名称" min-width="180">
+            <template #default="{ row }">{{ row.name || '-' }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="110">
+            <template #default="{ row }">
+              <el-tag size="small" :type="statusTagType(row.status)">{{ row.status_label || row.status }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="校验" width="100">
+            <template #default="{ row }">{{ row.validation_label || '-' }}</template>
+          </el-table-column>
+          <el-table-column label="创建人" width="140">
+            <template #default="{ row }">{{ row.created_by || '-' }}</template>
+          </el-table-column>
+          <el-table-column label="更新时间" width="170">
+            <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
+          </el-table-column>
+          <el-table-column label="操作" width="330" fixed="right">
+            <template #default="{ row }">
+              <el-button link type="primary" size="small" @click="viewVersion(row)">详情</el-button>
+              <el-button v-if="canManage && row.status === 'DRAFT'" link type="primary" size="small" @click="editVersion(row)">编辑</el-button>
+              <el-button v-if="canManage && row.status !== 'SNAPSHOT'" link type="primary" size="small" @click="runVersionAction(row, 'validate')">校验</el-button>
+              <el-button v-if="canManage && row.status === 'DRAFT'" link type="warning" size="small" @click="runVersionAction(row, 'submit')">提交</el-button>
+              <el-button v-if="canApprove && row.status === 'IN_REVIEW'" link type="success" size="small" @click="runVersionAction(row, 'approve')">批准</el-button>
+              <el-button v-if="canApprove && row.status === 'APPROVED'" link type="success" size="small" @click="runVersionAction(row, 'publish')">发布</el-button>
+              <el-button v-if="canApprove && ['PUBLISHED', 'DEPRECATED'].includes(row.status)" link type="warning" size="small" @click="rollback(row)">回滚到此版本</el-button>
+            </template>
+          </el-table-column>
+          <template #empty><el-empty description="暂无版本" :image-size="70" /></template>
+        </el-table>
+      </div>
+    </el-drawer>
+
+    <el-dialog v-model="editor.visible" :title="editor.mode === 'create' ? '新建 Playbook 版本' : `编辑版本 · v${editor.form.version_number || ''}`" width="860px" destroy-on-close>
+      <el-form label-width="96px" size="small">
+        <el-row :gutter="16">
+          <el-col :span="10">
+            <el-form-item label="剧本标识">
+              <el-input v-model="editor.form.playbook_id" :disabled="editor.mode === 'edit'" placeholder="如 core-switch-upgrade" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="14">
+            <el-form-item label="版本名称">
+              <el-input v-model="editor.form.name" placeholder="版本说明" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="24">
+            <el-form-item label="定义 JSON">
+              <el-input v-model="editor.form.definition" type="textarea" :rows="18" class="script-editor" placeholder="Playbook definition" />
+            </el-form-item>
+          </el-col>
+        </el-row>
+      </el-form>
+      <el-alert v-if="editor.error" :closable="false" type="error" :title="editor.error" />
+      <template #footer>
+        <el-button @click="editor.visible = false">取消</el-button>
+        <el-button type="primary" :loading="editor.saving" @click="saveVersion">保存草稿</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="detail.visible" :title="`版本详情 · v${detail.version?.version_number || ''}`" width="780px">
+      <div v-loading="detail.loading">
+        <template v-if="detail.version">
+          <el-descriptions :column="2" border size="small">
+            <el-descriptions-item label="剧本">{{ detail.version.playbook_id }}</el-descriptions-item>
+            <el-descriptions-item label="状态">{{ detail.version.status_label || detail.version.status }}</el-descriptions-item>
+            <el-descriptions-item label="校验">{{ detail.version.validation_label || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="校验结果">{{ validationText(detail.version.validation_result) }}</el-descriptions-item>
+            <el-descriptions-item label="创建人">{{ detail.version.created_by || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="更新时间">{{ formatTime(detail.version.updated_at) }}</el-descriptions-item>
+          </el-descriptions>
+          <div class="netops-drawer-section-title">定义</div>
+          <pre class="script-content">{{ prettyDefinition(detail.version.definition) }}</pre>
+        </template>
+      </div>
+    </el-dialog>
+
+    <el-dialog v-model="scenarios.visible" title="内置场景模板" width="820px">
+      <div v-loading="scenarios.loading">
+        <el-table :data="scenarios.items" size="small" max-height="460">
+          <el-table-column label="场景" min-width="200">
+            <template #default="{ row }">
+              <div class="netops-device-cell">
+                <span class="netops-device-name">{{ row.name_zh || row.name }}</span>
+                <span class="netops-device-sub">{{ row.id }}</span>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="分类" width="140">
+            <template #default="{ row }">{{ row.category || '-' }}</template>
+          </el-table-column>
+          <el-table-column label="风险" width="90">
+            <template #default="{ row }">
+              <el-tag size="small" :type="riskTagType(row.risk)" effect="plain">{{ riskLabel(row.risk) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="支持平台" min-width="220">
+            <template #default="{ row }">{{ (row.supported_platforms || []).join(' / ') || '-' }}</template>
+          </el-table-column>
+        </el-table>
+      </div>
+    </el-dialog>
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { RefreshRight, Tickets } from '@element-plus/icons-vue'
+import {
+  approvePlaybookVersion,
+  createPlaybookVersion,
+  getPlaybookVersion,
+  listPlaybookFamilies,
+  listPlaybookScenarios,
+  listPlaybookVersions,
+  publishPlaybookVersion,
+  rollbackPlaybookVersion,
+  submitPlaybookVersion,
+  updatePlaybookVersion,
+  validatePlaybookVersion,
+} from '@/api/modules/netops'
+import { useAuthStore } from '@/stores/auth'
+
+const authStore = useAuthStore()
+const canManage = computed(() => authStore.hasPermission('netops.playbook.manage'))
+const canApprove = computed(() => authStore.hasPermission('netops.playbook.approve'))
+
+const templateDefinition = JSON.stringify(
+  {
+    name: '示例剧本',
+    phases: {
+      pre_check: [],
+      execute: [],
+      post_check: [],
+      rollback: [],
+    },
+  },
+  null,
+  2,
+)
+
+const loading = ref(false)
+const families = ref([])
+const total = ref(0)
+const filters = reactive({ q: '', page: 1, page_size: 20 })
+
+const versionsDrawer = reactive({ visible: false, loading: false, playbookId: '', items: [] })
+const editor = reactive({
+  visible: false,
+  mode: 'create',
+  saving: false,
+  error: '',
+  form: { playbook_id: '', name: '', definition: templateDefinition, version_number: null, version_id: '' },
+})
+const detail = reactive({ visible: false, loading: false, version: null })
+const scenarios = reactive({ visible: false, loading: false, items: [] })
+
+function statusCount(status) {
+  return families.value.filter((row) => row.status === status).length
+}
+
+function statusTagType(value) {
+  if (value === 'PUBLISHED') return 'success'
+  if (value === 'IN_REVIEW' || value === 'APPROVED') return 'warning'
+  if (value === 'DEPRECATED') return 'info'
+  return ''
+}
+
+function riskTagType(value) {
+  if (value === 'high') return 'danger'
+  if (value === 'medium') return 'warning'
+  return 'success'
+}
+
+function riskLabel(value) {
+  if (value === 'high') return '高'
+  if (value === 'medium') return '中'
+  if (value === 'low') return '低'
+  return value || '-'
+}
+
+function formatTime(value) {
+  if (!value) return '-'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return String(value)
+  return date.toLocaleString('zh-CN', { hour12: false })
+}
+
+function validationText(result) {
+  if (!result || (!result.checksum && !result.valid && !result.errors?.length)) return '-'
+  if (result.valid) return '通过'
+  return (result.errors || []).map((item) => item.message || item.code).join('；') || '未通过'
+}
+
+function prettyDefinition(value) {
+  if (!value) return '（空）'
+  try {
+    return JSON.stringify(value, null, 2)
+  } catch {
+    return String(value)
+  }
+}
+
+function errorMessage(error, fallback) {
+  return error?.response?.data?.detail || fallback
+}
+
+async function load() {
+  loading.value = true
+  try {
+    const params = { ...filters }
+    if (!params.q) delete params.q
+    const data = await listPlaybookFamilies(params)
+    families.value = data?.items || []
+    total.value = data?.total || 0
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载 Playbook 列表失败'))
+  } finally {
+    loading.value = false
+  }
+}
+
+function reload() {
+  load()
+}
+
+function applyFilters() {
+  filters.page = 1
+  load()
+}
+
+async function loadVersions(playbookId) {
+  versionsDrawer.loading = true
+  try {
+    const data = await listPlaybookVersions(playbookId, { include_snapshots: false })
+    versionsDrawer.items = data?.items || []
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载版本列表失败'))
+  } finally {
+    versionsDrawer.loading = false
+  }
+}
+
+async function openVersions(row) {
+  versionsDrawer.playbookId = row.playbook_id
+  versionsDrawer.items = []
+  versionsDrawer.visible = true
+  await loadVersions(row.playbook_id)
+}
+
+function openCreate(row = null) {
+  editor.mode = 'create'
+  editor.error = ''
+  editor.form = {
+    playbook_id: row?.playbook_id || '',
+    name: '',
+    definition: templateDefinition,
+    version_number: null,
+    version_id: '',
+  }
+  editor.visible = true
+}
+
+function editVersion(row) {
+  editor.mode = 'edit'
+  editor.error = ''
+  editor.form = {
+    playbook_id: row.playbook_id,
+    name: row.name || '',
+    definition: prettyDefinition(row.definition),
+    version_number: row.version_number,
+    version_id: row.id,
+  }
+  editor.visible = true
+}
+
+async function saveVersion() {
+  const form = editor.form
+  if (!form.playbook_id.trim()) {
+    ElMessage.warning('请填写剧本标识')
+    return
+  }
+  if (!form.name.trim()) {
+    ElMessage.warning('请填写版本名称')
+    return
+  }
+  let definition
+  try {
+    definition = JSON.parse(form.definition)
+  } catch (error) {
+    editor.error = `定义不是合法 JSON：${error.message}`
+    return
+  }
+  editor.saving = true
+  editor.error = ''
+  try {
+    if (editor.mode === 'create') {
+      await createPlaybookVersion(form.playbook_id.trim(), { name: form.name.trim(), definition })
+      ElMessage.success('版本草稿已创建')
+    } else {
+      await updatePlaybookVersion(form.version_id, { name: form.name.trim(), definition })
+      ElMessage.success('版本草稿已更新')
+    }
+    editor.visible = false
+    await load()
+    if (versionsDrawer.visible) await loadVersions(versionsDrawer.playbookId)
+  } catch (error) {
+    editor.error = errorMessage(error, '保存版本失败')
+    ElMessage.error(editor.error)
+  } finally {
+    editor.saving = false
+  }
+}
+
+async function viewVersion(row) {
+  detail.visible = true
+  detail.loading = true
+  detail.version = null
+  try {
+    detail.version = await getPlaybookVersion(row.id)
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载版本详情失败'))
+  } finally {
+    detail.loading = false
+  }
+}
+
+async function runVersionAction(row, action) {
+  const labels = { validate: '校验', submit: '提交审批', approve: '批准', publish: '发布' }
+  try {
+    if (action === 'validate') {
+      const result = await validatePlaybookVersion(row.id)
+      if (result?.valid) ElMessage.success('校验通过')
+      else ElMessage.warning((result?.errors || []).map((item) => item.message).join('；') || '校验未通过')
+    } else {
+      const call = {
+        submit: submitPlaybookVersion,
+        approve: approvePlaybookVersion,
+        publish: publishPlaybookVersion,
+      }[action]
+      await call(row.id)
+      ElMessage.success(`${labels[action]}成功`)
+    }
+    await loadVersions(versionsDrawer.playbookId)
+    await load()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, `${labels[action] || '操作'}失败`))
+  }
+}
+
+async function rollback(row) {
+  try {
+    await ElMessageBox.confirm(
+      `确认将「${versionsDrawer.playbookId}」回滚到 v${row.version_number}？当前线上版本会被弃用。`,
+      '回滚版本',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await rollbackPlaybookVersion(versionsDrawer.playbookId, row.id)
+    ElMessage.success('已回滚')
+    await loadVersions(versionsDrawer.playbookId)
+    await load()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '回滚失败'))
+  }
+}
+
+async function openScenarios() {
+  scenarios.visible = true
+  scenarios.loading = true
+  try {
+    const data = await listPlaybookScenarios()
+    scenarios.items = data?.items || []
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载场景模板失败'))
+  } finally {
+    scenarios.loading = false
+  }
+}
+
+onMounted(load)
+</script>
+
+<style scoped>
+.netops-drawer-section-title {
+  margin: 18px 0 10px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+.script-content {
+  margin: 0;
+  padding: 16px;
+  max-height: 420px;
+  overflow: auto;
+  border-radius: 10px;
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-primary);
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.script-editor :deep(textarea) {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.version-toolbar {
+  margin-bottom: 12px;
+  justify-content: flex-end;
+}
+</style>

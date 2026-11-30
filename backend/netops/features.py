@@ -33,6 +33,7 @@ PERMISSION_MODULE_MAP = {
     'job': 'automation',
     'inspection': 'automation',
     'script': 'automation',
+    'playbook': 'automation',
     'ticket': 'tickets',
     'service': 'tickets',
     'sla': 'tickets',

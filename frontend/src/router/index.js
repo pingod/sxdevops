@@ -584,6 +584,12 @@ const routes = [
         meta: { title: '脚本库', icon: 'Document', permission: 'netops.script.view' },
       },
       {
+        path: 'netops/playbooks',
+        name: 'NetopsPlaybooks',
+        component: () => import('@/views/netops/NetopsPlaybooks.vue'),
+        meta: { title: 'Playbook 版本', icon: 'Tickets', permission: 'netops.playbook.view' },
+      },
+      {
         path: 'netops/tickets',
         name: 'NetopsTickets',
         component: () => import('@/views/netops/NetopsTickets.vue'),

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from rest_framework import status
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
@@ -11,7 +11,7 @@ from netops.core.audit import mirror_event
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 from rbac.permissions import build_rbac_permission
 
-from . import scripts, services
+from . import playbooks, scripts, services
 
 
 def _run(function, *args, **kwargs):
@@ -450,3 +450,164 @@ class ScriptViewSet(NetopsServiceViewSet):
             severity='warning' if action == 'reject' else 'info',
         )
         return Response(payload)
+
+
+def _ensure_action_permission(request, code):
+    if not build_rbac_permission(code)().has_permission(request, None):
+        raise PermissionDenied('没有执行该网络运维操作的权限。')
+
+
+class PlaybookViewSet(NetopsServiceViewSet):
+    """剧本族、场景模板与版本治理（不含设备执行）。"""
+
+    netops_module = 'automation'
+    rbac_permissions = {
+        'list': 'netops.playbook.view',
+        'platforms': 'netops.playbook.view',
+        'scenarios': 'netops.playbook.view',
+        'versions': 'netops.playbook.view',
+        'rollback': 'netops.playbook.approve',
+    }
+
+    def list(self, request):
+        page, page_size = _paged(request)
+        payload = _run(
+            playbooks.list_playbook_families,
+            q=request.query_params.get('q') or '',
+            page=page,
+            page_size=page_size,
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['get'])
+    def platforms(self, request):
+        return Response(_run(playbooks.list_platforms))
+
+    @action(detail=False, methods=['get', 'post'], url_path='scenarios')
+    def scenarios(self, request):
+        actor = self.netops_user()
+        if request.method == 'POST':
+            _ensure_action_permission(request, 'netops.playbook.manage')
+            payload = _run(playbooks.create_custom_scenario, request.data or {}, user=actor)
+            mirror_event(
+                request=request,
+                action='playbook.scenario.create',
+                title=f'创建 Playbook 场景 {payload.get("name")}',
+                resource_type='netops_playbook_scenario',
+                resource_id=str(payload.get('id') or ''),
+                resource_name=str(payload.get('name') or ''),
+            )
+            return Response(payload, status=status.HTTP_201_CREATED)
+        return Response(_run(playbooks.list_scenarios, actor))
+
+    @action(detail=True, methods=['get', 'post'], url_path='versions')
+    def versions(self, request, pk=None):
+        actor = self.netops_user()
+        if request.method == 'POST':
+            _ensure_action_permission(request, 'netops.playbook.manage')
+            payload = _run(
+                playbooks.create_version, pk, request.data or {}, user=actor
+            )
+            mirror_event(
+                request=request,
+                action='playbook.version.create',
+                title=f'创建 Playbook 版本 {payload.get("name")}',
+                resource_type='netops_playbook_version',
+                resource_id=str(payload.get('id') or ''),
+                resource_name=str(payload.get('name') or ''),
+                metadata={'playbook_id': pk},
+            )
+            return Response(payload, status=status.HTTP_201_CREATED)
+        include_snapshots = str(request.query_params.get('include_snapshots') or '').lower() in {
+            '1', 'true', 'yes',
+        }
+        return Response(_run(
+            playbooks.list_versions, pk, user=actor,
+            include_snapshots=include_snapshots,
+        ))
+
+    @action(detail=True, methods=['post'])
+    def rollback(self, request, pk=None):
+        data = request.data or {}
+        version_id = str(data.get('version_id') or '').strip()
+        if not version_id:
+            raise ValidationError('请选择要回滚到的版本')
+        actor = self.netops_user()
+        payload = _run(
+            playbooks.rollback_version, pk, version_id, user=actor
+        )
+        mirror_event(
+            request=request,
+            action='playbook.version.rollback',
+            title=f'回滚 Playbook 版本 {pk}',
+            resource_type='netops_playbook_version',
+            resource_id=version_id,
+            resource_name=str(payload.get('name') or ''),
+            severity='warning',
+            metadata={'playbook_id': pk},
+        )
+        return Response(payload)
+
+
+class PlaybookVersionViewSet(NetopsServiceViewSet):
+    """单个 Playbook 版本的详情、草稿更新与生命周期流转。"""
+
+    netops_module = 'automation'
+    rbac_permissions = {
+        'retrieve': 'netops.playbook.view',
+        'update': 'netops.playbook.manage',
+        'partial_update': 'netops.playbook.manage',
+        'validate': 'netops.playbook.manage',
+        'submit': 'netops.playbook.manage',
+        'approve': 'netops.playbook.approve',
+        'publish': 'netops.playbook.approve',
+    }
+
+    def retrieve(self, request, pk=None):
+        return Response(_run(playbooks.get_version, pk, user=self.netops_user()))
+
+    def update(self, request, pk=None):
+        payload = _run(
+            playbooks.update_version, pk, request.data or {}, user=self.netops_user()
+        )
+        mirror_event(
+            request=request,
+            action='playbook.version.update',
+            title=f'更新 Playbook 版本 {pk}',
+            resource_type='netops_playbook_version',
+            resource_id=str(pk),
+            resource_name=str(payload.get('name') or ''),
+        )
+        return Response(payload)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk)
+
+    @action(detail=True, methods=['post'])
+    def validate(self, request, pk=None):
+        payload = _run(playbooks.validate_version, pk, user=self.netops_user())
+        return Response(payload)
+
+    def _transition(self, request, pk, action_name, method):
+        payload = _run(method, pk, user=self.netops_user())
+        mirror_event(
+            request=request,
+            action=f'playbook.version.{action_name}',
+            title=f'{action_name} Playbook 版本 {pk}',
+            resource_type='netops_playbook_version',
+            resource_id=str(pk),
+            resource_name=str(payload.get('name') or ''),
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['post'])
+    def submit(self, request, pk=None):
+        return self._transition(request, pk, 'submit', playbooks.submit_version)
+
+    @action(detail=True, methods=['post'])
+    def approve(self, request, pk=None):
+        return self._transition(request, pk, 'approve', playbooks.approve_version)
+
+    @action(detail=True, methods=['post'])
+    def publish(self, request, pk=None):
+        return self._transition(request, pk, 'publish', playbooks.publish_version)

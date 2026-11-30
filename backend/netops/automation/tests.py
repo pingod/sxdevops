@@ -11,17 +11,30 @@ from rest_framework.test import APIRequestFactory
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
-from netops.automation import scripts, services
+from netops.automation import playbooks, scripts, services
 from netops.automation.schedules import schedule_is_due
 from netops.automation.urls import router
-from netops.automation.views import InspectionViewSet, JobViewSet, ScriptViewSet
+from netops.automation.views import (
+    InspectionViewSet,
+    JobViewSet,
+    PlaybookVersionViewSet,
+    PlaybookViewSet,
+    ScriptViewSet,
+)
 
 
 class AutomationRouteTests(SimpleTestCase):
     def test_wave5_routes_are_registered(self):
         prefixes = {prefix for prefix, _viewset, _basename in router.registry}
         self.assertEqual(
-            prefixes, {'automation/jobs', 'automation/inspection', 'automation/scripts'}
+            prefixes,
+            {
+                'automation/jobs',
+                'automation/inspection',
+                'automation/scripts',
+                'automation/playbooks',
+                'automation/playbook-versions',
+            },
         )
 
     def test_app_is_installed(self):
@@ -83,6 +96,39 @@ class AutomationRouteTests(SimpleTestCase):
             '/api/netops/automation/scripts/script-1/review/',
         )
 
+    def test_playbook_routes_are_reversible(self):
+        self.assertEqual(
+            reverse('netops-playbook-list'), '/api/netops/automation/playbooks/'
+        )
+        self.assertEqual(
+            reverse('netops-playbook-platforms'),
+            '/api/netops/automation/playbooks/platforms/',
+        )
+        self.assertEqual(
+            reverse('netops-playbook-scenarios'),
+            '/api/netops/automation/playbooks/scenarios/',
+        )
+        self.assertEqual(
+            reverse('netops-playbook-versions', kwargs={'pk': 'demo'}),
+            '/api/netops/automation/playbooks/demo/versions/',
+        )
+        self.assertEqual(
+            reverse('netops-playbook-rollback', kwargs={'pk': 'demo'}),
+            '/api/netops/automation/playbooks/demo/rollback/',
+        )
+        self.assertEqual(
+            reverse('netops-playbook-version-detail', kwargs={'pk': 'v1'}),
+            '/api/netops/automation/playbook-versions/v1/',
+        )
+        self.assertEqual(
+            reverse('netops-playbook-version-validate', kwargs={'pk': 'v1'}),
+            '/api/netops/automation/playbook-versions/v1/validate/',
+        )
+        self.assertEqual(
+            reverse('netops-playbook-version-publish', kwargs={'pk': 'v1'}),
+            '/api/netops/automation/playbook-versions/v1/publish/',
+        )
+
 
 class AutomationFeatureTests(SimpleTestCase):
     @override_settings(NETOPS_MODULES=['core', 'automation'])
@@ -94,6 +140,9 @@ class AutomationFeatureTests(SimpleTestCase):
         self.assertTrue(features.permission_enabled('netops.script.view'))
         self.assertTrue(features.permission_enabled('netops.script.manage'))
         self.assertTrue(features.permission_enabled('netops.script.approve'))
+        self.assertTrue(features.permission_enabled('netops.playbook.view'))
+        self.assertTrue(features.permission_enabled('netops.playbook.manage'))
+        self.assertTrue(features.permission_enabled('netops.playbook.approve'))
 
     @override_settings(NETOPS_MODULES=['core'])
     def test_wave5_permissions_hidden_without_module(self):
@@ -101,6 +150,7 @@ class AutomationFeatureTests(SimpleTestCase):
         self.assertFalse(features.permission_enabled('netops.inspection.view'))
         self.assertFalse(features.permission_enabled('netops.script.view'))
         self.assertFalse(features.permission_enabled('netops.script.manage'))
+        self.assertFalse(features.permission_enabled('netops.playbook.view'))
         self.assertTrue(features.permission_enabled('netops.view'))
 
 
@@ -178,6 +228,33 @@ class AutomationPermissionTests(SimpleTestCase):
         self.assertEqual(
             self._codes(InspectionViewSet, 'item_detail', 'PATCH'),
             ('netops.inspection.manage',),
+        )
+
+
+    def test_playbook_permissions_separate_authoring_and_publishing(self):
+        self.assertEqual(
+            self._codes(PlaybookViewSet, 'list', 'GET'),
+            ('netops.playbook.view',),
+        )
+        self.assertEqual(
+            self._codes(PlaybookViewSet, 'rollback', 'POST'),
+            ('netops.playbook.approve',),
+        )
+        self.assertEqual(
+            self._codes(PlaybookVersionViewSet, 'retrieve', 'GET'),
+            ('netops.playbook.view',),
+        )
+        self.assertEqual(
+            self._codes(PlaybookVersionViewSet, 'validate', 'POST'),
+            ('netops.playbook.manage',),
+        )
+        self.assertEqual(
+            self._codes(PlaybookVersionViewSet, 'submit', 'POST'),
+            ('netops.playbook.manage',),
+        )
+        self.assertEqual(
+            self._codes(PlaybookVersionViewSet, 'approve', 'POST'),
+            ('netops.playbook.approve',),
         )
 
 
@@ -343,4 +420,46 @@ class ScriptValidationTests(SimpleTestCase):
             scripts.create_script(
                 {'id': 'demo_script', 'name': 'demo', 'status': 'released'},
                 actor={'id': 'sx-tester', 'username': 'tester'},
+            )
+
+
+class PlaybookDefinitionTests(SimpleTestCase):
+    def test_platform_catalog_is_exposed(self):
+        payload = playbooks.list_platforms()
+        ids = {item['id'] for item in payload['items']}
+        self.assertIn('cisco_ios', ids)
+        self.assertIn('huawei_vrp', ids)
+
+    def test_create_version_requires_definition(self):
+        with self.assertRaisesMessage(ValueError, '请提供 Playbook 定义'):
+            playbooks.create_version('demo', {'name': 'v1'}, user={'role': 'Administrator'})
+
+    def test_create_version_rejects_invalid_json_definition(self):
+        with self.assertRaisesMessage(ValueError, '不是合法 JSON'):
+            playbooks.create_version(
+                'demo',
+                {'name': 'v1', 'definition': '{not json'},
+                user={'role': 'Administrator'},
+            )
+
+    def test_custom_scenario_requires_name(self):
+        with self.assertRaisesMessage(ValueError, '场景名称不能为空'):
+            playbooks.create_custom_scenario({}, user={'role': 'Administrator'})
+
+    def test_custom_scenario_requires_platforms(self):
+        with self.assertRaisesMessage(ValueError, '至少需要选择一个支持的平台'):
+            playbooks.create_custom_scenario(
+                {'name': 'demo'}, user={'role': 'Administrator'}
+            )
+
+    def test_custom_scenario_cannot_shadow_builtin_template(self):
+        with self.assertRaisesMessage(FileExistsError, '内置模板冲突'):
+            playbooks.create_custom_scenario(
+                {
+                    'id': 'domestic-readonly-inspection',
+                    'name': 'demo',
+                    'supported_platforms': ['huawei_vrp'],
+                    'platform_phases': {'huawei_vrp': {}},
+                },
+                user={'role': 'Administrator'},
             )
