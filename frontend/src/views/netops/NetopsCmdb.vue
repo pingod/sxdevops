@@ -209,6 +209,44 @@
             <el-pagination v-model:current-page="vrfFilters.page" v-model:page-size="vrfFilters.page_size" :total="vrfTotal" :page-sizes="[10, 20, 50]" layout="total, sizes, prev, pager, next" @current-change="loadVrfs" @size-change="loadVrfs" />
           </div>
         </el-tab-pane>
+
+        <el-tab-pane label="设备类型" name="deviceTypes">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-input v-model="deviceTypeFilters.q" clearable placeholder="搜索厂商 / 型号 / 角色" style="width: 240px" @keyup.enter="loadDeviceTypes" />
+              <el-button type="primary" @click="loadDeviceTypes">查询</el-button>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button v-if="canManage" type="primary" @click="openDeviceTypeDialog()">新建设备类型</el-button>
+            </div>
+          </div>
+          <el-table v-loading="loading.deviceTypes" :data="deviceTypes" stripe>
+            <el-table-column label="型号" min-width="200">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.model }}</span>
+                  <span class="netops-device-sub">{{ row.vendor || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="device_role" label="角色" width="130" />
+            <el-table-column label="U 高 / 功率" width="150">
+              <template #default="{ row }">{{ row.u_height || 0 }}U / {{ row.power_watts || 0 }}W</template>
+            </el-table-column>
+            <el-table-column prop="depth_class" label="深度" width="100" />
+            <el-table-column prop="description" label="描述" min-width="200" />
+            <el-table-column label="操作" width="150" fixed="right">
+              <template #default="{ row }">
+                <el-button v-if="canManage" link type="primary" size="small" @click="openDeviceTypeDialog(row)">编辑</el-button>
+                <el-button v-if="canManage" link type="danger" size="small" @click="removeDeviceType(row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无设备类型" :image-size="80" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination v-model:current-page="deviceTypeFilters.page" v-model:page-size="deviceTypeFilters.page_size" :total="deviceTypeTotal" :page-sizes="[20, 50, 100]" layout="total, sizes, prev, pager, next" @current-change="loadDeviceTypes" @size-change="loadDeviceTypes" />
+          </div>
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -266,13 +304,22 @@
           <el-descriptions-item label="位置">{{ [rackLayout.rack?.floor, rackLayout.rack?.room, rackLayout.rack?.row].filter(Boolean).join(' / ') || '-' }}</el-descriptions-item>
           <el-descriptions-item label="U 数">{{ rackLayout.rack?.total_u || '-' }}</el-descriptions-item>
         </el-descriptions>
-        <h4 class="netops-drawer-title">机架设备</h4>
+        <div class="netops-drawer-toolbar">
+          <span class="netops-drawer-title netops-drawer-title--inline">机架设备</span>
+          <div class="netops-drawer-toolbar-spacer" />
+          <el-button v-if="canManage" type="primary" size="small" @click="openInstallDialog">上架设备</el-button>
+        </div>
         <el-table :data="rackLayout.devices" size="small" stripe>
           <el-table-column prop="name" label="设备" min-width="180" />
           <el-table-column prop="start_u" label="起始 U" width="90" />
           <el-table-column prop="height_u" label="高度" width="80" />
           <el-table-column prop="position" label="安装面" width="100" />
           <el-table-column prop="asset_id" label="资产 ID" min-width="150" />
+          <el-table-column v-if="canManage" label="操作" width="90" fixed="right">
+            <template #default="{ row }">
+              <el-button link type="danger" size="small" @click="removeRackDevice(row)">下架</el-button>
+            </template>
+          </el-table-column>
           <template #empty><el-empty description="机架内暂无设备" :image-size="70" /></template>
         </el-table>
       </div>
@@ -311,6 +358,64 @@
         <el-button type="primary" :loading="vrfDialog.saving" @click="saveVrf">保存</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="deviceTypeDialog.visible" :title="deviceTypeDialog.id ? '编辑设备类型' : '新建设备类型'" width="560px">
+      <el-form label-width="100px">
+        <el-form-item label="厂商"><el-input v-model="deviceTypeDialog.form.vendor" /></el-form-item>
+        <el-form-item label="型号"><el-input v-model="deviceTypeDialog.form.model" /></el-form-item>
+        <el-form-item label="设备角色"><el-input v-model="deviceTypeDialog.form.device_role" placeholder="switch / router / server" /></el-form-item>
+        <el-form-item label="U 高"><el-input-number v-model="deviceTypeDialog.form.u_height" :min="0" :max="100" /></el-form-item>
+        <el-form-item label="功率 (W)"><el-input-number v-model="deviceTypeDialog.form.power_watts" :min="0" :step="50" /></el-form-item>
+        <el-form-item label="深度">
+          <el-select v-model="deviceTypeDialog.form.depth_class" style="width: 100%">
+            <el-option label="全深" value="full" />
+            <el-option label="半深" value="half" />
+            <el-option label="未知" value="unknown" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="描述"><el-input v-model="deviceTypeDialog.form.description" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="deviceTypeDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="deviceTypeDialog.saving" @click="saveDeviceType">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="installDialog.visible" title="机架上架设备" width="560px">
+      <el-form label-width="110px">
+        <el-form-item label="设备名称"><el-input v-model="installDialog.form.name" /></el-form-item>
+        <el-form-item label="设备类型">
+          <el-select v-model="installDialog.form.device_type_id" filterable style="width: 100%">
+            <el-option
+              v-for="item in deviceTypes"
+              :key="item.id"
+              :label="`${item.vendor || ''} ${item.model}`"
+              :value="item.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="起始 U"><el-input-number v-model="installDialog.form.start_u" :min="1" :max="100" /></el-form-item>
+        <el-form-item label="安装面">
+          <el-select v-model="installDialog.form.position" style="width: 100%">
+            <el-option label="前面板" value="front" />
+            <el-option label="后面板" value="rear" />
+            <el-option label="全深" value="full_depth" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="资产 ID"><el-input v-model="installDialog.form.asset_id" /></el-form-item>
+        <el-form-item label="序列号"><el-input v-model="installDialog.form.serial_number" /></el-form-item>
+        <el-form-item label="状态">
+          <el-select v-model="installDialog.form.status" style="width: 100%">
+            <el-option label="启用" value="active" />
+            <el-option label="停用" value="inactive" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="installDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="installDialog.saving" @click="saveInstall">上架</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -319,19 +424,25 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { OfficeBuilding } from '@element-plus/icons-vue'
 import {
+  createCmdbDeviceType,
   createCmdbRack,
   createCmdbSite,
   createCmdbVlan,
   createCmdbVrf,
+  createRackDevice,
+  deleteCmdbDeviceType,
   deleteCmdbRack,
   deleteCmdbSite,
   deleteCmdbVlan,
   deleteCmdbVrf,
+  deleteRackDevice,
   getCmdbRackLayout,
+  listCmdbDeviceTypes,
   listCmdbRacks,
   listCmdbSites,
   listCmdbVlans,
   listCmdbVrfs,
+  updateCmdbDeviceType,
   updateCmdbRack,
   updateCmdbSite,
   updateCmdbVlan,
@@ -344,8 +455,8 @@ const canManage = computed(() => authStore.hasPermission('netops.cmdb.manage'))
 
 const activeTab = ref('sites')
 const stats = reactive({ sites: 0, racks: 0, vlans: 0, vrfs: 0 })
-const loading = reactive({ sites: false, racks: false, vlans: false, vrfs: false })
-const loaded = reactive({ racks: false, vlans: false, vrfs: false })
+const loading = reactive({ sites: false, racks: false, vlans: false, vrfs: false, deviceTypes: false })
+const loaded = reactive({ racks: false, vlans: false, vrfs: false, deviceTypes: false })
 
 const sites = ref([])
 const siteTotal = ref(0)
@@ -363,10 +474,16 @@ const vrfs = ref([])
 const vrfTotal = ref(0)
 const vrfFilters = reactive({ q: '', page: 1, page_size: 20 })
 
+const deviceTypes = ref([])
+const deviceTypeTotal = ref(0)
+const deviceTypeFilters = reactive({ q: '', page: 1, page_size: 50 })
+
 const siteDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const rackDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const vlanDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const vrfDialog = reactive({ visible: false, id: '', saving: false, form: {} })
+const deviceTypeDialog = reactive({ visible: false, id: '', saving: false, form: {} })
+const installDialog = reactive({ visible: false, saving: false, form: {} })
 const rackLayout = reactive({ visible: false, loading: false, rack: null, devices: [] })
 
 function errorMessage(error, fallback) {
@@ -468,6 +585,21 @@ async function onTabChange(name) {
   if (name === 'racks' && !loaded.racks) return loadRacks()
   if (name === 'vlans' && !loaded.vlans) return loadVlans()
   if (name === 'vrfs' && !loaded.vrfs) return loadVrfs()
+  if (name === 'deviceTypes' && !loaded.deviceTypes) return loadDeviceTypes()
+}
+
+async function loadDeviceTypes() {
+  loading.deviceTypes = true
+  try {
+    const { data } = await listCmdbDeviceTypes({ ...deviceTypeFilters })
+    deviceTypes.value = data?.items || []
+    deviceTypeTotal.value = data?.total || 0
+    loaded.deviceTypes = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载设备类型失败'))
+  } finally {
+    loading.deviceTypes = false
+  }
 }
 
 function openSiteDialog(row = null) {
@@ -570,15 +702,121 @@ async function removeRack(row) {
 
 async function openRackLayout(row) {
   rackLayout.visible = true
+  rackLayout.rackId = row.id
+  await loadRackLayout(row)
+}
+
+async function loadRackLayout(row = null) {
   rackLayout.loading = true
   try {
-    const { data } = await getCmdbRackLayout(row.id)
-    rackLayout.rack = data || row
+    const { data } = await getCmdbRackLayout(rackLayout.rackId)
+    rackLayout.rack = data || row || rackLayout.rack
     rackLayout.devices = data?.devices || data?.placements || []
   } catch (error) {
     ElMessage.error(errorMessage(error, '加载机架布局失败'))
   } finally {
     rackLayout.loading = false
+  }
+}
+
+async function ensureDeviceTypes() {
+  if (!deviceTypes.value.length) await loadDeviceTypes()
+}
+
+async function openInstallDialog() {
+  await ensureDeviceTypes()
+  installDialog.form = {
+    name: '',
+    device_type_id: deviceTypes.value[0]?.id || '',
+    start_u: 1,
+    position: 'front',
+    asset_id: '',
+    serial_number: '',
+    status: 'active',
+  }
+  installDialog.visible = true
+}
+
+async function saveInstall() {
+  if (!installDialog.form.name) return ElMessage.warning('请填写设备名称')
+  if (!installDialog.form.device_type_id) return ElMessage.warning('请选择设备类型')
+  installDialog.saving = true
+  try {
+    await createRackDevice({
+      ...installDialog.form,
+      rack_id: rackLayout.rackId,
+      placement_source: 'manual',
+    })
+    ElMessage.success('设备已上架')
+    installDialog.visible = false
+    await Promise.all([loadRackLayout(), loadRacks()])
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '上架设备失败'))
+  } finally {
+    installDialog.saving = false
+  }
+}
+
+async function removeRackDevice(row) {
+  try {
+    await ElMessageBox.confirm(`确认将设备「${row.name}」下架？`, '下架设备', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteRackDevice(row.id)
+    ElMessage.success('设备已下架')
+    await Promise.all([loadRackLayout(), loadRacks()])
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '下架设备失败'))
+  }
+}
+
+function openDeviceTypeDialog(row = null) {
+  deviceTypeDialog.id = row?.id || ''
+  deviceTypeDialog.form = {
+    vendor: row?.vendor || '',
+    model: row?.model || '',
+    device_role: row?.device_role || 'switch',
+    u_height: row?.u_height || 1,
+    power_watts: row?.power_watts || 0,
+    depth_class: row?.depth_class || 'unknown',
+    description: row?.description || '',
+  }
+  deviceTypeDialog.visible = true
+}
+
+async function saveDeviceType() {
+  if (!deviceTypeDialog.form.model) return ElMessage.warning('请填写设备型号')
+  deviceTypeDialog.saving = true
+  try {
+    if (deviceTypeDialog.id) {
+      await updateCmdbDeviceType(deviceTypeDialog.id, deviceTypeDialog.form)
+    } else {
+      await createCmdbDeviceType(deviceTypeDialog.form)
+    }
+    ElMessage.success('设备类型已保存')
+    deviceTypeDialog.visible = false
+    await loadDeviceTypes()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '保存设备类型失败'))
+  } finally {
+    deviceTypeDialog.saving = false
+  }
+}
+
+async function removeDeviceType(row) {
+  try {
+    await ElMessageBox.confirm(`确认删除设备类型「${row.model}」？`, '删除设备类型', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteCmdbDeviceType(row.id)
+    ElMessage.success('设备类型已删除')
+    await loadDeviceTypes()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '删除设备类型失败'))
   }
 }
 
@@ -696,6 +934,20 @@ onMounted(async () => {
 
 .netops-drawer-title {
   margin: 20px 0 12px;
+}
+
+.netops-drawer-title--inline {
+  margin: 0;
+}
+
+.netops-drawer-toolbar {
+  align-items: center;
+  display: flex;
+  margin: 20px 0 12px;
+}
+
+.netops-drawer-toolbar-spacer {
+  flex: 1;
 }
 
 .netops-pagination {

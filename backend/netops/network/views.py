@@ -332,6 +332,222 @@ class VlanViewSet(NetopsServiceViewSet):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+class DeviceTypeViewSet(NetopsServiceViewSet):
+    netops_module = 'cmdb'
+    rbac_permissions = {
+        'list': 'netops.cmdb.view',
+        'retrieve': 'netops.cmdb.view',
+        'create': 'netops.cmdb.manage',
+        'update': 'netops.cmdb.manage',
+        'partial_update': 'netops.cmdb.manage',
+        'destroy': 'netops.cmdb.manage',
+    }
+
+    def list(self, request):
+        page, page_size = _paged(request, 50)
+        with engine_connection() as conn:
+            rows = self.call_service('rack_service', 'list_device_types', conn)
+        keyword = (_query(request, 'q') or _query(request, 'keyword')).lower()
+        if keyword:
+            rows = [
+                row for row in rows
+                if keyword in str(row.get('model') or '').lower()
+                or keyword in str(row.get('vendor') or '').lower()
+                or keyword in str(row.get('device_role') or '').lower()
+            ]
+        start = (page - 1) * page_size
+        return Response({
+            'items': rows[start:start + page_size],
+            'total': len(rows),
+            'page': page,
+            'page_size': page_size,
+        })
+
+    def retrieve(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = self.call_service('rack_service', 'get_device_type', conn, pk)
+        return Response(payload)
+
+    def create(self, request):
+        payload = helpers.payload_fields(request.data, helpers.DEVICE_TYPE_FIELDS)
+        if not payload.get('model'):
+            raise ValidationError('设备型号不能为空')
+        with engine_connection() as conn:
+            item = self.call_service('rack_service', 'create_device_type', conn, **payload)
+        mirror_event(
+            request, action='netops.cmdb.device_type.create', title='创建设备类型',
+            summary=f"{item.get('vendor') or ''} {item.get('model') or ''}".strip(),
+            resource_type='device_type', resource_id=str(item.get('id') or ''),
+        )
+        return Response(item, status=status.HTTP_201_CREATED)
+
+    def update(self, request, pk=None):
+        payload = helpers.payload_fields(request.data, helpers.DEVICE_TYPE_FIELDS)
+        with engine_connection() as conn:
+            item = self.call_service('rack_service', 'update_device_type', conn, pk, **payload)
+        mirror_event(
+            request, action='netops.cmdb.device_type.update', title='更新设备类型',
+            summary=f"{item.get('vendor') or ''} {item.get('model') or ''}".strip(),
+            resource_type='device_type', resource_id=pk,
+        )
+        return Response(item)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    def destroy(self, request, pk=None):
+        with engine_connection() as conn:
+            self.call_service('rack_service', 'delete_device_type', conn, pk)
+        mirror_event(
+            request, action='netops.cmdb.device_type.delete', title='删除设备类型',
+            resource_type='device_type', resource_id=pk,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class RackDeviceViewSet(NetopsServiceViewSet):
+    netops_module = 'cmdb'
+    rbac_permissions = {
+        'list': 'netops.cmdb.view',
+        'retrieve': 'netops.cmdb.view',
+        'create': 'netops.cmdb.manage',
+        'update': 'netops.cmdb.manage',
+        'partial_update': 'netops.cmdb.manage',
+        'destroy': 'netops.cmdb.manage',
+    }
+
+    def list(self, request):
+        rack_id = _query(request, 'rack_id')
+        if not rack_id:
+            raise ValidationError('必须指定 rack_id')
+        with engine_connection() as conn:
+            rows = self.call_service('rack_service', 'list_rack_devices', conn, rack_id)
+        return Response({'items': rows, 'total': len(rows)})
+
+    def retrieve(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = self.call_service('rack_service', 'get_rack_device', conn, pk)
+        return Response(payload)
+
+    def create(self, request):
+        payload = helpers.payload_fields(request.data, helpers.RACK_DEVICE_CREATE_FIELDS)
+        for field, message in (
+            ('name', '设备名称不能为空'),
+            ('rack_id', '必须指定机架'),
+            ('device_type_id', '必须选择设备类型'),
+        ):
+            if not payload.get(field):
+                raise ValidationError(message)
+        with engine_connection() as conn:
+            item = self.call_service('rack_service', 'create_rack_device', conn, **payload)
+        mirror_event(
+            request, action='netops.cmdb.rack_device.create', title='机架上架设备',
+            summary=str(item.get('name') or ''),
+            resource_type='rack_device', resource_id=str(item.get('id') or ''),
+        )
+        return Response(item, status=status.HTTP_201_CREATED)
+
+    def update(self, request, pk=None):
+        payload = helpers.payload_fields(request.data, helpers.RACK_DEVICE_UPDATE_FIELDS)
+        with engine_connection() as conn:
+            item = self.call_service('rack_service', 'update_rack_device', conn, pk, **payload)
+        mirror_event(
+            request, action='netops.cmdb.rack_device.update', title='调整机架设备',
+            summary=str(item.get('name') or ''),
+            resource_type='rack_device', resource_id=pk,
+        )
+        return Response(item)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    def destroy(self, request, pk=None):
+        with engine_connection() as conn:
+            self.call_service('rack_service', 'delete_rack_device', conn, pk)
+        mirror_event(
+            request, action='netops.cmdb.rack_device.delete', title='机架下架设备',
+            resource_type='rack_device', resource_id=pk,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class OdfViewSet(NetopsServiceViewSet):
+    netops_module = 'cmdb'
+    rbac_permissions = {
+        'list': 'netops.cmdb.view',
+        'retrieve': 'netops.cmdb.view',
+        'stats': 'netops.cmdb.view',
+        'create': 'netops.cmdb.manage',
+        'update': 'netops.cmdb.manage',
+        'partial_update': 'netops.cmdb.manage',
+        'destroy': 'netops.cmdb.manage',
+    }
+
+    def list(self, request):
+        page, page_size = _paged(request, 50)
+        with engine_connection() as conn:
+            rows = self.call_service(
+                'odf_service', 'list_odf_frames', conn,
+                site_id=_query(request, 'site_id'),
+                keyword=_query(request, 'q') or _query(request, 'keyword'),
+            )
+        start = (page - 1) * page_size
+        return Response({
+            'items': rows[start:start + page_size],
+            'total': len(rows),
+            'page': page,
+            'page_size': page_size,
+        })
+
+    def retrieve(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = self.call_service('odf_service', 'get_odf_frame_detail', conn, pk)
+        return Response(payload)
+
+    @action(detail=False, methods=['get'])
+    def stats(self, request):
+        with engine_connection() as conn:
+            payload = self.call_service('odf_service', 'get_odf_stats', conn)
+        return Response(payload)
+
+    def create(self, request):
+        payload = helpers.payload_fields(request.data, helpers.ODF_FRAME_FIELDS)
+        if not payload.get('name'):
+            raise ValidationError('ODF 名称不能为空')
+        with engine_connection() as conn:
+            item = self.call_service('odf_service', 'create_odf_frame', conn, **payload)
+        mirror_event(
+            request, action='netops.cmdb.odf.create', title='创建 ODF 配线架',
+            summary=str(item.get('name') or ''),
+            resource_type='odf_frame', resource_id=str(item.get('id') or ''),
+        )
+        return Response(item, status=status.HTTP_201_CREATED)
+
+    def update(self, request, pk=None):
+        payload = helpers.payload_fields(request.data, helpers.ODF_FRAME_UPDATE_FIELDS)
+        with engine_connection() as conn:
+            item = self.call_service('odf_service', 'update_odf_frame', conn, pk, **payload)
+        mirror_event(
+            request, action='netops.cmdb.odf.update', title='更新 ODF 配线架',
+            summary=str(item.get('name') or ''),
+            resource_type='odf_frame', resource_id=pk,
+        )
+        return Response(item)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    def destroy(self, request, pk=None):
+        force = helpers.as_bool(request.query_params.get('force'))
+        with engine_connection() as conn:
+            self.call_service('odf_service', 'delete_odf_frame', conn, pk, force=force)
+        mirror_event(
+            request, action='netops.cmdb.odf.delete', title='删除 ODF 配线架',
+            resource_type='odf_frame', resource_id=pk,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
 class AddressSpaceViewSet(NetopsServiceViewSet):
     netops_module = 'ipam'
     rbac_permissions = {

@@ -27,6 +27,33 @@ VRF_FIELDS = ('vrf_name', 'rd', 'description', 'tenant_id')
 
 VLAN_FIELDS = ('vlan_id', 'name', 'site_id', 'status', 'tenant_id')
 
+DEVICE_TYPE_FIELDS = (
+    'model', 'vendor', 'u_height', 'device_role', 'is_full_depth', 'description',
+    'power_watts', 'depth_class', 'width_mm', 'depth_mm', 'height_mm', 'weight_kg',
+    'dimension_status', 'default_mount_kind', 'model_family', 'catalog_key',
+)
+
+RACK_DEVICE_CREATE_FIELDS = (
+    'name', 'rack_id', 'device_type_id', 'start_u', 'position', 'status',
+    'serial_number', 'asset_id', 'mount_kind', 'height_u', 'placement_status',
+    'placement_source', 'dimension_status', 'location_note', 'model_key',
+)
+RACK_DEVICE_UPDATE_FIELDS = (
+    'name', 'start_u', 'position', 'status', 'serial_number', 'asset_id',
+    'mount_kind', 'height_u', 'placement_status', 'placement_source',
+    'dimension_status', 'location_note', 'model_key',
+)
+
+ODF_FRAME_FIELDS = (
+    'name', 'site_id', 'frame_code', 'vendor', 'model', 'floor', 'room', 'row',
+    'rack_id', 'tray_count', 'ports_per_tray', 'connector_type', 'fiber_mode',
+    'status', 'remarks',
+)
+ODF_FRAME_UPDATE_FIELDS = (
+    'name', 'site_id', 'frame_code', 'vendor', 'model', 'floor', 'room', 'row',
+    'rack_id', 'connector_type', 'fiber_mode', 'status', 'remarks',
+)
+
 PREFIX_CREATE_FIELDS = (
     'prefix', 'address_space_id', 'vrf_id', 'vlan_id', 'site_id', 'tenant_id',
     'status', 'name', 'gateway', 'description', 'network_type',

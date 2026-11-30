@@ -175,3 +175,20 @@ export const listNetworkEndpoints = () => request.get('/netops/ip-locator/endpoi
 export const getArpTable = () => request.get('/netops/ip-locator/arp-table/')
 export const getMacChanges = (params = {}) => request.get('/netops/ip-locator/mac-changes/', { params })
 export const getRouteCache = () => request.get('/netops/ip-locator/route-cache/')
+
+export const listCmdbDeviceTypes = (params = {}) => request.get('/netops/cmdb-device-types/', { params })
+export const createCmdbDeviceType = (data) => request.post('/netops/cmdb-device-types/', data)
+export const updateCmdbDeviceType = (id, data) => request.put(`/netops/cmdb-device-types/${id}/`, data)
+export const deleteCmdbDeviceType = (id) => request.delete(`/netops/cmdb-device-types/${id}/`)
+
+export const listRackDevices = (params = {}) => request.get('/netops/cmdb-rack-devices/', { params })
+export const createRackDevice = (data) => request.post('/netops/cmdb-rack-devices/', data)
+export const updateRackDevice = (id, data) => request.put(`/netops/cmdb-rack-devices/${id}/`, data)
+export const deleteRackDevice = (id) => request.delete(`/netops/cmdb-rack-devices/${id}/`)
+
+export const listOdfFrames = (params = {}) => request.get('/netops/cmdb-odf/', { params })
+export const getOdfFrame = (id) => request.get(`/netops/cmdb-odf/${id}/`)
+export const getOdfStats = () => request.get('/netops/cmdb-odf/stats/')
+export const createOdfFrame = (data) => request.post('/netops/cmdb-odf/', data)
+export const updateOdfFrame = (id, data) => request.put(`/netops/cmdb-odf/${id}/`, data)
+export const deleteOdfFrame = (id, params = {}) => request.delete(`/netops/cmdb-odf/${id}/`, { params })

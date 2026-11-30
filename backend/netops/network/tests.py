@@ -20,6 +20,7 @@ class NetworkRouteTests(SimpleTestCase):
         prefixes = {prefix for prefix, _viewset, _basename in router.registry}
         self.assertEqual(prefixes, {
             'cmdb-sites', 'cmdb-racks', 'cmdb-vrfs', 'cmdb-vlans',
+            'cmdb-device-types', 'cmdb-rack-devices', 'cmdb-odf',
             'ipam-address-spaces', 'ipam-subnets', 'ipam-addresses',
             'ipam-inventory', 'reconciliation', 'ip-locator',
         })

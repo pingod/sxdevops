@@ -4,8 +4,11 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     AddressSpaceViewSet,
     AddressViewSet,
+    DeviceTypeViewSet,
     IpInventoryViewSet,
     IpLocatorViewSet,
+    OdfViewSet,
+    RackDeviceViewSet,
     RackViewSet,
     ReconciliationViewSet,
     SiteViewSet,
@@ -19,6 +22,9 @@ router.register('cmdb-sites', SiteViewSet, basename='netops-cmdb-site')
 router.register('cmdb-racks', RackViewSet, basename='netops-cmdb-rack')
 router.register('cmdb-vrfs', VrfViewSet, basename='netops-cmdb-vrf')
 router.register('cmdb-vlans', VlanViewSet, basename='netops-cmdb-vlan')
+router.register('cmdb-device-types', DeviceTypeViewSet, basename='netops-cmdb-device-type')
+router.register('cmdb-rack-devices', RackDeviceViewSet, basename='netops-cmdb-rack-device')
+router.register('cmdb-odf', OdfViewSet, basename='netops-cmdb-odf')
 router.register('ipam-address-spaces', AddressSpaceViewSet, basename='netops-ipam-space')
 router.register('ipam-subnets', SubnetViewSet, basename='netops-ipam-subnet')
 router.register('ipam-addresses', AddressViewSet, basename='netops-ipam-address')
