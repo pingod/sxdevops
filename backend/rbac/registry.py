@@ -146,6 +146,8 @@ PERMISSION_DEFINITIONS = [
     ('netops.platform.publish', '发布平台版本', 'netops', '审批、发布与回滚平台版本'),
     ('netops.storage.view', '查看对象存储', 'netops', '查看存储 Provider 状态、对象生命周期与错误'),
     ('netops.storage.manage', '浏览对象存储', 'netops', '浏览 S3 对象并读取配置快照内容'),
+    ('netops.knowledge.view', '查看知识库', 'netops', '查看知识库、目录、文档与分块内容'),
+    ('netops.knowledge.manage', '管理知识库', 'netops', '维护知识库与目录，启用、禁用或删除文档'),
     ('sqlaudit.datasource.view', '查看 SQL 数据源', 'sqlaudit', '查看数据库数据源与库列表'),
     ('sqlaudit.datasource.manage', '管理 SQL 数据源', 'sqlaudit', '维护数据库数据源与测试连通性'),
     ('sqlaudit.order.view', '查看 SQL 工单', 'sqlaudit', '查看 SQL 工单与检查结果'),
@@ -251,6 +253,7 @@ BUILTIN_ROLES = [
             'netops.report.view',
             'netops.platform.view', 'netops.platform.manage', 'netops.platform.publish',
             'netops.storage.view', 'netops.storage.manage',
+            'netops.knowledge.view', 'netops.knowledge.manage',
         ],
     },
     {
@@ -296,6 +299,7 @@ BUILTIN_ROLES = [
             'netops.ticket.view', 'netops.service.view', 'netops.sla.view',
             'netops.pam.view', 'netops.report.view', 'netops.platform.view',
             'netops.storage.view',
+            'netops.knowledge.view',
         ],
     },
     {
@@ -323,6 +327,7 @@ BUILTIN_ROLES = [
             'netops.ticket.view', 'netops.service.view', 'netops.sla.view',
             'netops.pam.view', 'netops.report.view', 'netops.platform.view',
             'netops.storage.view',
+            'netops.knowledge.view',
         ],
     },
 ]

@@ -1,0 +1,150 @@
+"""知识库与文档治理的单元测试（不访问 nexora 数据库）。"""
+import os
+
+from django.apps import apps as django_apps
+from django.test import SimpleTestCase, override_settings
+from django.urls import reverse
+
+# 引擎模块在导入期读取 DATABASE_URL；设置占位值不会建立连接。
+os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
+
+from netops import features
+from netops.knowledge import services
+from netops.knowledge.urls import router
+from netops.knowledge.views import (
+    KnowledgeBaseViewSet,
+    KnowledgeDirectoryViewSet,
+    KnowledgeDocumentViewSet,
+    KnowledgeOverviewViewSet,
+)
+
+
+class KnowledgeRouteTests(SimpleTestCase):
+    def test_wave9_knowledge_routes_are_registered(self):
+        prefixes = {prefix for prefix, _viewset, _basename in router.registry}
+        self.assertEqual(
+            prefixes,
+            {
+                'knowledge',
+                'knowledge/bases',
+                'knowledge/directories',
+                'knowledge/documents',
+            },
+        )
+
+    def test_app_is_installed(self):
+        config = django_apps.get_app_config('netops_knowledge')
+        self.assertEqual(config.name, 'netops.knowledge')
+
+    def test_knowledge_routes_are_reversible(self):
+        self.assertEqual(
+            reverse('netops-knowledge-stats'), '/api/netops/knowledge/stats/'
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-base-list'),
+            '/api/netops/knowledge/bases/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-directory-list'),
+            '/api/netops/knowledge/directories/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-document-list'),
+            '/api/netops/knowledge/documents/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-document-impact', args=['d-1']),
+            '/api/netops/knowledge/documents/d-1/impact/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-document-actions', args=['d-1']),
+            '/api/netops/knowledge/documents/d-1/actions/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-document-batch-delete'),
+            '/api/netops/knowledge/documents/batch-delete/',
+        )
+
+
+class KnowledgeFeatureTests(SimpleTestCase):
+    @override_settings(NETOPS_MODULES=['core', 'knowledge'])
+    def test_wave9_permissions_follow_module_switch(self):
+        self.assertTrue(features.permission_enabled('netops.knowledge.view'))
+        self.assertTrue(features.permission_enabled('netops.knowledge.manage'))
+
+    @override_settings(NETOPS_MODULES=['core'])
+    def test_wave9_permissions_hidden_without_module(self):
+        self.assertFalse(features.permission_enabled('netops.knowledge.view'))
+
+    def test_views_are_gated_by_knowledge_module(self):
+        for view_class in (
+            KnowledgeOverviewViewSet,
+            KnowledgeBaseViewSet,
+            KnowledgeDirectoryViewSet,
+            KnowledgeDocumentViewSet,
+        ):
+            self.assertEqual(view_class.netops_module, 'knowledge')
+
+    def test_document_actions_require_manage(self):
+        self.assertEqual(
+            KnowledgeDocumentViewSet.rbac_permissions['list'],
+            'netops.knowledge.view',
+        )
+        self.assertEqual(
+            KnowledgeDocumentViewSet.rbac_permissions['actions'],
+            'netops.knowledge.manage',
+        )
+        self.assertEqual(
+            KnowledgeDirectoryViewSet.rbac_permissions['destroy'],
+            'netops.knowledge.manage',
+        )
+
+
+class KnowledgePayloadTests(SimpleTestCase):
+    def test_base_name_is_required(self):
+        with self.assertRaisesMessage(ValueError, 'name 不能为空'):
+            services.create_base({'name': ''}, {'username': 'tester'})
+
+    def test_base_acl_must_be_object(self):
+        with self.assertRaisesMessage(ValueError, 'acl 必须是对象'):
+            services.create_base(
+                {'name': 'KB', 'acl': ['public']}, {'username': 'tester'}
+            )
+
+    def test_directory_name_is_required(self):
+        with self.assertRaisesMessage(ValueError, 'name 不能为空'):
+            services.create_directory({}, {'username': 'tester'})
+
+    def test_document_page_size_is_bounded(self):
+        with self.assertRaisesMessage(ValueError, 'page_size'):
+            services.list_documents({'page_size': '500'})
+
+    def test_document_sort_falls_back_to_created_at(self):
+        params = services._document_params({'sort_by': 'content'})
+        self.assertEqual(params['sort_by'], 'created_at')
+        self.assertEqual(params['sort_order'], 'desc')
+
+    def test_document_action_allowlist(self):
+        with self.assertRaisesMessage(ValueError, '仅支持 enable / disable / delete'):
+            services.document_action('d-1', {'action': 'reindex'}, {'username': 't'})
+
+    def test_batch_delete_validates_confirmation_and_size(self):
+        with self.assertRaisesMessage(ValueError, 'doc_ids 必须是数组'):
+            services.batch_delete({'doc_ids': 'd-1'}, {'username': 't'})
+        with self.assertRaisesMessage(ValueError, 'doc_ids 不能为空'):
+            services.batch_delete({'doc_ids': []}, {'username': 't'})
+        with self.assertRaisesMessage(ValueError, 'confirm=true'):
+            services.batch_delete(
+                {'doc_ids': ['d-1'], 'confirm': False}, {'username': 't'}
+            )
+        too_many = [f'd-{index}' for index in range(services.MAX_BATCH_DELETE + 1)]
+        with self.assertRaisesMessage(ValueError, '单次最多删除'):
+            services.batch_delete(
+                {'doc_ids': too_many, 'confirm': True}, {'username': 't'}
+            )
+
+    def test_flag_accepts_common_truthy_values(self):
+        for value in ('1', 'true', 'yes', 'on', True):
+            self.assertTrue(services._flag(value))
+        for value in ('0', 'false', '', None, False):
+            self.assertFalse(services._flag(value))

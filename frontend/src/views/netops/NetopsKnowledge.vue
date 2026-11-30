@@ -1,0 +1,727 @@
+<template>
+  <div class="fade-in release-page workbench-page-shell">
+    <section class="hero panel">
+      <div class="release-hero-copy">
+        <div class="release-hero-title-row release-hero-title-inline">
+          <span class="release-header-icon"><el-icon><Reading /></el-icon></span>
+          <h2>知识库</h2>
+        </div>
+      </div>
+    </section>
+
+    <div class="audit-grid">
+      <div class="audit-card audit-card--inline">
+        <div class="stat-value">{{ stats.total_documents }}</div>
+        <div class="stat-label">启用文档</div>
+      </div>
+      <div class="audit-card audit-card--inline">
+        <div class="stat-value">{{ stats.total_chunks }}</div>
+        <div class="stat-label">文档分块</div>
+      </div>
+      <div class="audit-card audit-card--inline">
+        <div class="stat-value">{{ stats.total_vendors }}</div>
+        <div class="stat-label">覆盖厂商</div>
+      </div>
+      <div class="audit-card audit-card--inline audit-card--success">
+        <div class="stat-value">{{ stats.ready_indexes }}</div>
+        <div class="stat-label">就绪索引</div>
+      </div>
+    </div>
+
+    <div class="workbench-card release-content-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
+          <span class="toolbar-title">知识库治理</span>
+          <span class="toolbar-desc">浏览文档与分块、维护目录树；首期只做治理，不触发解析与向量化。</span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-button :loading="loading.stats && loading.documents" @click="refreshAll">
+            <el-icon><RefreshRight /></el-icon>
+            刷新
+          </el-button>
+          <el-button v-if="canManage && activeTab === 'directories'" type="primary" @click="openCreateDirectory()">新建目录</el-button>
+          <el-button v-if="canManage && activeTab === 'bases'" type="primary" @click="openCreateBase">新建知识库</el-button>
+          <el-button
+            v-if="canManage && activeTab === 'documents'"
+            type="danger"
+            plain
+            :disabled="!selectedDocuments.length"
+            @click="batchDeleteDocuments"
+          >批量删除{{ selectedDocuments.length ? `（${selectedDocuments.length}）` : '' }}</el-button>
+        </div>
+      </div>
+
+      <el-tabs v-model="activeTab" @tab-change="onTabChange">
+        <el-tab-pane label="文档库" name="documents">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-input v-model="filters.search" clearable placeholder="搜索文档名称" style="width: 220px" @keyup.enter="resetDocuments" />
+              <el-input v-model="filters.vendor" clearable placeholder="厂商" style="width: 140px" @keyup.enter="resetDocuments" />
+              <el-select v-model="filters.sourceType" clearable placeholder="来源类型" style="width: 150px">
+                <el-option label="用户文档" value="user_document" />
+                <el-option label="样例数据" value="sample" />
+              </el-select>
+              <el-select v-model="filters.status" style="width: 130px">
+                <el-option v-for="item in statusOptions" :key="item.value" :label="item.label" :value="item.value" />
+              </el-select>
+              <el-button type="primary" :loading="loading.documents" @click="resetDocuments">查询</el-button>
+            </div>
+          </div>
+
+          <el-table
+            v-loading="loading.documents"
+            :data="documents.items"
+            stripe
+            row-key="id"
+            empty-text="没有符合条件的文档"
+            @selection-change="onDocumentSelection"
+          >
+            <el-table-column v-if="canManage" type="selection" width="46" />
+            <el-table-column label="文档" min-width="260">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.name || row.document_id || row.id }}</span>
+                  <span class="netops-device-sub">{{ row.document_id || row.id }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="厂商 / 平台" min-width="160">
+              <template #default="{ row }">
+                <span>{{ row.vendor || '-' }}</span>
+                <span class="netops-device-sub">{{ row.platform || '-' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="来源" min-width="130">
+              <template #default="{ row }">
+                <span>{{ sourceTypeLabel(row.knowledge_source_type) }}</span>
+                <span class="netops-device-sub">{{ trustLabel(row.source_trust_level) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="statusTagType(row.status)">{{ statusLabel(row.status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="分块" width="90">
+              <template #default="{ row }">{{ row.chunk_count ?? 0 }}</template>
+            </el-table-column>
+            <el-table-column label="更新时间" min-width="160">
+              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+            </el-table-column>
+            <el-table-column label="操作" width="190" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click.stop="openDocument(row)">详情</el-button>
+                <el-button
+                  v-if="canManage"
+                  link
+                  type="primary"
+                  size="small"
+                  @click.stop="documentAction(row, row.status === 'active' ? 'disable' : 'enable')"
+                >{{ row.status === 'active' ? '停用' : '启用' }}</el-button>
+                <el-button v-if="canManage" link type="danger" size="small" @click.stop="documentAction(row, 'delete')">删除</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+
+          <div class="netops-knowledge-pager">
+            <el-pagination
+              background
+              layout="total, sizes, prev, pager, next"
+              :total="documents.total"
+              :current-page="documents.page"
+              :page-size="documents.pageSize"
+              :page-sizes="[20, 50, 100]"
+              @current-change="changePage"
+              @size-change="changePageSize"
+            />
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane label="目录管理" name="directories">
+          <div class="netops-knowledge-directory">
+            <div class="netops-knowledge-tree" v-loading="loading.directories">
+              <el-tree
+                :data="directories.items"
+                node-key="id"
+                :props="{ label: 'name', children: 'children' }"
+                default-expand-all
+                empty-text="暂无目录"
+              >
+                <template #default="{ node, data }">
+                  <div class="netops-knowledge-node">
+                    <span class="netops-knowledge-node-label">
+                      {{ data.name }}
+                      <el-tag v-if="data.is_system" size="small" type="info">系统</el-tag>
+                    </span>
+                    <span class="netops-knowledge-node-actions" v-if="canManage">
+                      <el-button link type="primary" size="small" @click.stop="openCreateDirectory(data)">新建子目录</el-button>
+                      <el-button link type="primary" size="small" @click.stop="openRenameDirectory(data)">重命名</el-button>
+                      <el-button link type="danger" size="small" @click.stop="removeDirectory(data)">删除</el-button>
+                    </span>
+                    <span class="netops-device-sub netops-knowledge-node-path">{{ data.path }}</span>
+                  </div>
+                </template>
+              </el-tree>
+            </div>
+            <div class="netops-knowledge-tree-summary">
+              <div class="stat-value">{{ directories.total }}</div>
+              <div class="stat-label">目录节点</div>
+              <p class="netops-knowledge-hint">删除目录会移除整棵子树，文档本身保留。目录用于文档归类，不影响已有分块。</p>
+            </div>
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane label="知识库" name="bases">
+          <el-table v-loading="loading.bases" :data="bases.items" stripe empty-text="暂无知识库">
+            <el-table-column label="知识库" min-width="240">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.name }}</span>
+                  <span class="netops-device-sub">{{ row.id }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="description" label="说明" min-width="280" show-overflow-tooltip />
+            <el-table-column label="创建人" width="140">
+              <template #default="{ row }">{{ row.created_by || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '启用' : '停用' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="创建时间" min-width="170">
+              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
+      </el-tabs>
+    </div>
+
+    <el-drawer v-model="detail.visible" size="70%" :destroy-on-close="true">
+      <template #header>
+        <div class="netops-drawer-title">
+          <span>{{ detail.document?.name || '文档详情' }}</span>
+          <el-tag v-if="detail.document" size="small" :type="statusTagType(detail.document.status)">
+            {{ statusLabel(detail.document.status) }}
+          </el-tag>
+        </div>
+      </template>
+      <div v-loading="detail.loading">
+        <template v-if="detail.document">
+          <el-descriptions :column="3" border size="small">
+            <el-descriptions-item label="文档 ID">{{ detail.document.document_id || detail.document.id }}</el-descriptions-item>
+            <el-descriptions-item label="知识库">{{ detail.document.knowledge_base_id || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="来源类型">{{ sourceTypeLabel(detail.document.knowledge_source_type) }}</el-descriptions-item>
+            <el-descriptions-item label="厂商">{{ detail.document.vendor || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="平台">{{ detail.document.platform || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="信任级别">{{ trustLabel(detail.document.source_trust_level) }}</el-descriptions-item>
+            <el-descriptions-item label="文档版本">{{ detail.document.document_version || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="索引版本">{{ detail.document.index_version || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="分块数">{{ detail.document.chunk_count ?? 0 }}</el-descriptions-item>
+            <el-descriptions-item label="来源">{{ detail.document.source || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="创建时间">{{ formatTime(detail.document.created_at) }}</el-descriptions-item>
+            <el-descriptions-item label="更新时间">{{ formatTime(detail.document.updated_at) }}</el-descriptions-item>
+            <el-descriptions-item label="元数据治理" :span="3">
+              {{ governanceLabel(detail.document.metadata_governance_status) }}
+              <span v-if="detail.document.metadata_governance_reason" class="netops-device-sub">
+                {{ detail.document.metadata_governance_reason }}
+              </span>
+            </el-descriptions-item>
+          </el-descriptions>
+
+          <el-tabs v-model="detail.tab" class="netops-knowledge-detail-tabs">
+            <el-tab-pane :label="`分块（${detail.document.chunks?.length || 0}）`" name="chunks">
+              <el-table :data="detail.document.chunks || []" size="small" row-key="id" empty-text="没有分块">
+                <el-table-column type="expand">
+                  <template #default="{ row }">
+                    <pre class="netops-knowledge-content">{{ row.content || '（空分块）' }}</pre>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="ordinal" label="#" width="64" />
+                <el-table-column prop="page" label="页" width="64" />
+                <el-table-column prop="section" label="章节" min-width="180" show-overflow-tooltip />
+                <el-table-column label="角色 / 类型" width="150">
+                  <template #default="{ row }">
+                    <span>{{ row.chunk_role || '-' }}</span>
+                    <span class="netops-device-sub">{{ row.chunk_type || '-' }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="Token" width="90">
+                  <template #default="{ row }">{{ row.token_count ?? 0 }}</template>
+                </el-table-column>
+                <el-table-column label="内容摘要" min-width="260">
+                  <template #default="{ row }">
+                    <span class="netops-knowledge-excerpt">{{ excerpt(row.content) }}</span>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </el-tab-pane>
+            <el-tab-pane label="元数据" name="metadata">
+              <pre class="netops-knowledge-content">{{ prettyJson(detail.document.metadata) }}</pre>
+            </el-tab-pane>
+            <el-tab-pane label="原文" name="content">
+              <pre class="netops-knowledge-content">{{ detail.document.normalized_content || detail.document.original_content || '（无正文）' }}</pre>
+            </el-tab-pane>
+          </el-tabs>
+        </template>
+      </div>
+      <template #footer>
+        <el-button @click="detail.visible = false">关闭</el-button>
+        <el-button
+          v-if="canManage && detail.document"
+          type="primary"
+          @click="documentAction(detail.document, detail.document.status === 'active' ? 'disable' : 'enable')"
+        >{{ detail.document.status === 'active' ? '停用文档' : '启用文档' }}</el-button>
+      </template>
+    </el-drawer>
+
+    <el-dialog v-model="directoryDialog.visible" :title="directoryDialog.title" width="460px">
+      <el-form label-width="90px">
+        <el-form-item v-if="directoryDialog.parentName" label="上级目录">
+          <span>{{ directoryDialog.parentName }}</span>
+        </el-form-item>
+        <el-form-item label="目录名称" required>
+          <el-input v-model="directoryDialog.name" maxlength="80" show-word-limit placeholder="不超过 80 个字符，不能包含 / 或 \\" @keyup.enter="submitDirectory" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="directoryDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="directoryDialog.saving" @click="submitDirectory">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="baseDialog.visible" title="新建知识库" width="520px">
+      <el-form label-width="90px">
+        <el-form-item label="名称" required>
+          <el-input v-model="baseDialog.name" maxlength="256" placeholder="知识库名称" />
+        </el-form-item>
+        <el-form-item label="说明">
+          <el-input v-model="baseDialog.description" type="textarea" :rows="3" maxlength="4000" placeholder="用途与范围（可选）" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="baseDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="baseDialog.saving" @click="submitBase">创建</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Reading, RefreshRight } from '@element-plus/icons-vue'
+import {
+  batchDeleteKnowledgeDocuments,
+  createKnowledgeBase,
+  createKnowledgeDirectory,
+  deleteKnowledgeDirectory,
+  getKnowledgeDocument,
+  getKnowledgeStats,
+  listKnowledgeBases,
+  listKnowledgeDirectories,
+  listKnowledgeDocuments,
+  performKnowledgeDocumentAction,
+  renameKnowledgeDirectory,
+} from '@/api/modules/netops'
+import { useAuthStore } from '@/stores/auth'
+
+const authStore = useAuthStore()
+const canManage = computed(() => authStore.hasPermission('netops.knowledge.manage'))
+
+const statusOptions = [
+  { value: 'active', label: '启用' },
+  { value: 'draft', label: '草稿' },
+  { value: 'published', label: '已发布' },
+  { value: 'quarantined', label: '隔离' },
+  { value: 'superseded', label: '已取代' },
+  { value: 'disabled', label: '已停用' },
+  { value: 'all', label: '全部' },
+]
+
+const activeTab = ref('documents')
+const loading = reactive({ stats: false, documents: false, directories: false, bases: false })
+
+const stats = reactive({ total_documents: 0, total_chunks: 0, total_vendors: 0, ready_indexes: 0 })
+const filters = reactive({ search: '', vendor: '', sourceType: '', status: 'active' })
+const documents = reactive({ items: [], total: 0, page: 1, pageSize: 20 })
+const selectedDocuments = ref([])
+const directories = reactive({ items: [], total: 0 })
+const bases = reactive({ items: [] })
+
+const detail = reactive({ visible: false, loading: false, tab: 'chunks', document: null })
+const directoryDialog = reactive({
+  visible: false,
+  title: '新建目录',
+  saving: false,
+  mode: 'create',
+  parentId: null,
+  parentName: '',
+  directoryId: '',
+  name: '',
+})
+const baseDialog = reactive({ visible: false, saving: false, name: '', description: '' })
+
+function formatTime(value) {
+  if (!value) return '-'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return String(value)
+  return date.toLocaleString('zh-CN', { hour12: false })
+}
+
+function statusLabel(value) {
+  const map = { active: '启用', draft: '草稿', published: '已发布', quarantined: '隔离', superseded: '已取代', disabled: '已停用' }
+  return map[String(value || '').toLowerCase()] || value || '-'
+}
+function statusTagType(value) {
+  const key = String(value || '').toLowerCase()
+  if (key === 'active' || key === 'published') return 'success'
+  if (key === 'quarantined') return 'danger'
+  if (key === 'disabled' || key === 'superseded') return 'info'
+  return 'warning'
+}
+function sourceTypeLabel(value) {
+  const map = { user_document: '用户文档', sample: '样例数据', 'kb_import': '知识库导入' }
+  return map[String(value || '')] || value || '-'
+}
+function trustLabel(value) {
+  const map = { trusted: '可信', internal: '内部', untrusted: '未验证' }
+  return map[String(value || '').toLowerCase()] || value || '-'
+}
+function governanceLabel(value) {
+  const map = { ready: '就绪', pending: '待治理', blocked: '已阻断', rejected: '未通过' }
+  return map[String(value || '').toLowerCase()] || value || '-'
+}
+function excerpt(value) {
+  const text = String(value || '').replace(/\s+/g, ' ').trim()
+  return text.length > 160 ? `${text.slice(0, 160)}…` : (text || '-')
+}
+function prettyJson(value) {
+  try {
+    return JSON.stringify(value ?? {}, null, 2)
+  } catch (error) {
+    return String(value ?? '')
+  }
+}
+
+async function loadStats() {
+  loading.stats = true
+  try {
+    const data = await getKnowledgeStats()
+    Object.assign(stats, {
+      total_documents: Number(data?.total_documents || 0),
+      total_chunks: Number(data?.total_chunks || 0),
+      total_vendors: Number(data?.total_vendors || 0),
+      ready_indexes: Number(data?.ready_indexes || 0),
+    })
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    loading.stats = false
+  }
+}
+
+async function loadDocuments(page = documents.page) {
+  loading.documents = true
+  try {
+    const data = await listKnowledgeDocuments({
+      search: filters.search.trim(),
+      vendor: filters.vendor.trim(),
+      source_type: filters.sourceType || undefined,
+      status: filters.status,
+      page,
+      page_size: documents.pageSize,
+    })
+    documents.items = Array.isArray(data?.items) ? data.items : []
+    documents.total = Number(data?.total || 0)
+    documents.page = Number(data?.page || page)
+    documents.pageSize = Number(data?.page_size || documents.pageSize)
+    selectedDocuments.value = []
+  } catch (error) {
+    documents.items = []
+    documents.total = 0
+  } finally {
+    loading.documents = false
+  }
+}
+
+function resetDocuments() {
+  loadDocuments(1)
+}
+function changePage(page) {
+  loadDocuments(page)
+}
+function changePageSize(size) {
+  documents.pageSize = size
+  loadDocuments(1)
+}
+function onDocumentSelection(rows) {
+  selectedDocuments.value = rows
+}
+
+async function loadDirectories() {
+  loading.directories = true
+  try {
+    const data = await listKnowledgeDirectories()
+    directories.items = Array.isArray(data?.items) ? data.items : []
+    directories.total = Number(data?.total || 0)
+  } catch (error) {
+    directories.items = []
+    directories.total = 0
+  } finally {
+    loading.directories = false
+  }
+}
+
+async function loadBases() {
+  loading.bases = true
+  try {
+    const data = await listKnowledgeBases()
+    bases.items = Array.isArray(data?.items) ? data.items : []
+  } catch (error) {
+    bases.items = []
+  } finally {
+    loading.bases = false
+  }
+}
+
+async function refreshAll() {
+  await Promise.all([loadStats(), loadDocuments(), loadDirectories(), loadBases()])
+}
+
+function onTabChange() {
+  if (activeTab.value === 'directories' && !directories.items.length) loadDirectories()
+  if (activeTab.value === 'bases' && !bases.items.length) loadBases()
+}
+
+async function openDocument(row) {
+  detail.visible = true
+  detail.loading = true
+  detail.tab = 'chunks'
+  detail.document = null
+  try {
+    detail.document = await getKnowledgeDocument(row.id)
+  } catch (error) {
+    detail.visible = false
+  } finally {
+    detail.loading = false
+  }
+}
+
+async function documentAction(row, action) {
+  const label = { enable: '启用', disable: '停用', delete: '删除' }[action] || action
+  const extra = action === 'delete' ? '删除后不可恢复。' : ''
+  try {
+    await ElMessageBox.confirm(`确认${label}文档「${row.name || row.id}」？${extra}`, `${label}确认`, {
+      type: action === 'delete' ? 'warning' : 'info',
+    })
+  } catch (error) {
+    return
+  }
+  try {
+    await performKnowledgeDocumentAction(row.id, { action, confirm: true, reason: `页面${label}` })
+    ElMessage.success(`已${label}`)
+    if (detail.visible && detail.document?.id === row.id) detail.visible = false
+    await Promise.all([loadStats(), loadDocuments()])
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  }
+}
+
+async function batchDeleteDocuments() {
+  const rows = selectedDocuments.value
+  if (!rows.length) return
+  try {
+    await ElMessageBox.confirm(`确认删除选中的 ${rows.length} 个文档？删除后不可恢复。`, '批量删除确认', { type: 'warning' })
+  } catch (error) {
+    return
+  }
+  try {
+    const result = await batchDeleteKnowledgeDocuments({ doc_ids: rows.map((row) => row.id), confirm: true, reason: '页面批量删除' })
+    ElMessage.success(`已删除 ${result?.deleted_count ?? 0} 个文档`)
+    await Promise.all([loadStats(), loadDocuments()])
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  }
+}
+
+function openCreateDirectory(parent) {
+  Object.assign(directoryDialog, {
+    visible: true,
+    title: parent ? `在「${parent.name}」下新建目录` : '新建目录',
+    saving: false,
+    mode: 'create',
+    parentId: parent ? parent.id : null,
+    parentName: parent ? parent.name : '',
+    directoryId: '',
+    name: '',
+  })
+}
+
+function openRenameDirectory(node) {
+  Object.assign(directoryDialog, {
+    visible: true,
+    title: `重命名「${node.name}」`,
+    saving: false,
+    mode: 'rename',
+    parentId: null,
+    parentName: '',
+    directoryId: node.id,
+    name: node.name,
+  })
+}
+
+async function submitDirectory() {
+  const name = directoryDialog.name.trim()
+  if (!name) {
+    ElMessage.warning('请填写目录名称')
+    return
+  }
+  directoryDialog.saving = true
+  try {
+    if (directoryDialog.mode === 'rename') {
+      await renameKnowledgeDirectory(directoryDialog.directoryId, { name })
+    } else {
+      await createKnowledgeDirectory({ name, parent_id: directoryDialog.parentId || undefined })
+    }
+    directoryDialog.visible = false
+    ElMessage.success('目录已保存')
+    await loadDirectories()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    directoryDialog.saving = false
+  }
+}
+
+async function removeDirectory(node) {
+  try {
+    await ElMessageBox.confirm(`确认删除目录「${node.name}」及其子目录？文档本身会保留。`, '删除目录确认', { type: 'warning' })
+  } catch (error) {
+    return
+  }
+  try {
+    await deleteKnowledgeDirectory(node.id)
+    ElMessage.success('目录已删除')
+    await loadDirectories()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  }
+}
+
+function openCreateBase() {
+  Object.assign(baseDialog, { visible: true, saving: false, name: '', description: '' })
+}
+
+async function submitBase() {
+  const name = baseDialog.name.trim()
+  if (!name) {
+    ElMessage.warning('请填写知识库名称')
+    return
+  }
+  baseDialog.saving = true
+  try {
+    await createKnowledgeBase({ name, description: baseDialog.description.trim() || undefined })
+    baseDialog.visible = false
+    ElMessage.success('知识库已创建')
+    await loadBases()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    baseDialog.saving = false
+  }
+}
+
+onMounted(refreshAll)
+</script>
+
+<style scoped>
+.netops-knowledge-pager {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
+.netops-knowledge-directory {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 240px;
+  gap: 16px;
+}
+
+.netops-knowledge-tree {
+  min-height: 240px;
+  padding: 8px 4px;
+}
+
+.netops-knowledge-node {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding-right: 8px;
+}
+
+.netops-knowledge-node-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.netops-knowledge-node-actions {
+  display: inline-flex;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.netops-knowledge-node:hover .netops-knowledge-node-actions {
+  opacity: 1;
+}
+
+.netops-knowledge-node-path {
+  margin-left: auto;
+  font-family: var(--el-font-family-mono, monospace);
+  font-size: 11px;
+}
+
+.netops-knowledge-tree-summary {
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--el-fill-color-lighter);
+  align-self: start;
+}
+
+.netops-knowledge-hint {
+  margin: 10px 0 0;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.netops-knowledge-detail-tabs {
+  margin-top: 14px;
+}
+
+.netops-knowledge-content {
+  max-height: 46vh;
+  overflow: auto;
+  margin: 0;
+  padding: 12px 14px;
+  background: var(--el-fill-color-lighter);
+  border-radius: 8px;
+  font-family: var(--el-font-family-mono, monospace);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.netops-knowledge-excerpt {
+  color: var(--el-text-color-regular);
+  font-size: 12px;
+  line-height: 1.5;
+}
+</style>

@@ -288,3 +288,17 @@ export const listPlatformConflicts = (params = {}) => request.get('/netops/platf
 export const getStorageStatus = () => request.get('/netops/storage/status/')
 export const listStorageObjects = (params = {}) => request.get('/netops/storage/objects/', { params })
 export const getStorageObjectContent = (params = {}) => request.get('/netops/storage/objects/content/', { params, responseType: 'text' })
+
+// ── Wave 9 知识库 ──
+export const getKnowledgeStats = () => request.get('/netops/knowledge/stats/')
+export const listKnowledgeBases = () => request.get('/netops/knowledge/bases/')
+export const createKnowledgeBase = (data) => request.post('/netops/knowledge/bases/', data)
+export const listKnowledgeDirectories = () => request.get('/netops/knowledge/directories/')
+export const createKnowledgeDirectory = (data) => request.post('/netops/knowledge/directories/', data)
+export const renameKnowledgeDirectory = (id, data) => request.patch(`/netops/knowledge/directories/${id}/`, data)
+export const deleteKnowledgeDirectory = (id) => request.delete(`/netops/knowledge/directories/${id}/`)
+export const listKnowledgeDocuments = (params = {}) => request.get('/netops/knowledge/documents/', { params })
+export const getKnowledgeDocument = (id) => request.get(`/netops/knowledge/documents/${id}/`)
+export const getKnowledgeDocumentImpact = (id) => request.get(`/netops/knowledge/documents/${id}/impact/`)
+export const performKnowledgeDocumentAction = (id, data) => request.post(`/netops/knowledge/documents/${id}/actions/`, data)
+export const batchDeleteKnowledgeDocuments = (data) => request.post('/netops/knowledge/documents/batch-delete/', data)

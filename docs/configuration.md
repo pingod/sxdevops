@@ -60,7 +60,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | 变量 | 默认 / 含义 |
 | --- | --- |
 | `NETOPS_ENABLED` | 默认 `1`，但主库不是 PostgreSQL 时强制关闭（引擎只支持 PG）；设为 `0` 时 `netops.*` 权限与菜单全部不可见，接口仍安装但无法授权 |
-| `NETOPS_MODULES` | 逗号分隔的已启用模块，默认 `core,inventory,config,monitoring,cmdb,ipam,automation,tickets,pam,reporting,platforms,storage`；`config` 提供配置快照、备份运行与备份策略，`monitoring` 提供监控、告警、拓扑、WAN 与容量，`cmdb` 提供站点/机架/VLAN/VRF，`ipam` 提供地址空间、前缀、地址、对账与 IP 定位，`automation` 提供作业中心与巡检，`tickets` 提供故障工单、服务目录/申请、工作日历与 SLA，`pam` 提供会话审计与访问申请，`reporting` 提供运行报表，`platforms` 提供平台档案与版本发布，`storage` 提供存储 Provider 状态与 S3 对象浏览 |
+| `NETOPS_MODULES` | 逗号分隔的已启用模块，默认 `core,inventory,config,monitoring,cmdb,ipam,automation,tickets,pam,reporting,platforms,storage,knowledge`；`config` 提供配置快照、备份运行与备份策略，`monitoring` 提供监控、告警、拓扑、WAN 与容量，`cmdb` 提供站点/机架/VLAN/VRF，`ipam` 提供地址空间、前缀、地址、对账与 IP 定位，`automation` 提供作业中心与巡检，`tickets` 提供故障工单、服务目录/申请、工作日历与 SLA，`pam` 提供会话审计与访问申请，`reporting` 提供运行报表，`platforms` 提供平台档案与版本发布，`storage` 提供存储 Provider 状态与 S3 对象浏览，`knowledge` 提供知识库、目录与文档治理 |
 | `NETOPS_JOB_BATCH_SIZE` | `netops_worker` 每轮最多领取的自动化作业数，默认 `2`；单个作业内部仍按作业自身的并发上限执行目标 |
 | `NETOPS_INSPECTION_MASTER_CRON` | `netops_scheduler` 检查巡检计划是否到期的 cron，默认 `* * * * *`（每分钟）；计划自身仍按各自 `cron_expr` 或一次性 `scheduled_at` 触发 |
 | `NETOPS_CREDENTIAL_ENCRYPTION_KEY` | 网络设备与配置凭据的 PBKDF2 主密钥，与 `CMDB_PASSWORD_ENCRYPTION_KEY` 相互独立。保存任何网络凭据前配置并单独备份；留空时加密/解密直接报错，不会退化为明文 |

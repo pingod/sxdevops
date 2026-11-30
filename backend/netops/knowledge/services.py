@@ -1,0 +1,252 @@
+"""知识库、目录与文档管理。
+
+首期只做目录/文档治理：浏览、详情、启用/禁用/删除与目录维护。
+文档导入（解析、分块、向量化）与重建索引依赖模型 Provider，留给后续波次，
+避免在未配置外部模型时触发 embedding 调用。
+"""
+from __future__ import annotations
+
+DOCUMENT_SUMMARY_FIELDS = (
+    'id', 'knowledge_base_id', 'name', 'source', 'vendor', 'platform',
+    'cli_platform', 'document_id', 'document_category', 'product_family',
+    'product_series', 'product_model', 'os_family', 'os_generation',
+    'software_train', 'software_release', 'feature_domain', 'feature',
+    'subfeature', 'risk_level', 'verification_level', 'rag_priority',
+    'metadata_parse_status', 'metadata_governance_status', 'metadata_governance_reason',
+    'exclude_from_rag', 'status',
+    'knowledge_source_type', 'tenant_id', 'acl', 'source_trust_level',
+    'created_at', 'chunk_count',
+)
+DOCUMENT_ACTIONS = {'enable', 'disable', 'delete'}
+DOCUMENT_STATUSES = {
+    'active', 'draft', 'published', 'quarantined', 'superseded', 'disabled', 'all',
+}
+DOCUMENT_SORT_FIELDS = {'created_at', 'name', 'vendor', 'platform', 'status', 'chunk_count'}
+MAX_BATCH_DELETE = 100
+
+
+def _service():
+    from netops.engine.ai.services.knowledge_service import knowledge_service
+
+    return knowledge_service
+
+
+def _tenant_for(user):
+    from netops.engine.core.tenant_policy import tenant_id_for_write
+
+    return tenant_id_for_write(user=user)
+
+
+def _text(value, field, limit, *, required=False):
+    text = str(value or '').strip()
+    if not text:
+        if required:
+            raise ValueError(f'{field} 不能为空')
+        return ''
+    if len(text) > limit:
+        raise ValueError(f'{field} 长度不能超过 {limit}')
+    return text
+
+
+def _flag(value):
+    if isinstance(value, bool):
+        return value
+    return str(value or '').strip().lower() in {'1', 'true', 'yes', 'on'}
+
+
+def _int_value(value, field, default, minimum, maximum):
+    try:
+        number = int(value if value not in (None, '') else default)
+    except (TypeError, ValueError):
+        raise ValueError(f'{field} 必须是整数') from None
+    if number < minimum or number > maximum:
+        raise ValueError(f'{field} 必须在 {minimum}–{maximum} 之间')
+    return number
+
+
+def list_bases():
+    return _service().list_knowledge_bases(tenant_id=None)
+
+
+def create_base(data, user):
+    data = data if isinstance(data, dict) else {}
+    name = _text(data.get('name'), 'name', 256, required=True)
+    description = _text(data.get('description'), 'description', 4000) or None
+    acl = data.get('acl')
+    if acl is None:
+        acl = {}
+    if not isinstance(acl, dict):
+        raise ValueError('acl 必须是对象')
+    return _service().create_knowledge_base(
+        name=name,
+        description=description,
+        created_by=str(user.get('username') or 'admin'),
+        tenant_id=_tenant_for(user),
+        acl=acl,
+    )
+
+
+def get_stats():
+    return _service().get_knowledge_stats(tenant_id=None)
+
+
+def _default_base(user):
+    return _service().get_or_create_default_knowledge_base(
+        tenant_id=None,
+        created_by=str(user.get('username') or 'admin'),
+    )
+
+
+def list_directories(user):
+    base = _default_base(user)
+    return _service().list_knowledge_directories(
+        knowledge_base_id=base['id'],
+        tenant_id=None,
+        created_by=str(user.get('username') or 'admin'),
+    )
+
+
+def create_directory(data, user):
+    data = data if isinstance(data, dict) else {}
+    name = _text(data.get('name'), 'name', 256, required=True)
+    parent_id = _text(data.get('parent_id'), 'parent_id', 256) or None
+    base = _default_base(user)
+    return _service().create_knowledge_directory(
+        knowledge_base_id=base['id'],
+        name=name,
+        parent_id=parent_id,
+        tenant_id=_tenant_for(user),
+        created_by=str(user.get('username') or 'admin'),
+    )
+
+
+def rename_directory(directory_id, data, user):
+    data = data if isinstance(data, dict) else {}
+    name = _text(data.get('name'), 'name', 256, required=True)
+    return _service().rename_knowledge_directory(
+        directory_id=directory_id,
+        name=name,
+        tenant_id=None,
+    )
+
+
+def delete_directory(directory_id, user):
+    return _service().delete_knowledge_directory(
+        directory_id=directory_id,
+        tenant_id=None,
+    )
+
+
+def _document_params(params):
+    params = params if isinstance(params, dict) else {}
+    status = str(params.get('status') or 'active').strip().lower()
+    if status not in DOCUMENT_STATUSES:
+        status = 'active'
+    sort_by = str(params.get('sort_by') or 'created_at').strip().lower()
+    if sort_by not in DOCUMENT_SORT_FIELDS:
+        sort_by = 'created_at'
+    sort_order = 'asc' if str(params.get('sort_order') or 'desc').strip().lower() == 'asc' else 'desc'
+    return {
+        'knowledge_source_type': _text(params.get('source_type'), 'source_type', 64) or None,
+        'directory_path': _text(params.get('directory_path'), 'directory_path', 500) or None,
+        'knowledge_scope': _text(params.get('knowledge_scope'), 'knowledge_scope', 32) or None,
+        'search': _text(params.get('search'), 'search', 200),
+        'vendor': _text(params.get('vendor'), 'vendor', 128),
+        'product_family': _text(params.get('product_family'), 'product_family', 256),
+        'product_series': _text(params.get('product_series'), 'product_series', 256),
+        'product_model': _text(params.get('product_model'), 'product_model', 256),
+        'os_family': _text(params.get('os_family'), 'os_family', 128),
+        'os_generation': _text(params.get('os_generation'), 'os_generation', 128),
+        'software_train': _text(params.get('software_train'), 'software_train', 128),
+        'software_release': _text(params.get('software_release'), 'software_release', 128),
+        'cli_platform': _text(params.get('cli_platform'), 'cli_platform', 128),
+        'document_category': _text(params.get('document_category'), 'document_category', 128),
+        'feature_domain': _text(params.get('feature_domain'), 'feature_domain', 128),
+        'status': status,
+        'source_trust_level': _text(params.get('source_trust_level'), 'source_trust_level', 32),
+        'metadata_governance_status': _text(
+            params.get('metadata_governance_status'), 'metadata_governance_status', 32
+        ),
+        'page': _int_value(params.get('page'), 'page', 1, 1, 100000),
+        'page_size': _int_value(params.get('page_size'), 'page_size', 20, 1, 100),
+        'sort_by': sort_by,
+        'sort_order': sort_order,
+    }
+
+
+def list_documents(params):
+    options = _document_params(params)
+    result = _service().list_documents(tenant_id=None, **options)
+    items = [
+        {field: item[field] for field in DOCUMENT_SUMMARY_FIELDS if field in item}
+        for item in (result.get('items') or [])
+        if isinstance(item, dict)
+    ]
+    return {
+        'items': items,
+        'total': int(result.get('total') or 0),
+        'page': int(result.get('page') or options['page']),
+        'page_size': int(result.get('page_size') or options['page_size']),
+        'total_pages': int(result.get('total_pages') or 1),
+        'sort_by': options['sort_by'],
+        'sort_order': options['sort_order'],
+    }
+
+
+def get_document(doc_id):
+    document = _service().get_document_detail(doc_id, tenant_id=None)
+    if not document:
+        raise LookupError('文档不存在或不可见')
+    return document
+
+
+def document_impact(doc_id):
+    return _service().get_document_action_impact(doc_id=doc_id, tenant_id=None)
+
+
+def document_action(doc_id, data, user):
+    data = data if isinstance(data, dict) else {}
+    action = _text(data.get('action'), 'action', 32, required=True).lower()
+    if action not in DOCUMENT_ACTIONS:
+        raise ValueError('仅支持 enable / disable / delete 动作')
+    return _service().execute_document_action(
+        doc_id=doc_id,
+        action=action,
+        tenant_id=None,
+        actor_id=str(user.get('id') or user.get('username') or 'system'),
+        actor_username=str(user.get('username') or 'system'),
+        confirm=_flag(data.get('confirm')),
+        reason=_text(data.get('reason'), 'reason', 1024),
+    )
+
+
+def batch_delete(data, user):
+    data = data if isinstance(data, dict) else {}
+    doc_ids = data.get('doc_ids')
+    if not isinstance(doc_ids, list):
+        raise ValueError('doc_ids 必须是数组')
+    normalized = []
+    for item in doc_ids:
+        text = _text(item, 'doc_ids', 256)
+        if text and text not in normalized:
+            normalized.append(text)
+    if not normalized:
+        raise ValueError('doc_ids 不能为空')
+    if len(normalized) > MAX_BATCH_DELETE:
+        raise ValueError(f'单次最多删除 {MAX_BATCH_DELETE} 个文档')
+    if not _flag(data.get('confirm')):
+        raise ValueError('批量删除需要 confirm=true')
+    reason = _text(data.get('reason'), 'reason', 1024) or 'confirmed batch delete'
+    actions = []
+    for doc_id in normalized:
+        try:
+            actions.append(document_action(doc_id, {
+                'action': 'delete',
+                'confirm': True,
+                'reason': reason,
+            }, user))
+        except Exception as exc:  # noqa: BLE001 - 不存在的文档按已删除跳过
+            if getattr(exc, 'code', '') == 'KNOWLEDGE_DOCUMENT_NOT_FOUND' or isinstance(exc, LookupError):
+                continue
+            raise
+    return {'deleted_count': len(actions), 'requested': len(normalized), 'actions': actions}

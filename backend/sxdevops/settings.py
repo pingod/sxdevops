@@ -491,6 +491,7 @@ INSTALLED_APPS = [
     'netops.reporting.apps.NetopsReportingConfig',
     'netops.platforms.apps.NetopsPlatformsConfig',
     'netops.storage.apps.NetopsStorageConfig',
+    'netops.knowledge.apps.NetopsKnowledgeConfig',
 ]
 
 MIDDLEWARE = [
@@ -540,7 +541,7 @@ NETOPS_ENABLED = _bool_value(os.getenv('NETOPS_ENABLED'), True) and (
 NETOPS_MODULES = [
     item.strip().lower()
     for item in os.getenv(
-        'NETOPS_MODULES', 'core,inventory,config,monitoring,cmdb,ipam,automation,tickets,pam,reporting,platforms,storage'
+        'NETOPS_MODULES', 'core,inventory,config,monitoring,cmdb,ipam,automation,tickets,pam,reporting,platforms,storage,knowledge'
     ).split(',')
     if item.strip()
 ]

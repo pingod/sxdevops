@@ -620,6 +620,12 @@ const routes = [
         meta: { title: '对象存储', icon: 'Coin', permission: 'netops.storage.view' },
       },
       {
+        path: 'netops/knowledge',
+        name: 'NetopsKnowledge',
+        component: () => import('@/views/netops/NetopsKnowledge.vue'),
+        meta: { title: '知识库', icon: 'Reading', permission: 'netops.knowledge.view' },
+      },
+      {
         path: 'network/noc',
         name: 'NetworkNoc',
         component: () => import('@/views/NetworkNoc.vue'),
