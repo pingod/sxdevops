@@ -36,6 +36,12 @@ class NetopsEngineError(APIException):
     default_code = 'netops_engine_error'
 
 
+class NetopsConflict(APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = '目标资源已存在或状态冲突。'
+    default_code = 'conflict'
+
+
 def _split_codes(value):
     if value is None:
         return []
@@ -77,6 +83,8 @@ def translate_engine_exception(exc):
 
     if isinstance(exc, PermissionError):
         return PermissionDenied(str(exc) or '没有执行该网络运维操作的权限。')
+    if isinstance(exc, FileExistsError):
+        return NetopsConflict(str(exc) or '目标资源已存在。')
     if isinstance(exc, LookupError):
         return NotFound(str(exc) or '目标资源不存在。')
     if isinstance(exc, (ValueError, KeyError, TypeError)):
@@ -88,6 +96,19 @@ def translate_engine_exception(exc):
     if settings.DEBUG:
         return NetopsEngineError(f'{type(exc).__name__}: {exc}')
     return NetopsEngineError()
+
+
+def _ensure_engine_ready():
+    """引擎模块在导入期读取 ``DATABASE_URL``；请求进入时先补齐。"""
+    if not settings.NETOPS_ENABLED:
+        return
+    from netops.core.db import ensure_engine_environment
+
+    try:
+        ensure_engine_environment()
+    except RuntimeError:
+        # 数据库未配置时交给具体引擎调用返回统一错误，避免这里变成 500。
+        logger.warning('netops engine database URL is not configured', exc_info=True)
 
 
 def engine_function(module, function):
@@ -123,6 +144,7 @@ class NetopsServiceViewSet(viewsets.ViewSet):
 
             if not (settings.NETOPS_ENABLED and features.module_enabled(self.netops_module)):
                 raise NotFound(f'网络运维模块未启用: {self.netops_module}')
+        _ensure_engine_ready()
 
     def get_permissions(self):
         action = getattr(self, 'action', None)
@@ -176,6 +198,7 @@ class NetopsAPIView(APIView):
 
             if not (settings.NETOPS_ENABLED and features.module_enabled(self.netops_module)):
                 raise NotFound(f'网络运维模块未启用: {self.netops_module}')
+        _ensure_engine_ready()
 
     def get_permissions(self):
         return [

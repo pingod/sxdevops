@@ -1,0 +1,21 @@
+"""监控、告警、拓扑、WAN 与容量路由。"""
+from rest_framework.routers import DefaultRouter
+
+from .telemetry_views import TelemetryViewSet
+from .views import (
+    AlertViewSet,
+    CapacityViewSet,
+    MonitoringViewSet,
+    TopologyViewSet,
+    WanLinkViewSet,
+)
+
+router = DefaultRouter()
+router.register('monitoring', MonitoringViewSet, basename='netops-monitoring')
+router.register('alerts', AlertViewSet, basename='netops-alert')
+router.register('topology', TopologyViewSet, basename='netops-topology')
+router.register('wan-links', WanLinkViewSet, basename='netops-wan-link')
+router.register('capacity', CapacityViewSet, basename='netops-capacity')
+router.register('telemetry', TelemetryViewSet, basename='netops-telemetry')
+
+urlpatterns = [*router.urls]

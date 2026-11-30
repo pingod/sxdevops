@@ -41,7 +41,7 @@ services:
       SXDEVOPS_OBSERVABILITY_SCHEDULER: "0"
       # 网络运维（吸收 NEXORA）：core 常开，Wave 1 再加 inventory,config。
       NETOPS_ENABLED: "1"
-      NETOPS_MODULES: ${NETOPS_MODULES:-core,inventory,config}
+      NETOPS_MODULES: ${NETOPS_MODULES:-core,inventory,config,monitoring}
       NETOPS_DB_NAME: ${NETOPS_DB_NAME:-nexora}
       NETOPS_CREDENTIAL_ENCRYPTION_KEY: ${NETOPS_CREDENTIAL_ENCRYPTION_KEY:-}
       SXDEVOPS_NETOPS_BOOTSTRAP: "1"
@@ -336,7 +336,7 @@ services:
       SXDEVOPS_NETOPS_BOOTSTRAP: "0"
       SXDEVOPS_SEED_DATA: "0"
       SXDEVOPS_SEED_TEMPLATES: "0"
-      NETOPS_MODULES: ${NETOPS_MODULES:-core,inventory,config}
+      NETOPS_MODULES: ${NETOPS_MODULES:-core,inventory,config,monitoring}
       NETOPS_DB_NAME: ${NETOPS_DB_NAME:-nexora}
       NETOPS_CREDENTIAL_ENCRYPTION_KEY: ${NETOPS_CREDENTIAL_ENCRYPTION_KEY:-}
     volumes:
@@ -372,7 +372,7 @@ services:
       SXDEVOPS_NETOPS_BOOTSTRAP: "0"
       SXDEVOPS_SEED_DATA: "0"
       SXDEVOPS_SEED_TEMPLATES: "0"
-      NETOPS_MODULES: ${NETOPS_MODULES:-core,inventory,config}
+      NETOPS_MODULES: ${NETOPS_MODULES:-core,inventory,config,monitoring}
       NETOPS_DB_NAME: ${NETOPS_DB_NAME:-nexora}
       NETOPS_CREDENTIAL_ENCRYPTION_KEY: ${NETOPS_CREDENTIAL_ENCRYPTION_KEY:-}
     command: ["python", "manage.py", "netops_scheduler", "--refresh-seconds", "60"]

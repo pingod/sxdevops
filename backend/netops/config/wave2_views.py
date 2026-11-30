@@ -1,0 +1,557 @@
+"""Wave 2 配置深化接口：Diff、漂移、模板、搜索与 TextFSM。"""
+from __future__ import annotations
+
+from django.http import HttpResponse
+from rest_framework import status
+from rest_framework.decorators import action
+from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.response import Response
+
+from netops.core.audit import mirror_event
+from netops.core.db import engine_connection
+from netops.core.views import NetopsServiceViewSet, translate_engine_exception
+
+from . import diff_service, drift_service, search_service, template_service, textfsm_service
+
+
+def _run(function, *args, **kwargs):
+    try:
+        return function(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+        raise translate_engine_exception(exc) from exc
+
+
+
+
+def _permissions_map(user, view_code='netops.config.view', manage_code='netops.config.manage'):
+    from rbac.services import user_has_permissions
+
+    return {
+        'view': user_has_permissions(user, [view_code]),
+        'manage': user_has_permissions(user, [manage_code]),
+    }
+
+
+class ConfigDiffViewSet(NetopsServiceViewSet):
+    netops_module = 'config'
+    rbac_permissions = {
+        'analysis': 'netops.config.view',
+        'inline_analysis': 'netops.config.view',
+        'export': 'netops.config.view',
+    }
+
+    @action(detail=False, methods=['post'])
+    def analysis(self, request):
+        payload = request.data
+        with engine_connection() as conn:
+            result = _run(
+                diff_service.analyze,
+                conn,
+                str(payload.get('device_id') or '').strip(),
+                str(payload.get('snapshot_a_id') or '').strip(),
+                str(payload.get('snapshot_b_id') or '').strip(),
+                mode=str(payload.get('mode') or 'normalized'),
+                force_refresh=bool(payload.get('force_refresh')),
+            )
+        return Response(result)
+
+    @action(detail=False, methods=['post'], url_path='inline-analysis')
+    def inline_analysis(self, request):
+        payload = request.data
+        result = _run(
+            diff_service.inline_analysis,
+            payload.get('before_content') or payload.get('before') or '',
+            payload.get('after_content') or payload.get('after') or '',
+            vendor=str(payload.get('vendor') or ''),
+            device=payload.get('device') or {},
+            mode=str(payload.get('mode') or 'normalized'),
+        )
+        return Response(result)
+
+    @action(detail=False, methods=['get'])
+    def export(self, request):
+        params = request.query_params
+        fmt = str(params.get('format') or params.get('fmt') or 'markdown').lower()
+        if fmt not in {'markdown', 'html', 'json'}:
+            raise ValidationError('format 只能是 markdown、html 或 json。')
+        with engine_connection() as conn:
+            content, content_type, filename = _run(
+                diff_service.export_report,
+                conn,
+                str(params.get('device_id') or '').strip(),
+                str(params.get('snapshot_a_id') or '').strip(),
+                str(params.get('snapshot_b_id') or '').strip(),
+                mode=str(params.get('mode') or 'normalized'),
+                fmt=fmt,
+            )
+        response = HttpResponse(content, content_type=content_type)
+        response['Content-Disposition'] = f'attachment; filename="{filename}"'
+        return response
+
+
+class ConfigGoldenBaselineViewSet(NetopsServiceViewSet):
+    netops_module = 'config'
+    rbac_permissions = {
+        'list': 'netops.config.view',
+        'create': 'netops.config.manage',
+        'destroy': 'netops.config.manage',
+    }
+
+    def list(self, request):
+        with engine_connection() as conn:
+            items = _run(diff_service.list_baselines, conn)
+        return Response({'items': items, 'total': len(items)})
+
+    def create(self, request):
+        with engine_connection() as conn:
+            result = _run(
+                diff_service.create_baseline,
+                conn, request.data, actor=request.user.username,
+            )
+        mirror_event(
+            request,
+            action='netops.config.baseline.create',
+            title=f"新增黄金基线 {request.data.get('name', '')}",
+            resource_type='netops.config.baseline',
+            resource_id=result.get('id', ''),
+            resource_name=str(request.data.get('name') or ''),
+        )
+        return Response(result, status=status.HTTP_201_CREATED)
+
+    def destroy(self, request, pk=None):
+        with engine_connection() as conn:
+            _run(diff_service.delete_baseline, conn, pk)
+        mirror_event(
+            request,
+            action='netops.config.baseline.delete',
+            title=f'删除黄金基线 {pk}',
+            resource_type='netops.config.baseline',
+            resource_id=pk,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ConfigDriftViewSet(NetopsServiceViewSet):
+    netops_module = 'config'
+    rbac_permissions = {
+        'list': 'netops.config.view',
+        'scan': 'netops.config.backup',
+        'history': 'netops.config.view',
+        'device_snapshots': 'netops.config.view',
+        'device_diff': 'netops.config.view',
+        'set_baseline': 'netops.config.manage',
+    }
+
+    def list(self, request):
+        with engine_connection() as conn:
+            data = _run(drift_service.scan, conn)
+        return Response({
+            **data,
+            'permissions': _permissions_map(request.user, manage_code='netops.config.manage'),
+        })
+
+    @action(detail=False, methods=['post'])
+    def scan(self, request):
+        with engine_connection() as conn:
+            data = _run(
+                drift_service.scan, conn, force=bool(request.data.get('force', True)),
+            )
+        return Response(data)
+
+    @action(detail=False, methods=['get'])
+    def history(self, request):
+        device_id = str(request.query_params.get('device_id') or '').strip()
+        try:
+            limit = max(1, min(int(request.query_params.get('limit') or 100), 500))
+        except (TypeError, ValueError):
+            limit = 100
+        with engine_connection() as conn:
+            items = _run(drift_service.history, conn, device_id=device_id, limit=limit)
+        return Response({'items': items, 'total': len(items)})
+
+    @action(
+        detail=False,
+        methods=['get'],
+        url_path=r'devices/(?P<device_id>[^/.]+)/snapshots',
+    )
+    def device_snapshots(self, request, device_id=None):
+        with engine_connection() as conn:
+            items = _run(drift_service.device_snapshots, conn, device_id)
+        return Response({'items': items, 'total': len(items)})
+
+    @action(
+        detail=False,
+        methods=['get'],
+        url_path=r'devices/(?P<device_id>[^/.]+)/diff',
+    )
+    def device_diff(self, request, device_id=None):
+        params = request.query_params
+        with engine_connection() as conn:
+            result = _run(
+                drift_service.device_diff,
+                conn, device_id,
+                baseline_id=str(params.get('baseline_id') or '').strip() or None,
+                current_id=str(params.get('current_id') or '').strip() or None,
+                mode=str(params.get('mode') or 'normalized'),
+            )
+        return Response(result)
+
+    @action(
+        detail=False,
+        methods=['put', 'delete'],
+        url_path=r'devices/(?P<device_id>[^/.]+)/baseline',
+    )
+    def set_baseline(self, request, device_id=None):
+        if request.method == 'DELETE':
+            with engine_connection() as conn:
+                result = _run(drift_service.clear_baseline, conn, device_id)
+            return Response(result)
+        snapshot_id = str(request.data.get('snapshot_id') or '').strip()
+        if not snapshot_id:
+            raise ValidationError('snapshot_id 不能为空。')
+        with engine_connection() as conn:
+            result = _run(
+                drift_service.set_baseline,
+                conn, device_id, snapshot_id,
+                description=str(request.data.get('description') or ''),
+                actor=request.user.username,
+            )
+        mirror_event(
+            request,
+            action='netops.config.drift.baseline',
+            title=f'设置设备 {device_id} 配置基线',
+            resource_type='netops.config.baseline',
+            resource_id=device_id,
+            metadata={'snapshot_id': snapshot_id},
+        )
+        return Response(result)
+
+
+class ConfigTemplateViewSet(NetopsServiceViewSet):
+    netops_module = 'config'
+    lookup_value_regex = r'[^/]+'
+    rbac_permissions = {
+        'list': 'netops.config.view',
+        'retrieve': 'netops.config.view',
+        'create': 'netops.config.manage',
+        'update': 'netops.config.manage',
+        'partial_update': 'netops.config.manage',
+        'destroy': 'netops.config.manage',
+        'validate': 'netops.config.view',
+        'validate_parameters': 'netops.config.view',
+        'render': 'netops.config.manage',
+    }
+
+    def list(self, request):
+        pagination = self.get_pagination(default_page_size=20)
+        with engine_connection() as conn:
+            items, total = _run(
+                template_service.list_templates,
+                conn, request.query_params, pagination.page, pagination.page_size,
+            )
+        envelope = pagination.envelope(items, total)
+        envelope['permissions'] = _permissions_map(request.user)
+        return Response(envelope)
+
+    def retrieve(self, request, pk=None):
+        with engine_connection() as conn:
+            item = _run(template_service.get_template, conn, pk)
+        return Response(item)
+
+    def create(self, request):
+        with engine_connection() as conn:
+            result = _run(
+                template_service.create_template,
+                conn, request.data, actor=request.user.username,
+            )
+        mirror_event(
+            request,
+            action='netops.config.template.create',
+            title=f"新增配置模板 {request.data.get('name', '')}",
+            resource_type='netops.config.template',
+            resource_id=result.get('id', ''),
+            resource_name=str(request.data.get('name') or ''),
+        )
+        return Response(result, status=status.HTTP_201_CREATED)
+
+    def _update(self, request, pk):
+        with engine_connection() as conn:
+            result = _run(
+                template_service.update_template,
+                conn, pk, request.data, actor=request.user.username,
+            )
+        mirror_event(
+            request,
+            action='netops.config.template.update',
+            title=f'更新配置模板 {request.data.get("name") or pk}',
+            resource_type='netops.config.template',
+            resource_id=pk,
+            resource_name=str(request.data.get('name') or ''),
+        )
+        return Response(result)
+
+    def update(self, request, pk=None):
+        return self._update(request, pk)
+
+    def partial_update(self, request, pk=None):
+        return self._update(request, pk)
+
+    def destroy(self, request, pk=None):
+        with engine_connection() as conn:
+            _run(template_service.delete_template, conn, pk)
+        mirror_event(
+            request,
+            action='netops.config.template.delete',
+            title=f'删除配置模板 {pk}',
+            resource_type='netops.config.template',
+            resource_id=pk,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=False, methods=['post'])
+    def validate(self, request):
+        result = _run(template_service.validate_inline, request.data)
+        return Response(result)
+
+    @action(detail=True, methods=['post'], url_path='validate-parameters')
+    def validate_parameters(self, request, pk=None):
+        parameters = request.data.get('parameters') or request.data.get('values') or {}
+        with engine_connection() as conn:
+            result = _run(
+                template_service.validate_parameters_service, conn, pk, parameters,
+            )
+        return Response(result)
+
+    @action(detail=True, methods=['post'])
+    def render(self, request, pk=None):
+        parameters = request.data.get('parameters') or request.data.get('values') or {}
+        options = request.data.get('options') or {}
+        with engine_connection() as conn:
+            result = _run(
+                template_service.render,
+                conn, pk, parameters=parameters, options=options,
+                actor=request.user.username,
+            )
+        mirror_event(
+            request,
+            action='netops.config.template.render',
+            title=f'渲染配置模板 {pk}',
+            resource_type='netops.config.template',
+            resource_id=pk,
+        )
+        return Response(result)
+
+
+class ConfigSearchViewSet(NetopsServiceViewSet):
+    netops_module = 'config'
+    rbac_permissions = {
+        'query': 'netops.config.view',
+        'suggestions': 'netops.config.view',
+        'index_status': 'netops.config.view',
+        'index_rebuild': 'netops.config.manage',
+        'recent': 'netops.config.view',
+        'saved': 'netops.config.view',
+        'saved_item': 'netops.config.view',
+    }
+
+    @action(detail=False, methods=['post'])
+    def query(self, request):
+        from rbac.services import user_has_permissions
+
+        is_admin = bool(
+            getattr(request.user, 'is_superuser', False)
+            or user_has_permissions(request.user, ['netops.config.manage'])
+        )
+        result = _run(
+            search_service.query,
+            request.data,
+            actor=request.user.username,
+            is_admin=is_admin,
+        )
+        return Response(result)
+
+    @action(detail=False, methods=['get'])
+    def suggestions(self, request):
+        result = _run(
+            search_service.suggestions,
+            str(request.query_params.get('q') or request.query_params.get('keyword') or ''),
+            limit=request.query_params.get('limit') or 12,
+        )
+        return Response({'items': result})
+
+    @action(detail=False, methods=['get'], url_path='index/status')
+    def index_status(self, request):
+        return Response(_run(search_service.status))
+
+    @action(detail=False, methods=['post'], url_path='index/rebuild')
+    def index_rebuild(self, request):
+        payload = request.data
+        with engine_connection() as conn:
+            result = _run(
+                search_service.rebuild,
+                conn,
+                limit=payload.get('limit') or 500,
+                scope_type=str(payload.get('scope_type') or 'all'),
+                scope_value=str(payload.get('scope_value') or ''),
+                actor=request.user.username,
+            )
+        mirror_event(
+            request,
+            action='netops.config.search.rebuild',
+            title='重建配置搜索索引',
+            resource_type='netops.config.search',
+            resource_id=result.get('job_id', ''),
+            metadata={'indexed': result.get('indexed_snapshots', 0)},
+        )
+        return Response(result, status=status.HTTP_202_ACCEPTED)
+
+    @action(detail=False, methods=['get', 'delete'])
+    def recent(self, request):
+        with engine_connection() as conn:
+            if request.method == 'DELETE':
+                result = _run(
+                    search_service.clear_recent, conn, request.user.username,
+                )
+            else:
+                result = _run(
+                    search_service.recent,
+                    conn, request.user.username,
+                    limit=request.query_params.get('limit') or 20,
+                )
+        return Response(result)
+
+    @action(detail=False, methods=['get', 'post'])
+    def saved(self, request):
+        with engine_connection() as conn:
+            if request.method == 'POST':
+                result = _run(
+                    search_service.create_saved,
+                    conn, request.data, request.user.username,
+                )
+                return Response(result, status=status.HTTP_201_CREATED)
+            items = _run(
+                search_service.list_saved, conn, request.user.username,
+            )
+        return Response({'items': items, 'total': len(items)})
+
+    @action(
+        detail=False,
+        methods=['put', 'delete'],
+        url_path=r'saved/(?P<saved_id>[^/.]+)',
+    )
+    def saved_item(self, request, saved_id=None):
+        with engine_connection() as conn:
+            if request.method == 'DELETE':
+                result = _run(
+                    search_service.delete_saved,
+                    conn, saved_id, request.user.username,
+                )
+            else:
+                result = _run(
+                    search_service.update_saved,
+                    conn, saved_id, request.data, request.user.username,
+                )
+        return Response(result)
+
+
+class TextfsmTemplateViewSet(NetopsServiceViewSet):
+    netops_module = 'config'
+    lookup_value_regex = r'[^/]+'
+    rbac_permissions = {
+        'list': 'netops.config.view',
+        'retrieve': 'netops.config.view',
+        'platforms': 'netops.config.view',
+        'command_suggestions': 'netops.config.view',
+        'create': 'netops.config.manage',
+        'update': 'netops.config.manage',
+        'partial_update': 'netops.config.manage',
+        'destroy': 'netops.config.manage',
+        'test': 'netops.config.manage',
+        'auto_generate': 'netops.config.manage',
+    }
+
+    def list(self, request):
+        pagination = self.get_pagination(default_page_size=50)
+        items, total = _run(
+            textfsm_service.list_templates,
+            request.query_params, pagination.page, pagination.page_size,
+        )
+        envelope = pagination.envelope(items, total)
+        envelope['permissions'] = _permissions_map(request.user)
+        return Response(envelope)
+
+    def retrieve(self, request, pk=None):
+        return Response(_run(textfsm_service.get_template, pk))
+
+    def create(self, request):
+        result = _run(textfsm_service.create_template, request.data)
+        mirror_event(
+            request,
+            action='netops.config.textfsm.create',
+            title=f"新增 TextFSM 模板 {request.data.get('filename', '')}",
+            resource_type='netops.config.textfsm',
+            resource_id=str((result.get('data') or {}).get('filename') or ''),
+            resource_name=str(request.data.get('filename') or ''),
+        )
+        return Response(result, status=status.HTTP_201_CREATED)
+
+    def _update(self, request, pk):
+        result = _run(textfsm_service.update_template, pk, request.data)
+        mirror_event(
+            request,
+            action='netops.config.textfsm.update',
+            title=f'更新 TextFSM 模板 {pk}',
+            resource_type='netops.config.textfsm',
+            resource_id=pk,
+            resource_name=pk,
+        )
+        return Response(result)
+
+    def update(self, request, pk=None):
+        return self._update(request, pk)
+
+    def partial_update(self, request, pk=None):
+        return self._update(request, pk)
+
+    def destroy(self, request, pk=None):
+        _run(textfsm_service.delete_template, pk)
+        mirror_event(
+            request,
+            action='netops.config.textfsm.delete',
+            title=f'删除 TextFSM 模板 {pk}',
+            resource_type='netops.config.textfsm',
+            resource_id=pk,
+            resource_name=pk,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=False, methods=['post'])
+    def test(self, request):
+        result = _run(
+            textfsm_service.test_template,
+            request.data.get('content') or '',
+            request.data.get('sample_output') or request.data.get('sample') or '',
+        )
+        return Response(result)
+
+    @action(detail=False, methods=['get'])
+    def platforms(self, request):
+        return Response({'items': _run(textfsm_service.platforms)})
+
+    @action(detail=False, methods=['get'], url_path='command-suggestions')
+    def command_suggestions(self, request):
+        result = _run(
+            textfsm_service.command_suggestions,
+            str(request.query_params.get('platform') or ''),
+            str(request.query_params.get('q') or request.query_params.get('query') or ''),
+            limit=request.query_params.get('limit') or 8,
+        )
+        return Response({'items': result})
+
+    @action(detail=False, methods=['post'], url_path='auto-generate')
+    def auto_generate(self, request):
+        result = _run(
+            textfsm_service.auto_generate,
+            request.data.get('sample_output') or request.data.get('sample') or '',
+        )
+        return Response(result)

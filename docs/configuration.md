@@ -60,7 +60,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | 变量 | 默认 / 含义 |
 | --- | --- |
 | `NETOPS_ENABLED` | 默认 `1`，但主库不是 PostgreSQL 时强制关闭（引擎只支持 PG）；设为 `0` 时 `netops.*` 权限与菜单全部不可见，接口仍安装但无法授权 |
-| `NETOPS_MODULES` | 逗号分隔的已启用模块，默认 `core,inventory,config`；`config` 提供配置快照、备份运行与备份策略 |
+| `NETOPS_MODULES` | 逗号分隔的已启用模块，默认 `core,inventory,config,monitoring`；`config` 提供配置快照、备份运行与备份策略，`monitoring` 提供监控、告警、拓扑、WAN 与容量 |
 | `NETOPS_CREDENTIAL_ENCRYPTION_KEY` | 网络设备与配置凭据的 PBKDF2 主密钥，与 `CMDB_PASSWORD_ENCRYPTION_KEY` 相互独立。保存任何网络凭据前配置并单独备份；留空时加密/解密直接报错，不会退化为明文 |
 | `NETOPS_STORAGE_ROOT` | 配置快照存储目录，默认 `backend/netops/data/storage`；Compose 挂载 `netops_data` 卷 |
 | `NETOPS_SPOOL_ROOT` | 上传与导出临时目录，默认 `backend/netops/data/spool` |

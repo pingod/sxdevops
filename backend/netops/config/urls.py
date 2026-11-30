@@ -1,4 +1,4 @@
-"""Wave 1：配置快照、备份运行与备份策略路由。"""
+"""配置管理路由：Wave 1 备份与 Wave 2 Diff/漂移/模板/搜索/TextFSM。"""
 from django.urls import path
 from rest_framework.routers import DefaultRouter
 
@@ -8,11 +8,28 @@ from .views import (
     ConfigRunNowView,
     ConfigSnapshotViewSet,
 )
+from .wave2_views import (
+    ConfigDiffViewSet,
+    ConfigDriftViewSet,
+    ConfigGoldenBaselineViewSet,
+    ConfigSearchViewSet,
+    ConfigTemplateViewSet,
+    TextfsmTemplateViewSet,
+)
 
 router = DefaultRouter()
 router.register('snapshots', ConfigSnapshotViewSet, basename='netops-config-snapshot')
 router.register('backup-runs', ConfigBackupRunViewSet, basename='netops-config-run')
 router.register('backup-policies', ConfigBackupPolicyViewSet, basename='netops-config-policy')
+router.register('config-diff', ConfigDiffViewSet, basename='netops-config-diff')
+router.register(
+    'config-baselines', ConfigGoldenBaselineViewSet,
+    basename='netops-config-golden-baseline',
+)
+router.register('config-drift', ConfigDriftViewSet, basename='netops-config-drift')
+router.register('config-templates', ConfigTemplateViewSet, basename='netops-config-template')
+router.register('config-search', ConfigSearchViewSet, basename='netops-config-search')
+router.register('textfsm-templates', TextfsmTemplateViewSet, basename='netops-textfsm-template')
 
 urlpatterns = [
     path('run-now/', ConfigRunNowView.as_view(), name='netops-config-run-now'),

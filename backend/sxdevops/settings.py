@@ -483,6 +483,7 @@ INSTALLED_APPS = [
     'netops.core.apps.NetopsCoreConfig',
     'netops.inventory.apps.NetopsInventoryConfig',
     'netops.config.apps.NetopsConfigConfig',
+    'netops.monitoring.apps.NetopsMonitoringConfig',
 ]
 
 MIDDLEWARE = [
@@ -531,7 +532,7 @@ NETOPS_ENABLED = _bool_value(os.getenv('NETOPS_ENABLED'), True) and (
 )
 NETOPS_MODULES = [
     item.strip().lower()
-    for item in os.getenv('NETOPS_MODULES', 'core,inventory,config').split(',')
+    for item in os.getenv('NETOPS_MODULES', 'core,inventory,config,monitoring').split(',')
     if item.strip()
 ]
 NETOPS_SUPPORTED_POSTGRES_VERSIONS = (16, 17, 18)

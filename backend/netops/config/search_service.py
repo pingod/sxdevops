@@ -1,0 +1,240 @@
+"""Wave 2 配置全文搜索：查询、建议、索引、最近与保存的搜索。"""
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timezone
+
+
+def _search_engine():
+    from netops.engine.services.config_search_service import (
+        SEARCH_SCOPES,
+        SEARCH_TYPES,
+        index_status,
+        rebuild_index,
+        search_configurations,
+        search_suggestions,
+    )
+
+    return {
+        'SEARCH_SCOPES': SEARCH_SCOPES,
+        'SEARCH_TYPES': SEARCH_TYPES,
+        'index_status': index_status,
+        'rebuild_index': rebuild_index,
+        'search_configurations': search_configurations,
+        'search_suggestions': search_suggestions,
+    }
+
+
+def _now():
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def validate_options(search_type, scope):
+    engine = _search_engine()
+    normalized_type = str(search_type or 'AUTO').upper()
+    normalized_scope = str(scope or 'LATEST_VALID_RUNNING').upper()
+    if normalized_type not in engine['SEARCH_TYPES']:
+        raise ValueError('不支持的搜索类型')
+    if normalized_scope not in engine['SEARCH_SCOPES']:
+        raise ValueError('不支持的搜索作用域')
+    return normalized_type, normalized_scope
+
+
+def query(payload, actor='', is_admin=False):
+    search_type, scope = validate_options(
+        payload.get('search_type'), payload.get('scope'),
+    )
+    if search_type == 'REGEX' and not is_admin:
+        raise PermissionError('正则配置搜索仅管理员可用')
+    include_sensitive = bool(
+        payload.get('include_sensitive')
+        and payload.get('sensitive_confirmed')
+        and str(payload.get('sensitive_reason') or '').strip()
+        and is_admin
+    )
+    if payload.get('include_sensitive') and not include_sensitive:
+        raise PermissionError('查看敏感原文需要管理员权限、二次确认和查看原因')
+    filters = payload.get('filters') or {}
+    if not isinstance(filters, dict):
+        raise ValueError('filters 必须是对象')
+    return _search_engine()['search_configurations'](
+        query=str(payload.get('query') or ''),
+        requested_type=search_type,
+        scope=scope,
+        filters=filters,
+        page=max(1, int(payload.get('page') or 1)),
+        page_size=max(1, min(int(payload.get('page_size') or 20), 100)),
+        context_lines=max(0, min(int(payload.get('context_lines') or 2), 8)),
+        include_sensitive=include_sensitive,
+        actor_username=actor,
+    )
+
+
+def suggestions(keyword, limit=12):
+    return _search_engine()['search_suggestions'](
+        str(keyword or ''), max(1, min(int(limit or 12), 30)),
+    )
+
+
+def status():
+    return _search_engine()['index_status']()
+
+
+def rebuild(conn, limit=500, scope_type='all', scope_value='', actor=''):
+    limit = max(1, min(int(limit or 500), 2000))
+    if scope_type not in {'all', 'device', 'platform', 'parser_version'}:
+        raise ValueError('scope_type 不合法')
+    job_id = str(uuid.uuid4())
+    now = _now()
+    conn.execute(
+        '''
+        INSERT INTO config_search_index_jobs (
+            id, scope_type, scope_value, parser_version, status,
+            requested_by, created_at, started_at
+        ) VALUES (?, ?, ?, 'ncm-search-v1', 'running', ?, ?, ?)
+        ''',
+        (job_id, scope_type, scope_value, actor, now, now),
+    )
+    conn.commit()
+    try:
+        result = _search_engine()['rebuild_index'](
+            limit=limit, scope_type=scope_type, scope_value=scope_value,
+        )
+        conn.execute(
+            '''
+            UPDATE config_search_index_jobs
+            SET status = 'completed', total_items = ?, completed_items = ?,
+                failed_items = ?, completed_at = ?
+            WHERE id = ?
+            ''',
+            (
+                result['indexed_snapshots'] + result['failed_snapshots'],
+                result['indexed_snapshots'], result['failed_snapshots'],
+                _now(), job_id,
+            ),
+        )
+        conn.commit()
+        return {'job_id': job_id, 'status': 'completed', **result}
+    except Exception as exc:
+        conn.execute(
+            '''UPDATE config_search_index_jobs
+               SET status = 'failed', error_text = ?, completed_at = ?
+               WHERE id = ?''',
+            (str(exc)[:2000], _now(), job_id),
+        )
+        conn.commit()
+        raise
+
+
+def recent(conn, actor, limit=20):
+    rows = conn.execute(
+        '''
+        SELECT id, query_text, search_type, search_scope, filters_json,
+               result_count, duration_ms, created_at
+        FROM config_search_audit
+        WHERE actor_username = ?
+        ORDER BY created_at DESC LIMIT ?
+        ''',
+        (actor, max(1, min(int(limit or 20), 100))),
+    ).fetchall()
+    items = []
+    for row in rows:
+        item = dict(row)
+        try:
+            item['filters'] = json.loads(item.get('filters_json') or '{}')
+        except ValueError:
+            item['filters'] = {}
+        items.append(item)
+    return items
+
+
+def clear_recent(conn, actor):
+    cursor = conn.execute(
+        'DELETE FROM config_search_audit WHERE actor_username = ?', (actor,),
+    )
+    conn.commit()
+    return {'success': True, 'deleted': int(getattr(cursor, 'rowcount', 0) or 0)}
+
+
+def list_saved(conn, actor):
+    rows = conn.execute(
+        '''
+        SELECT * FROM saved_config_searches
+        WHERE owner_username = ?
+        ORDER BY is_favorite DESC, updated_at DESC
+        ''',
+        (actor,),
+    ).fetchall()
+    items = []
+    for row in rows:
+        item = dict(row)
+        try:
+            item['filters'] = json.loads(item.get('filters_json') or '{}')
+        except ValueError:
+            item['filters'] = {}
+        item['is_favorite'] = bool(item.get('is_favorite'))
+        items.append(item)
+    return items
+
+
+def create_saved(conn, payload, actor):
+    search_type, scope = validate_options(
+        payload.get('search_type'), payload.get('scope'),
+    )
+    name = str(payload.get('name') or '').strip()
+    query_text = str(payload.get('query') or '').strip()
+    if not name or not query_text:
+        raise ValueError('名称与查询条件不能为空')
+    saved_id = str(uuid.uuid4())
+    now = _now()
+    conn.execute(
+        '''
+        INSERT INTO saved_config_searches (
+            id, owner_username, name, query_text, search_type, search_scope,
+            filters_json, is_favorite, created_at, updated_at, last_used_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')
+        ''',
+        (
+            saved_id, actor, name, query_text, search_type, scope,
+            json.dumps(payload.get('filters') or {}, ensure_ascii=False),
+            1 if payload.get('is_favorite') else 0, now, now,
+        ),
+    )
+    conn.commit()
+    return {'id': saved_id, 'success': True}
+
+
+def update_saved(conn, saved_id, payload, actor):
+    search_type, scope = validate_options(
+        payload.get('search_type'), payload.get('scope'),
+    )
+    cursor = conn.execute(
+        '''
+        UPDATE saved_config_searches
+        SET name = ?, query_text = ?, search_type = ?, search_scope = ?,
+            filters_json = ?, is_favorite = ?, updated_at = ?
+        WHERE id = ? AND owner_username = ?
+        ''',
+        (
+            str(payload.get('name') or ''), str(payload.get('query') or ''),
+            search_type, scope,
+            json.dumps(payload.get('filters') or {}, ensure_ascii=False),
+            1 if payload.get('is_favorite') else 0, _now(), saved_id, actor,
+        ),
+    )
+    if not cursor.rowcount:
+        raise LookupError('保存的搜索条件不存在')
+    conn.commit()
+    return {'success': True}
+
+
+def delete_saved(conn, saved_id, actor):
+    cursor = conn.execute(
+        'DELETE FROM saved_config_searches WHERE id = ? AND owner_username = ?',
+        (saved_id, actor),
+    )
+    if not cursor.rowcount:
+        raise LookupError('保存的搜索条件不存在')
+    conn.commit()
+    return {'success': True}

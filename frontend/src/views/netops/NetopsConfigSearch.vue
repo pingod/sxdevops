@@ -1,0 +1,600 @@
+<template>
+  <div class="fade-in release-page workbench-page-shell">
+    <section class="hero panel">
+      <div class="release-hero-copy">
+        <div class="release-hero-title-row release-hero-title-inline">
+          <span class="release-header-icon"><el-icon><Search /></el-icon></span>
+          <h2>配置搜索</h2>
+        </div>
+      </div>
+    </section>
+
+    <div class="audit-grid">
+      <div class="audit-card audit-card--inline">
+        <div class="stat-value">{{ indexStatus.indexed_count ?? '-' }} / {{ indexStatus.snapshot_count ?? '-' }}</div>
+        <div class="stat-label">已索引 / 快照</div>
+      </div>
+      <div class="audit-card audit-card--inline audit-card--success">
+        <div class="stat-value">{{ indexStatus.coverage_percent != null ? `${indexStatus.coverage_percent}%` : '-' }}</div>
+        <div class="stat-label">索引覆盖率</div>
+      </div>
+      <div class="audit-card audit-card--inline audit-card--warning">
+        <div class="stat-value">{{ searchResult.summary?.matches ?? 0 }}</div>
+        <div class="stat-label">命中行数</div>
+      </div>
+      <div class="audit-card audit-card--inline">
+        <div class="stat-value">{{ searchResult.summary?.duration_ms != null ? `${searchResult.summary.duration_ms}ms` : '-' }}</div>
+        <div class="stat-label">最近查询耗时</div>
+      </div>
+    </div>
+
+    <div class="workbench-card release-content-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
+          <span class="toolbar-title">跨设备配置检索</span>
+          <span class="toolbar-desc">按作用域读取快照并建立行级索引；支持文本、IP/CIDR、VLAN、接口、协议与结构化检索。</span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-button @click="openDrawer">
+            <el-icon><Collection /></el-icon>
+            保存 / 最近
+          </el-button>
+          <el-button @click="refreshIndexStatus">
+            <el-icon><RefreshRight /></el-icon>
+            刷新索引
+          </el-button>
+          <el-button v-if="canManage" type="primary" :loading="rebuilding" @click="rebuildIndex">
+            <el-icon><Refresh /></el-icon>
+            重建索引
+          </el-button>
+        </div>
+      </div>
+
+      <div class="netops-search-bar">
+        <el-autocomplete
+          v-model="queryText"
+          :fetch-suggestions="fetchSuggestions"
+          :trigger-on-focus="false"
+          value-key="value"
+          placeholder="输入关键字、IP、VLAN 或配置片段"
+          clearable
+          class="netops-search-input"
+          @keyup.enter="runSearch(1)"
+        >
+          <template #default="{ item }">
+            <div class="netops-suggestion">
+              <span>{{ item.value }}</span>
+              <span class="netops-suggestion-category">{{ item.category || '' }}</span>
+            </div>
+          </template>
+        </el-autocomplete>
+        <el-select v-model="searchType" style="width: 140px">
+          <el-option v-for="item in searchTypes" :key="item.value" :label="item.label" :value="item.value" />
+        </el-select>
+        <el-select v-model="scope" style="width: 190px">
+          <el-option v-for="item in scopes" :key="item.value" :label="item.label" :value="item.value" />
+        </el-select>
+        <el-select v-model="contextLines" style="width: 120px">
+          <el-option label="上下文 1 行" :value="1" />
+          <el-option label="上下文 2 行" :value="2" />
+          <el-option label="上下文 4 行" :value="4" />
+        </el-select>
+        <el-button type="primary" :loading="searching" @click="runSearch(1)">
+          <el-icon><Search /></el-icon>
+          搜索
+        </el-button>
+        <el-button :disabled="!queryText" @click="openSaveDialog">保存条件</el-button>
+      </div>
+
+      <div class="netops-search-filters">
+        <el-select v-model="filters.vendors" multiple collapse-tags clearable placeholder="厂商" style="width: 200px">
+          <el-option v-for="item in vendorOptions" :key="item" :label="item" :value="item" />
+        </el-select>
+        <el-select v-model="filters.platforms" multiple collapse-tags clearable placeholder="平台" style="width: 200px">
+          <el-option v-for="item in platformOptions" :key="item" :label="item" :value="item" />
+        </el-select>
+        <el-select v-model="filters.roles" multiple collapse-tags clearable placeholder="角色" style="width: 180px">
+          <el-option v-for="item in roleOptions" :key="item" :label="item" :value="item" />
+        </el-select>
+        <el-select v-model="filters.config_types" multiple collapse-tags clearable placeholder="配置类型" style="width: 170px">
+          <el-option label="运行配置" value="running" />
+          <el-option label="启动配置" value="startup" />
+        </el-select>
+      </div>
+
+      <el-alert v-if="searchResult.interpretation" type="info" :closable="false" show-icon style="margin-bottom: 12px">
+        <template #title>
+          {{ searchResult.interpretation.title }}：{{ searchResult.interpretation.description }}
+        </template>
+        <div v-for="warning in searchResult.interpretation.warnings || []" :key="warning">{{ warning }}</div>
+      </el-alert>
+      <el-alert
+        v-if="searchResult.summary?.truncated"
+        type="warning"
+        :closable="false"
+        show-icon
+        title="本次查询达到快照读取上限，结果可能不完整；请缩小作用域或增加过滤条件。"
+        style="margin-bottom: 12px"
+      />
+
+      <el-table v-loading="searching" :data="searchResult.results || []" stripe row-key="device_id">
+        <el-table-column type="expand">
+          <template #default="{ row }">
+            <div class="netops-match-list">
+              <div v-for="match in row.matches" :key="`${row.device_id}-${match.line}`" class="netops-match-item">
+                <div class="netops-match-head">
+                  <span class="netops-match-line">L{{ match.line }}</span>
+                  <el-tag size="small" type="info">{{ match.object_type }}</el-tag>
+                  <span class="netops-match-reason">{{ match.match_reason }}</span>
+                  <span v-if="match.object_key" class="netops-match-object">{{ match.object_key }}</span>
+                </div>
+                <div v-for="context in match.context" :key="context.line" class="netops-context-line" :class="{ 'is-hit': context.line === match.line }">
+                  <span class="netops-context-number">{{ context.line }}</span>
+                  <span class="netops-context-content">{{ context.content }}</span>
+                </div>
+              </div>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="设备" min-width="200">
+          <template #default="{ row }">
+            <div class="netops-device-cell">
+              <span class="netops-device-name">{{ row.hostname || row.device_id }}</span>
+              <span class="netops-device-sub">{{ row.ip_address || '-' }} · {{ row.platform || row.vendor || '-' }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column prop="site" label="站点" width="120" />
+        <el-table-column prop="role" label="角色" width="110" />
+        <el-table-column label="命中" width="80">
+          <template #default="{ row }">{{ row.total_matches }}</template>
+        </el-table-column>
+        <el-table-column label="快照时间" width="170">
+          <template #default="{ row }">{{ formatTime(row.snapshot_time) }}</template>
+        </el-table-column>
+        <el-table-column label="时间范围" min-width="220">
+          <template #default="{ row }">
+            {{ formatTime(row.first_seen) }} ~ {{ formatTime(row.last_seen) }}
+            <span v-if="row.occurrence_count > 1" class="netops-occurrence">共 {{ row.occurrence_count }} 次</span>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty :description="searched ? '没有匹配的配置内容' : '输入条件开始搜索'" :image-size="80" />
+        </template>
+      </el-table>
+
+      <div class="workbench-pagination">
+        <el-pagination
+          v-model:current-page="page"
+          v-model:page-size="pageSize"
+          :total="searchResult.total || 0"
+          :page-sizes="[10, 20, 50]"
+          layout="total, sizes, prev, pager, next"
+          @current-change="runSearch"
+          @size-change="runSearch(1)"
+        />
+      </div>
+    </div>
+
+    <el-drawer v-model="drawerVisible" title="保存与最近搜索" size="480px">
+      <el-tabs v-model="drawerTab">
+        <el-tab-pane label="已保存" name="saved">
+          <el-table :data="savedSearches" size="small" stripe max-height="520">
+            <el-table-column prop="name" label="名称" min-width="140">
+              <template #default="{ row }">
+                <span>{{ row.name }}</span>
+                <el-tag v-if="row.is_favorite" size="small" type="warning" style="margin-left: 6px">常用</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="query_text" label="查询" min-width="130" show-overflow-tooltip />
+            <el-table-column label="操作" width="120">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="applySaved(row)">应用</el-button>
+                <el-button link type="danger" size="small" @click="removeSaved(row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无保存的搜索" :image-size="70" />
+            </template>
+          </el-table>
+        </el-tab-pane>
+        <el-tab-pane label="最近" name="recent">
+          <div class="netops-recent-toolbar">
+            <el-button size="small" :disabled="!recentSearches.length" @click="clearRecent">清空最近记录</el-button>
+          </div>
+          <el-table :data="recentSearches" size="small" stripe max-height="500">
+            <el-table-column prop="query_text" label="查询" min-width="150" show-overflow-tooltip />
+            <el-table-column prop="result_count" label="结果" width="70" />
+            <el-table-column label="时间" width="160">
+              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+            </el-table-column>
+            <el-table-column label="操作" width="70">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="applyRecent(row)">重查</el-button>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无查询记录" :image-size="70" />
+            </template>
+          </el-table>
+        </el-tab-pane>
+      </el-tabs>
+    </el-drawer>
+
+    <el-dialog v-model="saveVisible" title="保存搜索条件" width="520px">
+      <el-form label-width="90px">
+        <el-form-item label="名称">
+          <el-input v-model="saveForm.name" maxlength="80" placeholder="便于识别的名称" />
+        </el-form-item>
+        <el-form-item label="查询">
+          <el-input :model-value="queryText" disabled />
+        </el-form-item>
+        <el-form-item label="设为常用">
+          <el-switch v-model="saveForm.is_favorite" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="saveVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saveLoading" :disabled="!saveForm.name" @click="saveSearch">保存</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Collection, Refresh, RefreshRight, Search } from '@element-plus/icons-vue'
+import {
+  clearRecentConfigSearches,
+  createSavedConfigSearch,
+  deleteSavedConfigSearch,
+  getConfigSearchIndexStatus,
+  getConfigSearchSuggestions,
+  getRecentConfigSearches,
+  listDevices,
+  listSavedConfigSearches,
+  queryConfigSearch,
+  rebuildConfigSearchIndex,
+} from '@/api/modules/netops'
+import { useAuthStore } from '@/stores/auth'
+
+const authStore = useAuthStore()
+const canManage = computed(() => authStore.hasPermission('netops.config.manage'))
+const isAdmin = computed(() => Boolean(authStore.currentUser?.is_superuser) || canManage.value)
+
+const queryText = ref('')
+const searchType = ref('AUTO')
+const scope = ref('LATEST_VALID_RUNNING')
+const contextLines = ref(2)
+const page = ref(1)
+const pageSize = ref(20)
+const searching = ref(false)
+const searched = ref(false)
+const searchResult = ref({})
+const indexStatus = ref({})
+const rebuilding = ref(false)
+const filters = ref({ vendors: [], platforms: [], roles: [], config_types: [] })
+const platformOptions = ref([])
+const roleOptions = ref([])
+
+const drawerVisible = ref(false)
+const drawerTab = ref('saved')
+const savedSearches = ref([])
+const recentSearches = ref([])
+
+const saveVisible = ref(false)
+const saveLoading = ref(false)
+const saveForm = ref({ name: '', is_favorite: false })
+
+const TYPE_OPTIONS = [
+  { label: '自动识别', value: 'AUTO' },
+  { label: '文本', value: 'TEXT' },
+  { label: '精确文本', value: 'EXACT_TEXT' },
+  { label: 'IPv4', value: 'IPV4' },
+  { label: 'IPv6', value: 'IPV6' },
+  { label: 'CIDR', value: 'CIDR' },
+  { label: 'VLAN', value: 'VLAN' },
+  { label: 'ASN', value: 'ASN' },
+  { label: '接口', value: 'INTERFACE' },
+  { label: '协议', value: 'PROTOCOL' },
+  { label: '结构化', value: 'STRUCTURED' },
+  { label: '正则（管理员）', value: 'REGEX' },
+]
+
+const SCOPE_OPTIONS = [
+  { label: '最新有效运行配置', value: 'LATEST_VALID_RUNNING' },
+  { label: '最新运行配置', value: 'LATEST_RUNNING' },
+  { label: '全部最新配置', value: 'ALL_LATEST' },
+  { label: '全部历史', value: 'HISTORY' },
+  { label: '运行配置历史', value: 'RUNNING_HISTORY' },
+  { label: '启动配置历史', value: 'STARTUP_HISTORY' },
+  { label: '指定基线', value: 'BASELINE' },
+  { label: '模板中心', value: 'TEMPLATES' },
+]
+
+const searchTypes = computed(() => TYPE_OPTIONS.filter((item) => item.value !== 'REGEX' || isAdmin.value))
+const scopes = SCOPE_OPTIONS
+const vendorOptions = ref([])
+
+function formatTime(value) {
+  if (!value) return '-'
+  return String(value).replace('T', ' ').replace(/\.\d+/, '').replace(/(Z|[+-]\d{2}:?\d{2})$/, '')
+}
+
+function activeFilters() {
+  return Object.fromEntries(
+    Object.entries(filters.value).filter(([, value]) => Array.isArray(value) ? value.length : value),
+  )
+}
+
+function searchPayload() {
+  return {
+    query: queryText.value.trim(),
+    search_type: searchType.value,
+    scope: scope.value,
+    filters: activeFilters(),
+    page: page.value,
+    page_size: pageSize.value,
+    context_lines: contextLines.value,
+  }
+}
+
+async function runSearch(targetPage = page.value) {
+  if (!queryText.value.trim()) {
+    ElMessage.warning('请输入查询条件')
+    return
+  }
+  page.value = targetPage
+  searching.value = true
+  try {
+    searchResult.value = await queryConfigSearch(searchPayload())
+    searched.value = true
+    const results = searchResult.value.results || []
+    vendorOptions.value = [...new Set([...vendorOptions.value, ...results.map((row) => row.vendor).filter(Boolean)])]
+    platformOptions.value = [...new Set([...platformOptions.value, ...results.map((row) => row.platform).filter(Boolean)])]
+    roleOptions.value = [...new Set([...roleOptions.value, ...results.map((row) => row.role).filter(Boolean)])]
+  } finally {
+    searching.value = false
+  }
+}
+
+async function fetchSuggestions(keyword, callback) {
+  if (!keyword || keyword.length < 1) {
+    callback([])
+    return
+  }
+  try {
+    const data = await getConfigSearchSuggestions({ q: keyword, limit: 10 })
+    const items = data?.items || []
+    callback(items.map((item) => ({ ...item, value: item.value || item })))
+  } catch {
+    callback([])
+  }
+}
+
+async function refreshIndexStatus() {
+  indexStatus.value = await getConfigSearchIndexStatus()
+}
+
+async function rebuildIndex() {
+  await ElMessageBox.confirm('重建索引会重新解析并写入配置搜索文档，是否继续？', '重建索引', { type: 'warning' })
+  rebuilding.value = true
+  try {
+    const result = await rebuildConfigSearchIndex({ limit: 500 })
+    ElMessage.success(`索引重建完成，已处理 ${result.indexed_snapshots ?? 0} 份快照`)
+    await refreshIndexStatus()
+  } finally {
+    rebuilding.value = false
+  }
+}
+
+async function openDrawer() {
+  drawerVisible.value = true
+  await Promise.all([loadSaved(), loadRecent()])
+}
+
+async function loadSaved() {
+  const data = await listSavedConfigSearches()
+  savedSearches.value = data?.items || []
+}
+
+async function loadRecent() {
+  recentSearches.value = (await getRecentConfigSearches({ limit: 30 })) || []
+}
+
+function openSaveDialog() {
+  saveForm.value = { name: queryText.value.slice(0, 40), is_favorite: false }
+  saveVisible.value = true
+}
+
+async function saveSearch() {
+  saveLoading.value = true
+  try {
+    await createSavedConfigSearch({
+      name: saveForm.value.name,
+      query: queryText.value.trim(),
+      search_type: searchType.value,
+      scope: scope.value,
+      filters: activeFilters(),
+      is_favorite: saveForm.value.is_favorite,
+    })
+    ElMessage.success('搜索条件已保存')
+    saveVisible.value = false
+    await loadSaved()
+  } finally {
+    saveLoading.value = false
+  }
+}
+
+async function applySaved(row) {
+  queryText.value = row.query_text || ''
+  searchType.value = row.search_type || 'AUTO'
+  scope.value = row.search_scope || 'LATEST_VALID_RUNNING'
+  filters.value = { vendors: [], platforms: [], roles: [], config_types: [], ...(row.filters || {}) }
+  drawerVisible.value = false
+  await runSearch(1)
+}
+
+async function removeSaved(row) {
+  await ElMessageBox.confirm(`确认删除保存的搜索「${row.name}」？`, '删除搜索', { type: 'warning' })
+  await deleteSavedConfigSearch(row.id)
+  ElMessage.success('已删除')
+  await loadSaved()
+}
+
+async function applyRecent(row) {
+  queryText.value = row.query_text || ''
+  searchType.value = row.search_type || 'AUTO'
+  scope.value = row.search_scope || 'LATEST_VALID_RUNNING'
+  try {
+    filters.value = { vendors: [], platforms: [], roles: [], config_types: [], ...(JSON.parse(row.filters_json || '{}')) }
+  } catch {
+    filters.value = { vendors: [], platforms: [], roles: [], config_types: [] }
+  }
+  drawerVisible.value = false
+  await runSearch(1)
+}
+
+async function clearRecent() {
+  await ElMessageBox.confirm('清空当前账号的最近查询记录？', '清空记录', { type: 'warning' })
+  await clearRecentConfigSearches()
+  recentSearches.value = []
+  ElMessage.success('已清空')
+}
+
+async function loadDeviceOptions() {
+  try {
+    const data = await listDevices(
+      { page: 1, page_size: 500 },
+      { skipErrorMessage: true },
+    )
+    const items = data?.items || []
+    vendorOptions.value = [...new Set(items.map((row) => row.vendor).filter(Boolean))]
+    platformOptions.value = [...new Set(items.map((row) => row.platform).filter(Boolean))]
+    roleOptions.value = [...new Set(items.map((row) => row.role).filter(Boolean))]
+  } catch {
+    // 仅配置权限的用户仍可搜索；筛选项从查询结果中补充。
+  }
+}
+
+onMounted(async () => {
+  await Promise.all([refreshIndexStatus(), loadDeviceOptions()])
+})
+</script>
+
+<style scoped>
+.netops-search-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.netops-search-input {
+  flex: 1;
+  min-width: 260px;
+}
+
+.netops-search-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.netops-suggestion {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.netops-suggestion-category {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.netops-device-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.netops-device-name {
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+.netops-device-sub {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.netops-match-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 6px 12px 10px 42px;
+}
+
+.netops-match-item {
+  border-left: 3px solid var(--el-color-primary-light-5);
+  padding-left: 12px;
+}
+
+.netops-match-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.netops-match-line {
+  font-family: Consolas, 'SFMono-Regular', Menlo, monospace;
+  color: var(--el-color-primary);
+}
+
+.netops-match-object {
+  color: var(--el-text-color-regular);
+}
+
+.netops-context-line {
+  display: flex;
+  gap: 10px;
+  font-family: Consolas, 'SFMono-Regular', Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--el-text-color-regular);
+}
+
+.netops-context-line.is-hit {
+  background: var(--el-color-warning-light-9);
+  color: var(--el-color-warning-dark-2);
+}
+
+.netops-context-number {
+  min-width: 42px;
+  text-align: right;
+  color: var(--el-text-color-placeholder);
+  user-select: none;
+}
+
+.netops-context-content {
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.netops-occurrence {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.netops-recent-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 10px;
+}
+</style>
