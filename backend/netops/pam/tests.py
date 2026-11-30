@@ -39,6 +39,10 @@ class PamRouteTests(SimpleTestCase):
         self.assertEqual(
             reverse('netops-pam-session-export'), '/api/netops/pam/sessions/export/'
         )
+        self.assertEqual(
+            reverse('netops-pam-session-recording', kwargs={'pk': 's1'}),
+            '/api/netops/pam/sessions/s1/recording/',
+        )
 
     def test_access_request_routes_are_reversible(self):
         self.assertEqual(
@@ -170,3 +174,24 @@ class PamPayloadTests(SimpleTestCase):
         payload = services._paged({'items': [], 'total': 41, 'page': 2, 'page_size': 20})
         self.assertEqual(payload['total_pages'], 3)
         self.assertEqual(payload['page'], 2)
+
+
+class PamRecordingTests(SimpleTestCase):
+    def test_recording_filename_is_sanitized(self):
+        self.assertEqual(
+            services.recording_filename('sess/../1', '.cast'), 'recording_sess1.cast'
+        )
+        self.assertEqual(
+            services.recording_filename('', '.unknown'), 'recording_session.bin'
+        )
+
+    def test_recording_media_types(self):
+        self.assertEqual(services.RECORDING_MEDIA_TYPES['.cast'], 'application/octet-stream')
+        self.assertEqual(services.RECORDING_MEDIA_TYPES['.mp4'], 'video/mp4')
+        self.assertNotIn('.exe', services.RECORDING_MEDIA_TYPES)
+
+    def test_recording_permission_is_view(self):
+        self.assertEqual(
+            PamSessionViewSet.rbac_permissions['recording'], 'netops.pam.view'
+        )
+        self.assertEqual(PamSessionViewSet.netops_module, 'pam')

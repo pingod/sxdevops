@@ -6,7 +6,9 @@ Channels 网关创建，这里负责审计、命令流水、强制关闭与访�
 """
 from __future__ import annotations
 
+import os
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from uuid import uuid4
 
 from netops.core.db import engine_connection
@@ -418,3 +420,82 @@ def reject_access_request(request_id, *, reviewer_username='', comment=''):
             conn.rollback()
             raise
     return {'ok': True, 'status': 'rejected', 'request_id': request_id}
+
+RECORDING_MEDIA_TYPES = {
+    '.cast': 'application/octet-stream',
+    '.gif': 'image/gif',
+    '.apng': 'image/apng',
+    '.mp4': 'video/mp4',
+    '.zip': 'application/zip',
+    '.guac': 'application/octet-stream',
+}
+
+
+def recording_filename(session_id, suffix):
+    safe_id = ''.join(
+        char for char in str(session_id or '') if char.isalnum() or char in {'-', '_'}
+    )[:100] or 'session'
+    extension = suffix if suffix in RECORDING_MEDIA_TYPES else '.bin'
+    return f'recording_{safe_id}{extension}'
+
+
+def read_recording(session_id):
+    """读取会话录像；返回本地路径或对象存储流。
+
+    S3 流由视图负责迭代并在结束时关闭；本地文件由视图用 FileResponse 发送。
+    """
+    with engine_connection() as conn:
+        row = conn.execute(
+            'SELECT * FROM pam_sessions WHERE id = ?', (session_id,)
+        ).fetchone()
+    if not row:
+        raise LookupError('PAM 会话不存在')
+    data = dict(row)
+    if (
+        str(data.get('session_kind') or '') == 'remote_desktop'
+        and not bool(data.get('remote_desktop_recording_closed'))
+    ):
+        raise ValueError('远程桌面录像尚未完成')
+    object_key = str(data.get('object_key') or '').strip()
+    storage_status = str(data.get('storage_status') or 'LEGACY').upper()
+    spool_path = str(data.get('recording_spool_path') or '').strip()
+    legacy_path = str(data.get('recording_path') or '').strip()
+    suffix = Path(object_key or spool_path or legacy_path).suffix.lower()
+    filename = recording_filename(session_id, suffix)
+    content_type = RECORDING_MEDIA_TYPES.get(
+        suffix, str(data.get('content_type') or '').strip() or 'application/octet-stream'
+    )
+    if object_key and storage_status == 'READY':
+        from netops.engine.services.storage_service import (
+            StorageError,
+            StorageNotFound,
+            build_storage_service,
+        )
+
+        provider_id = str(data.get('storage_config_id') or '').strip()
+        try:
+            service = build_storage_service(
+                storage_config_id=provider_id or None,
+                backend_name=(
+                    str(data.get('storage_backend') or '').strip().lower() or None
+                ) if not provider_id else None,
+                bucket=str(data.get('storage_bucket') or '').strip() or None,
+            )
+            stream = service.get_stream(object_key)
+        except StorageNotFound as exc:
+            raise LookupError('录像对象不存在') from exc
+        except StorageError as exc:
+            raise RuntimeError('录像存储不可用') from exc
+        return {
+            'stream': stream,
+            'filename': filename,
+            'content_type': content_type,
+        }
+    path = spool_path or legacy_path
+    if not path or not os.path.exists(path):
+        raise LookupError('录像文件不存在')
+    return {
+        'path': path,
+        'filename': filename,
+        'content_type': content_type,
+    }

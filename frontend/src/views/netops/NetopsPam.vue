@@ -32,7 +32,7 @@
       <div class="section-toolbar">
         <div class="toolbar-head">
           <span class="toolbar-title">受控访问与审计</span>
-          <span class="toolbar-desc">首期提供会话审计、命令流水与访问审批；实时终端代理与录像回放由后续波次接入。</span>
+          <span class="toolbar-desc">提供会话审计、命令流水、录像下载与访问审批；实时终端代理由后续波次接入。</span>
         </div>
         <div class="workbench-card-actions">
           <el-button :loading="loading.sessions || loading.requests" @click="reloadActive">
@@ -198,7 +198,20 @@
             <el-descriptions-item label="关闭原因">{{ detail.session.close_reason || '-' }}</el-descriptions-item>
           </el-descriptions>
 
-          <div class="netops-drawer-section-title">录像</div>
+          <div class="netops-drawer-section-title">
+            <span>
+              录像
+              <el-button
+                v-if="detail.session.recording_available"
+                link
+                type="primary"
+                size="small"
+                :loading="recordingLoading"
+                @click="downloadRecording"
+              >下载录像</el-button>
+            </span>
+            <span class="netops-device-sub">终端会话为 asciicast，远程桌面按录制格式下载</span>
+          </div>
           <el-descriptions :column="3" border size="small">
             <el-descriptions-item label="录像状态">{{ detail.session.recording_status || '-' }}</el-descriptions-item>
             <el-descriptions-item label="存储状态">{{ detail.session.storage_status || '-' }}</el-descriptions-item>
@@ -291,6 +304,7 @@ import {
   exportPamSessions,
   getPamSession,
   getPamSessionCommands,
+  getPamSessionRecording,
   killPamSession,
   listPamAccessRequests,
   listPamAssets,
@@ -322,6 +336,7 @@ const requestFilters = reactive({ status: '' })
 const requests = reactive({ items: [] })
 
 const detail = reactive({ visible: false, loading: false, session: null, commands: [] })
+const recordingLoading = ref(false)
 const requestDialog = reactive({ visible: false, saving: false, assetLoading: false, assets: [], form: { asset_id: '', access_level: 'normal', reason: '' } })
 const reviewDialog = reactive({ visible: false, saving: false, mode: 'approve', row: null, form: { ttl_minutes: 5, comment: '' } })
 
@@ -481,6 +496,24 @@ async function killSession(row) {
     await loadSessions()
   } catch (error) {
     ElMessage.error(errorMessage(error, '关闭会话失败'))
+  }
+}
+
+async function downloadRecording() {
+  if (!detail.session?.id) return
+  recordingLoading.value = true
+  try {
+    const blob = await getPamSessionRecording(detail.session.id)
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `pam-recording-${detail.session.id}.cast`
+    link.click()
+    URL.revokeObjectURL(url)
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '下载录像失败'))
+  } finally {
+    recordingLoading.value = false
   }
 }
 

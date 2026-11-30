@@ -4,7 +4,7 @@ from __future__ import annotations
 import csv
 import io
 
-from django.http import HttpResponse
+from django.http import FileResponse, HttpResponse, StreamingHttpResponse
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound
@@ -56,6 +56,7 @@ class PamSessionViewSet(NetopsServiceViewSet):
         'retrieve': 'netops.pam.view',
         'commands': 'netops.pam.view',
         'export': 'netops.pam.view',
+        'recording': 'netops.pam.view',
         'kill': 'netops.pam.operate',
     }
 
@@ -83,6 +84,48 @@ class PamSessionViewSet(NetopsServiceViewSet):
     @action(detail=True, methods=['get'])
     def commands(self, request, pk=None):
         return Response(_run(services.list_session_commands, pk))
+
+    @action(detail=True, methods=['get'])
+    def recording(self, request, pk=None):
+        payload = _run(services.read_recording, pk)
+        filename = payload['filename']
+        mirror_event(
+            request=request,
+            action='pam.session.recording.download',
+            title=f'下载 PAM 会话录像 {pk}',
+            resource_type='netops_pam_session',
+            resource_id=pk,
+        )
+        if payload.get('path'):
+            response = FileResponse(
+                open(payload['path'], 'rb'),
+                as_attachment=True,
+                filename=filename,
+                content_type=payload['content_type'],
+            )
+        else:
+            stream = payload['stream']
+
+            def chunks():
+                try:
+                    while True:
+                        chunk = stream.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        yield chunk
+                finally:
+                    try:
+                        stream.close()
+                    except Exception:  # noqa: BLE001 - 关闭失败不影响响应
+                        pass
+
+            response = StreamingHttpResponse(
+                chunks(), content_type=payload['content_type']
+            )
+            response['Content-Disposition'] = f'attachment; filename="{filename}"'
+        response['Cache-Control'] = 'no-store'
+        response['X-Content-Type-Options'] = 'nosniff'
+        return response
 
     @action(detail=True, methods=['post'])
     def kill(self, request, pk=None):

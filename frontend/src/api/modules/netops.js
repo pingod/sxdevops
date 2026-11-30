@@ -252,6 +252,7 @@ export const saveTicketSlaPolicy = (data) => request.post('/netops/ticket-sla/po
 export const listPamSessions = (params = {}) => request.get('/netops/pam/sessions/', { params })
 export const getPamSession = (id) => request.get(`/netops/pam/sessions/${id}/`)
 export const getPamSessionCommands = (id) => request.get(`/netops/pam/sessions/${id}/commands/`)
+export const getPamSessionRecording = (id) => request.get(`/netops/pam/sessions/${id}/recording/`, { responseType: 'blob' })
 export const killPamSession = (id) => request.post(`/netops/pam/sessions/${id}/kill/`)
 export const exportPamSessions = (params = {}) => request.get('/netops/pam/sessions/export/', { params, responseType: 'blob' })
 export const listPamAccessRequests = (params = {}) => request.get('/netops/pam/access-requests/', { params })
