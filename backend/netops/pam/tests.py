@@ -9,9 +9,14 @@ from django.urls import reverse
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
-from netops.pam import services
+from netops.pam import jit, services
 from netops.pam.urls import router
-from netops.pam.views import PamAccessRequestViewSet, PamAssetViewSet, PamSessionViewSet
+from netops.pam.views import (
+    PamAccessRequestViewSet,
+    PamAssetViewSet,
+    PamJitGrantViewSet,
+    PamSessionViewSet,
+)
 
 
 class PamRouteTests(SimpleTestCase):
@@ -19,7 +24,7 @@ class PamRouteTests(SimpleTestCase):
         prefixes = {prefix for prefix, _viewset, _basename in router.registry}
         self.assertEqual(
             prefixes,
-            {'pam/sessions', 'pam/access-requests', 'pam/assets'},
+            {'pam/sessions', 'pam/access-requests', 'pam/assets', 'pam/jit-grants'},
         )
 
     def test_app_is_installed(self):
@@ -59,6 +64,23 @@ class PamRouteTests(SimpleTestCase):
         )
         self.assertEqual(reverse('netops-pam-asset-list'), '/api/netops/pam/assets/')
 
+    def test_jit_grant_routes_are_reversible(self):
+        self.assertEqual(
+            reverse('netops-pam-jit-grant-list'), '/api/netops/pam/jit-grants/'
+        )
+        self.assertEqual(
+            reverse('netops-pam-jit-grant-revoke', kwargs={'pk': 'jit_1'}),
+            '/api/netops/pam/jit-grants/jit_1/revoke/',
+        )
+        self.assertEqual(
+            reverse('netops-pam-jit-grant-check', kwargs={'pk': 'jit_1'}),
+            '/api/netops/pam/jit-grants/jit_1/check/',
+        )
+        self.assertEqual(
+            reverse('netops-pam-jit-grant-review', kwargs={'pk': 'jit_1'}),
+            '/api/netops/pam/jit-grants/jit_1/review/',
+        )
+
 
 class PamFeatureTests(SimpleTestCase):
     @override_settings(NETOPS_MODULES=['core', 'pam'])
@@ -80,6 +102,7 @@ class PamFeatureTests(SimpleTestCase):
             PamSessionViewSet,
             PamAccessRequestViewSet,
             PamAssetViewSet,
+            PamJitGrantViewSet,
         ):
             self.assertEqual(view_class.netops_module, 'pam', view_class.__name__)
 
@@ -100,6 +123,23 @@ class PamPermissionTests(SimpleTestCase):
             )
         self.assertEqual(
             self._codes(PamSessionViewSet, 'kill'), ('netops.pam.operate',)
+        )
+
+    def test_jit_grant_permissions(self):
+        self.assertEqual(
+            self._codes(PamJitGrantViewSet, 'list'), ('netops.pam.view',)
+        )
+        self.assertEqual(
+            self._codes(PamJitGrantViewSet, 'create'), ('netops.pam.operate',)
+        )
+        self.assertEqual(
+            self._codes(PamJitGrantViewSet, 'revoke'), ('netops.pam.operate',)
+        )
+        self.assertEqual(
+            self._codes(PamJitGrantViewSet, 'check'), ('netops.pam.view',)
+        )
+        self.assertEqual(
+            self._codes(PamJitGrantViewSet, 'review'), ('netops.pam.operate',)
         )
 
     def test_access_request_permissions(self):
@@ -195,3 +235,52 @@ class PamRecordingTests(SimpleTestCase):
             PamSessionViewSet.rbac_permissions['recording'], 'netops.pam.view'
         )
         self.assertEqual(PamSessionViewSet.netops_module, 'pam')
+
+
+class PamJitPayloadTests(SimpleTestCase):
+    def test_break_glass_requires_mfa_integration(self):
+        with self.assertRaisesMessage(ValueError, '暂不可创建'):
+            jit.create_grant(
+                {'break_glass': True, 'reason': 'incident', 'allowed_actions': ['show']},
+                user={'username': 'tester', 'tenant_id': ''},
+            )
+
+    def test_unknown_state_is_rejected_before_query(self):
+        with self.assertRaisesMessage(ValueError, '未知授权状态'):
+            jit.list_grants(state='paused')
+
+    def test_check_requires_action(self):
+        with self.assertRaisesMessage(ValueError, '请提供要校验的动作'):
+            jit.check_grant('jit_1', {}, user={'username': 'tester'})
+
+    def test_scope_must_be_object(self):
+        with self.assertRaisesMessage(ValueError, 'scope 必须是对象'):
+            jit.create_grant(
+                {'scope': ['device-1'], 'allowed_actions': ['show']},
+                user={'username': 'tester'},
+            )
+
+    def test_action_lists_are_normalized(self):
+        self.assertEqual(
+            jit._action_list([' show ', 'show', '', 'config'], 'allowed_actions'),
+            ['show', 'config'],
+        )
+        with self.assertRaisesMessage(ValueError, 'allowed_actions 必须是数组'):
+            jit._action_list('show', 'allowed_actions')
+
+    def test_grant_decoration_marks_expired(self):
+        row = {
+            'id': 'jit_1',
+            'tenant_id': 'tenant-default',
+            'scope_json': '{"device_ids": ["d1"]}',
+            'allowed_actions_json': '["show"]',
+            'denied_actions_json': '[]',
+            'state': 'active',
+            'starts_at': '2026-01-01T00:00:00+00:00',
+            'ends_at': '2026-01-01T01:00:00+00:00',
+        }
+        item = jit._decorate(row)
+        self.assertEqual(item['scope'], {'device_ids': ['d1']})
+        self.assertEqual(item['allowed_actions'], ['show'])
+        self.assertTrue(item['expired'])
+        self.assertEqual(item['state_label'], '生效中')

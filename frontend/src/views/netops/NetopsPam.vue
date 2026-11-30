@@ -41,6 +41,7 @@
           </el-button>
           <el-button v-if="activeTab === 'sessions'" :loading="exporting" @click="exportSessions">导出 CSV</el-button>
           <el-button v-if="activeTab === 'requests' && canRequest" type="primary" @click="openRequestDialog">申请访问</el-button>
+          <el-button v-if="activeTab === 'jit' && canOperate" type="primary" @click="openJitDialog">新建授权</el-button>
         </div>
       </div>
 
@@ -173,6 +174,61 @@
             <template #empty><el-empty description="暂无访问申请" :image-size="80" /></template>
           </el-table>
         </el-tab-pane>
+
+        <el-tab-pane label="JIT 授权" name="jit">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-select v-model="jitFilters.state" clearable placeholder="状态" style="width: 140px">
+                <el-option label="生效中" value="active" />
+                <el-option label="已吊销" value="revoked" />
+              </el-select>
+              <el-input v-model="jitFilters.subject" clearable placeholder="按被授权账号搜索" style="width: 220px" @keyup.enter="loadJitGrants" />
+              <el-button type="primary" @click="loadJitGrants">查询</el-button>
+            </div>
+          </div>
+          <el-table v-loading="loading.jit" :data="jitGrants.items" stripe>
+            <el-table-column label="被授权账号" min-width="180">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.subject_user_id || '-' }}</span>
+                  <span class="netops-device-sub">{{ row.id }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="允许动作" min-width="200">
+              <template #default="{ row }">
+                <span>{{ (row.allowed_actions || []).join(', ') || '-' }}</span>
+                <span v-if="row.denied_actions?.length" class="netops-device-sub">禁止：{{ row.denied_actions.join(', ') }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="作用域" min-width="160">
+              <template #default="{ row }">{{ scopeText(row.scope) }}</template>
+            </el-table-column>
+            <el-table-column label="有效期" min-width="230">
+              <template #default="{ row }">
+                <span>{{ formatTime(row.starts_at) }}</span>
+                <span class="netops-device-sub">至 {{ formatTime(row.ends_at) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="130">
+              <template #default="{ row }">
+                <el-tag size="small" :type="jitStateTag(row)">{{ jitStateLabel(row) }}</el-tag>
+                <el-tag v-if="row.break_glass" size="small" type="danger" effect="plain" style="margin-left: 6px">BG</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="创建人" width="130">
+              <template #default="{ row }">{{ row.created_by || '-' }}</template>
+            </el-table-column>
+            <el-table-column v-if="canOperate" label="操作" width="240" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="openJitCheck(row)">校验</el-button>
+                <el-button v-if="row.break_glass" link type="warning" size="small" @click="openBreakGlassReview(row)">复核</el-button>
+                <el-button v-if="row.state === 'active' && !row.expired" link type="danger" size="small" @click="revokeJit(row)">吊销</el-button>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无 JIT 授权" :image-size="80" /></template>
+          </el-table>
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -291,6 +347,68 @@
         </el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="jitDialog.visible" title="新建 JIT 临时授权" width="640px">
+      <el-form label-width="110px" size="small">
+        <el-form-item v-if="canAdmin" label="被授权账号">
+          <el-input v-model="jitDialog.form.subject_user_id" placeholder="留空表示授权给自己" />
+        </el-form-item>
+        <el-form-item label="设备范围">
+          <el-input v-model="jitDialog.form.device_ids" placeholder="设备 ID，逗号分隔；留空表示不限设备" />
+        </el-form-item>
+        <el-form-item label="允许动作">
+          <el-input v-model="jitDialog.form.allowed_actions" type="textarea" :rows="2" placeholder="如 show / show run / ping，逗号或换行分隔" />
+        </el-form-item>
+        <el-form-item label="禁止动作">
+          <el-input v-model="jitDialog.form.denied_actions" type="textarea" :rows="2" placeholder="可选，禁止优先于允许" />
+        </el-form-item>
+        <el-form-item label="生效时间">
+          <el-date-picker v-model="jitDialog.form.starts_at" type="datetime" placeholder="默认为当前时间" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="失效时间">
+          <el-date-picker v-model="jitDialog.form.ends_at" type="datetime" placeholder="最长 24 小时" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="授权原因">
+          <el-input v-model="jitDialog.form.reason" type="textarea" :rows="2" placeholder="说明授权目的" />
+        </el-form-item>
+      </el-form>
+      <el-alert type="info" :closable="false" title="break-glass 授权需要 MFA，当前部署尚未接入，暂不可创建。" />
+      <template #footer>
+        <el-button @click="jitDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="jitDialog.saving" @click="submitJitGrant">创建</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="jitCheck.visible" title="校验 JIT 授权" width="520px">
+      <el-form label-width="90px" size="small">
+        <el-form-item label="动作">
+          <el-input v-model="jitCheck.action" placeholder="要校验的动作文本" />
+        </el-form-item>
+      </el-form>
+      <pre v-if="jitCheck.result" class="netops-pam-command">{{ jitCheck.result }}</pre>
+      <template #footer>
+        <el-button @click="jitCheck.visible = false">关闭</el-button>
+        <el-button type="primary" :loading="jitCheck.loading" @click="submitJitCheck">校验</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="breakGlass.visible" title="break-glass 复核" width="520px">
+      <el-form label-width="90px" size="small">
+        <el-form-item label="结论">
+          <el-radio-group v-model="breakGlass.accepted">
+            <el-radio :value="true">接受</el-radio>
+            <el-radio :value="false">拒绝</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="复核意见">
+          <el-input v-model="breakGlass.note" type="textarea" :rows="3" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="breakGlass.visible = false">取消</el-button>
+        <el-button type="primary" :loading="breakGlass.saving" @click="submitBreakGlass">提交复核</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -300,7 +418,9 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Lock, RefreshRight } from '@element-plus/icons-vue'
 import {
   approvePamAccessRequest,
+  checkPamJitGrant,
   createPamAccessRequest,
+  createPamJitGrant,
   exportPamSessions,
   getPamSession,
   getPamSessionCommands,
@@ -308,14 +428,18 @@ import {
   killPamSession,
   listPamAccessRequests,
   listPamAssets,
+  listPamJitGrants,
   listPamSessions,
   rejectPamAccessRequest,
+  reviewPamBreakGlass,
+  revokePamJitGrant,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
 const canRequest = computed(() => authStore.hasPermission('netops.pam.request'))
 const canOperate = computed(() => authStore.hasPermission('netops.pam.operate'))
+const canAdmin = computed(() => authStore.hasPermission('netops.admin'))
 
 const statusOptions = [
   { value: 'active', label: '活跃' },
@@ -326,7 +450,7 @@ const statusOptions = [
 ]
 
 const activeTab = ref('sessions')
-const loading = reactive({ sessions: false, requests: false })
+const loading = reactive({ sessions: false, requests: false, jit: false })
 const exporting = ref(false)
 const sessionFilters = reactive({
   search: '', status: '', access_level: '', connect_method: '', risk_level: '', page: 1, page_size: 20,
@@ -334,6 +458,24 @@ const sessionFilters = reactive({
 const sessions = reactive({ items: [], total: 0 })
 const requestFilters = reactive({ status: '' })
 const requests = reactive({ items: [] })
+
+const jitFilters = reactive({ state: '', subject: '' })
+const jitGrants = reactive({ items: [] })
+const jitDialog = reactive({ visible: false, saving: false, form: emptyJitForm() })
+const jitCheck = reactive({ visible: false, loading: false, row: null, action: '', result: '' })
+const breakGlass = reactive({ visible: false, saving: false, row: null, accepted: true, note: '' })
+
+function emptyJitForm() {
+  return {
+    subject_user_id: '',
+    device_ids: '',
+    allowed_actions: '',
+    denied_actions: '',
+    starts_at: null,
+    ends_at: null,
+    reason: '',
+  }
+}
 
 const detail = reactive({ visible: false, loading: false, session: null, commands: [] })
 const recordingLoading = ref(false)
@@ -429,6 +571,21 @@ async function loadSessions() {
   }
 }
 
+async function loadJitGrants() {
+  loading.jit = true
+  try {
+    const params = {}
+    if (jitFilters.state) params.state = jitFilters.state
+    if (jitFilters.subject.trim()) params.subject = jitFilters.subject.trim()
+    const data = await listPamJitGrants(params)
+    jitGrants.items = data?.items || []
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载 JIT 授权失败'))
+  } finally {
+    loading.jit = false
+  }
+}
+
 async function loadRequests() {
   loading.requests = true
   try {
@@ -448,17 +605,14 @@ function resetSessions() {
   loadSessions()
 }
 function reloadActive() {
-  if (activeTab.value === 'sessions') {
-    loadSessions()
-    loadRequests()
-  } else {
-    loadRequests()
-    loadSessions()
-  }
+  loadSessions()
+  loadRequests()
+  loadJitGrants()
 }
 function onTabChange(name) {
   if (name === 'requests' && !requests.items.length) loadRequests()
   if (name === 'sessions' && !sessions.items.length) loadSessions()
+  if (name === 'jit' && !jitGrants.items.length) loadJitGrants()
 }
 
 async function openSession(row) {
@@ -610,9 +764,138 @@ async function submitReview() {
   }
 }
 
+function splitActions(value) {
+  return String(value || '')
+    .split(/[,\n，]/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+}
+
+function scopeText(scope) {
+  if (!scope || typeof scope !== 'object') return '不限'
+  if (Array.isArray(scope.device_ids) && scope.device_ids.length) return `设备 ${scope.device_ids.length} 台`
+  return '不限'
+}
+
+function jitStateLabel(row) {
+  if (row.expired) return '已过期'
+  if (row.state === 'active') return '生效中'
+  if (row.state === 'revoked') return '已吊销'
+  return row.state_label || row.state || '-'
+}
+
+function jitStateTag(row) {
+  if (row.expired || row.state === 'expired') return 'info'
+  if (row.state === 'active') return 'success'
+  return 'danger'
+}
+
+function openJitDialog() {
+  jitDialog.form = emptyJitForm()
+  jitDialog.visible = true
+}
+
+async function submitJitGrant() {
+  const form = jitDialog.form
+  const allowed = splitActions(form.allowed_actions)
+  if (!allowed.length) {
+    ElMessage.warning('请至少填写一个允许动作')
+    return
+  }
+  const scope = {}
+  const deviceIds = splitActions(form.device_ids)
+  if (deviceIds.length) scope.device_ids = deviceIds
+  jitDialog.saving = true
+  try {
+    await createPamJitGrant({
+      subject_user_id: form.subject_user_id.trim(),
+      scope,
+      allowed_actions: allowed,
+      denied_actions: splitActions(form.denied_actions),
+      reason: form.reason.trim(),
+      starts_at: form.starts_at ? new Date(form.starts_at).toISOString() : '',
+      ends_at: form.ends_at ? new Date(form.ends_at).toISOString() : '',
+      break_glass: false,
+    })
+    ElMessage.success('JIT 授权已创建')
+    jitDialog.visible = false
+    activeTab.value = 'jit'
+    await loadJitGrants()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '创建 JIT 授权失败'))
+  } finally {
+    jitDialog.saving = false
+  }
+}
+
+function openJitCheck(row) {
+  jitCheck.row = row
+  jitCheck.action = ''
+  jitCheck.result = ''
+  jitCheck.visible = true
+}
+
+async function submitJitCheck() {
+  if (!jitCheck.row) return
+  if (!jitCheck.action.trim()) {
+    ElMessage.warning('请填写要校验的动作')
+    return
+  }
+  jitCheck.loading = true
+  try {
+    const result = await checkPamJitGrant(jitCheck.row.id, { action: jitCheck.action.trim() })
+    jitCheck.result = JSON.stringify(result, null, 2)
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '校验 JIT 授权失败'))
+  } finally {
+    jitCheck.loading = false
+  }
+}
+
+async function revokeJit(row) {
+  try {
+    await ElMessageBox.confirm(`确认吊销「${row.subject_user_id || row.id}」的 JIT 授权？`, '吊销授权', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await revokePamJitGrant(row.id)
+    ElMessage.success('授权已吊销')
+    await loadJitGrants()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '吊销授权失败'))
+  }
+}
+
+function openBreakGlassReview(row) {
+  breakGlass.row = row
+  breakGlass.accepted = true
+  breakGlass.note = ''
+  breakGlass.visible = true
+}
+
+async function submitBreakGlass() {
+  if (!breakGlass.row) return
+  breakGlass.saving = true
+  try {
+    await reviewPamBreakGlass(breakGlass.row.id, {
+      accepted: breakGlass.accepted,
+      note: breakGlass.note.trim(),
+    })
+    ElMessage.success('复核已提交')
+    breakGlass.visible = false
+    await loadJitGrants()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '提交复核失败'))
+  } finally {
+    breakGlass.saving = false
+  }
+}
+
 onMounted(() => {
   loadSessions()
   loadRequests()
+  loadJitGrants()
 })
 </script>
 

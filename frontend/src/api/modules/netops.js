@@ -240,6 +240,14 @@ export const approvePlaybookVersion = (versionId) => request.post(`/netops/autom
 export const publishPlaybookVersion = (versionId) => request.post(`/netops/automation/playbook-versions/${versionId}/publish/`)
 export const rollbackPlaybookVersion = (playbookId, versionId) => request.post(`/netops/automation/playbooks/${playbookId}/rollback/`, { version_id: versionId })
 
+// Wave 7：PAM JIT 临时授权
+export const listPamJitGrants = (params = {}) => request.get('/netops/pam/jit-grants/', { params })
+export const getPamJitGrant = (id) => request.get(`/netops/pam/jit-grants/${id}/`)
+export const createPamJitGrant = (data) => request.post('/netops/pam/jit-grants/', data)
+export const revokePamJitGrant = (id) => request.post(`/netops/pam/jit-grants/${id}/revoke/`)
+export const checkPamJitGrant = (id, data) => request.post(`/netops/pam/jit-grants/${id}/check/`, data)
+export const reviewPamBreakGlass = (id, data) => request.post(`/netops/pam/jit-grants/${id}/review/`, data)
+
 // ── Wave 6 工单、服务申请与 SLA ──
 export const listUnifiedTickets = (params = {}) => request.get('/netops/tickets/', { params })
 export const getTicketSummary = (params = {}) => request.get('/netops/tickets/summary/', { params })

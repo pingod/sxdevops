@@ -1,7 +1,12 @@
-"""PAM 会话审计与访问申请路由。"""
+"""PAM 会话审计、访问申请与 JIT 授权路由。"""
 from rest_framework.routers import DefaultRouter
 
-from .views import PamAccessRequestViewSet, PamAssetViewSet, PamSessionViewSet
+from .views import (
+    PamAccessRequestViewSet,
+    PamAssetViewSet,
+    PamJitGrantViewSet,
+    PamSessionViewSet,
+)
 
 router = DefaultRouter()
 router.register('pam/sessions', PamSessionViewSet, basename='netops-pam-session')
@@ -9,5 +14,6 @@ router.register(
     'pam/access-requests', PamAccessRequestViewSet, basename='netops-pam-access-request'
 )
 router.register('pam/assets', PamAssetViewSet, basename='netops-pam-asset')
+router.register('pam/jit-grants', PamJitGrantViewSet, basename='netops-pam-jit-grant')
 
 urlpatterns = [*router.urls]

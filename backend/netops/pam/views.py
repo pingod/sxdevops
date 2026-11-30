@@ -1,4 +1,4 @@
-"""Wave 7 PAM 会话审计与访问申请接口。"""
+"""Wave 7 PAM 会话审计、访问申请与 JIT 临时授权接口。"""
 from __future__ import annotations
 
 import csv
@@ -13,7 +13,7 @@ from rest_framework.response import Response
 from netops.core.audit import mirror_event
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
-from . import services
+from . import jit, services
 
 
 def _run(function, *args, **kwargs):
@@ -289,5 +289,101 @@ class PamAssetViewSet(NetopsServiceViewSet):
             services.list_assets,
             search=request.query_params.get('search') or request.query_params.get('q') or '',
             limit=request.query_params.get('limit') or 50,
+        )
+        return Response(payload)
+
+def _is_netops_admin(user):
+    from rbac.services import user_has_permissions
+
+    return bool(
+        getattr(user, 'is_superuser', False)
+        or user_has_permissions(user, ['netops.admin'])
+    )
+
+
+class PamJitGrantViewSet(NetopsServiceViewSet):
+    """PAM JIT 临时授权：列表、创建、校验、吊销与 break-glass 复核。"""
+
+    netops_module = 'pam'
+    rbac_permissions = {
+        'list': 'netops.pam.view',
+        'retrieve': 'netops.pam.view',
+        'create': 'netops.pam.operate',
+        'revoke': 'netops.pam.operate',
+        'check': 'netops.pam.view',
+        'review': 'netops.pam.operate',
+    }
+
+    def list(self, request):
+        page, page_size = _paged(request)
+        payload = _run(
+            jit.list_grants,
+            page=page,
+            page_size=page_size,
+            state=request.query_params.get('state') or '',
+            subject=request.query_params.get('subject') or '',
+        )
+        return Response(payload)
+
+    def retrieve(self, request, pk=None):
+        return Response(_run(jit.get_grant, pk))
+
+    def create(self, request):
+        actor = self.netops_user()
+        payload = _run(
+            jit.create_grant,
+            request.data or {},
+            user=actor,
+            is_admin=_is_netops_admin(request.user),
+        )
+        mirror_event(
+            request=request,
+            action='pam.jit.create',
+            title=f'创建 JIT 授权 {payload.get("id")}',
+            summary=str(payload.get('subject_user_id') or ''),
+            resource_type='netops_pam_jit_grant',
+            resource_id=str(payload.get('id') or ''),
+            resource_name=str(payload.get('subject_user_id') or ''),
+            metadata={
+                'allowed_actions': payload.get('allowed_actions') or [],
+                'denied_actions': payload.get('denied_actions') or [],
+            },
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'])
+    def revoke(self, request, pk=None):
+        payload = _run(jit.revoke_grant, pk, user=self.netops_user())
+        mirror_event(
+            request=request,
+            action='pam.jit.revoke',
+            title=f'吊销 JIT 授权 {pk}',
+            resource_type='netops_pam_jit_grant',
+            resource_id=str(pk),
+            severity='warning',
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['post'])
+    def check(self, request, pk=None):
+        return Response(_run(
+            jit.check_grant,
+            pk,
+            request.data or {},
+            user=self.netops_user(),
+            is_admin=_is_netops_admin(request.user),
+        ))
+
+    @action(detail=True, methods=['post'])
+    def review(self, request, pk=None):
+        payload = _run(jit.review_break_glass, pk, request.data or {}, user=self.netops_user())
+        mirror_event(
+            request=request,
+            action='pam.break_glass.review',
+            title=f'复核 break-glass 授权 {pk}',
+            summary=str((request.data or {}).get('note') or ''),
+            resource_type='netops_pam_jit_grant',
+            resource_id=str(pk),
+            severity='warning',
         )
         return Response(payload)
