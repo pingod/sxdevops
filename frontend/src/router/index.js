@@ -590,6 +590,12 @@ const routes = [
         meta: { title: 'Playbook 版本', icon: 'Tickets', permission: 'netops.playbook.view' },
       },
       {
+        path: 'netops/schedules',
+        name: 'NetopsSchedules',
+        component: () => import('@/views/netops/NetopsSchedules.vue'),
+        meta: { title: '定时作业', icon: 'AlarmClock', permission: 'netops.job.view' },
+      },
+      {
         path: 'netops/tickets',
         name: 'NetopsTickets',
         component: () => import('@/views/netops/NetopsTickets.vue'),

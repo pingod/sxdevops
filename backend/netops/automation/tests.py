@@ -11,7 +11,7 @@ from rest_framework.test import APIRequestFactory
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
-from netops.automation import playbooks, scripts, services
+from netops.automation import playbooks, scheduled_jobs, scripts, services
 from netops.automation.schedules import schedule_is_due
 from netops.automation.urls import router
 from netops.automation.views import (
@@ -19,6 +19,7 @@ from netops.automation.views import (
     JobViewSet,
     PlaybookVersionViewSet,
     PlaybookViewSet,
+    ScheduledJobViewSet,
     ScriptViewSet,
 )
 
@@ -34,6 +35,7 @@ class AutomationRouteTests(SimpleTestCase):
                 'automation/scripts',
                 'automation/playbooks',
                 'automation/playbook-versions',
+                'automation/schedules',
             },
         )
 
@@ -127,6 +129,46 @@ class AutomationRouteTests(SimpleTestCase):
         self.assertEqual(
             reverse('netops-playbook-version-publish', kwargs={'pk': 'v1'}),
             '/api/netops/automation/playbook-versions/v1/publish/',
+        )
+
+    def test_schedule_routes_are_reversible(self):
+        self.assertEqual(
+            reverse('netops-schedule-list'), '/api/netops/automation/schedules/'
+        )
+        self.assertEqual(
+            reverse('netops-schedule-cron-preview'),
+            '/api/netops/automation/schedules/cron-preview/',
+        )
+        self.assertEqual(
+            reverse('netops-schedule-future'),
+            '/api/netops/automation/schedules/future/',
+        )
+        self.assertEqual(
+            reverse('netops-schedule-approvers'),
+            '/api/netops/automation/schedules/approvers/',
+        )
+        self.assertEqual(
+            reverse('netops-schedule-approval-request'),
+            '/api/netops/automation/schedules/approval-request/',
+        )
+        self.assertEqual(
+            reverse('netops-schedule-approval-verify'),
+            '/api/netops/automation/schedules/approval-verify/',
+        )
+        self.assertEqual(
+            reverse('netops-schedule-runs', kwargs={'pk': 'job-1'}),
+            '/api/netops/automation/schedules/job-1/runs/',
+        )
+        self.assertEqual(
+            reverse(
+                'netops-schedule-resolve-run',
+                kwargs={'pk': 'job-1', 'run_id': 'run-1'},
+            ),
+            '/api/netops/automation/schedules/job-1/runs/run-1/resolve/',
+        )
+        self.assertEqual(
+            reverse('netops-schedule-toggle', kwargs={'pk': 'job-1'}),
+            '/api/netops/automation/schedules/job-1/toggle/',
         )
 
 
@@ -255,6 +297,36 @@ class AutomationPermissionTests(SimpleTestCase):
         self.assertEqual(
             self._codes(PlaybookVersionViewSet, 'approve', 'POST'),
             ('netops.playbook.approve',),
+        )
+
+    def test_schedule_permissions_separate_read_and_manage(self):
+        self.assertEqual(
+            self._codes(ScheduledJobViewSet, 'list', 'GET'),
+            ('netops.job.view',),
+        )
+        self.assertEqual(
+            self._codes(ScheduledJobViewSet, 'runs', 'GET'),
+            ('netops.job.view',),
+        )
+        self.assertEqual(
+            self._codes(ScheduledJobViewSet, 'cron_preview', 'GET'),
+            ('netops.job.view',),
+        )
+        self.assertEqual(
+            self._codes(ScheduledJobViewSet, 'approval_request', 'POST'),
+            ('netops.job.manage',),
+        )
+        self.assertEqual(
+            self._codes(ScheduledJobViewSet, 'create', 'POST'),
+            ('netops.job.manage',),
+        )
+        self.assertEqual(
+            self._codes(ScheduledJobViewSet, 'destroy', 'DELETE'),
+            ('netops.job.manage',),
+        )
+        self.assertEqual(
+            self._codes(ScheduledJobViewSet, 'resolve_run', 'POST'),
+            ('netops.job.manage',),
         )
 
 
@@ -463,3 +535,92 @@ class PlaybookDefinitionTests(SimpleTestCase):
                 },
                 user={'role': 'Administrator'},
             )
+
+
+class ScheduledJobPayloadTests(SimpleTestCase):
+    """定时作业入参校验：纯函数，不访问 nexora 数据库。"""
+
+    def test_cron_preview_returns_next_occurrences(self):
+        payload = scheduled_jobs.cron_preview('0 2 * * *', 3)
+        self.assertEqual(len(payload['occurrences']), 3)
+        self.assertEqual(payload['timezone'], 'Asia/Shanghai')
+
+    def test_cron_preview_rejects_invalid_expression(self):
+        with self.assertRaisesMessage(ValueError, '5 个字段'):
+            scheduled_jobs.cron_preview('0 2 * *')
+        with self.assertRaisesMessage(ValueError, 'Cron 表达式无效'):
+            scheduled_jobs.cron_preview('abc def ghi jkl mno')
+
+    def test_source_from_payload_normalizes_scope(self):
+        source = scheduled_jobs._source_from_payload(
+            {'name': 'daily', 'action_type': 'backup', 'device_scope': 'site', 'device_filter': 'BJ'},
+            'CREATE',
+        )
+        self.assertEqual(source['scope'], {'type': 'site', 'filter': 'BJ'})
+        self.assertEqual(source['action'], 'backup')
+        self.assertTrue(source['enabled'])
+
+    def test_command_job_requires_command_or_script(self):
+        manifest = {
+            'job_type': 'cron',
+            'action': 'command',
+            'commands': '',
+            'script_id': '',
+            'is_config': 0,
+            'use_admin_creds': 0,
+            'cron_expr': '0 2 * * *',
+        }
+        with self.assertRaisesMessage(ValueError, '需要命令或脚本'):
+            scheduled_jobs._validate_job_fields(manifest, {'id': 'u1', 'role': 'Administrator'})
+
+    def test_config_change_requires_reason(self):
+        manifest = {
+            'job_type': 'cron',
+            'action': 'command',
+            'commands': 'interface Gi0/1',
+            'script_id': '',
+            'is_config': 1,
+            'config_reason': '',
+            'use_admin_creds': 0,
+            'cron_expr': '0 2 * * *',
+        }
+        with self.assertRaisesMessage(ValueError, '必须填写变更原因'):
+            scheduled_jobs._validate_job_fields(manifest, {'id': 'u1', 'role': 'Administrator'})
+
+    def test_management_credentials_require_engine_grant(self):
+        manifest = {
+            'job_type': 'cron',
+            'action': 'backup',
+            'commands': '',
+            'script_id': '',
+            'is_config': 0,
+            'use_admin_creds': 1,
+            'tenant_id': 'tenant-default',
+            'cron_expr': '0 2 * * *',
+        }
+        with self.assertRaisesMessage(PermissionError, '管理凭据'):
+            scheduled_jobs._validate_job_fields(manifest, {'id': 'u1', 'role': 'Viewer'})
+
+    def test_system_owned_actions_are_rejected(self):
+        for action in ('nsot', 'arp_sweep'):
+            with self.subTest(action=action):
+                manifest = {
+                    'job_type': 'cron',
+                    'action': action,
+                    'commands': '',
+                    'script_id': '',
+                    'is_config': 0,
+                    'use_admin_creds': 0,
+                    'cron_expr': '0 2 * * *',
+                }
+                with self.assertRaisesMessage(ValueError, '系统内置采集'):
+                    scheduled_jobs._validate_job_fields(
+                        manifest, {'id': 'u1', 'role': 'Administrator'}
+                    )
+
+    def test_parse_moment_accepts_utc_and_naive(self):
+        aware = scheduled_jobs._parse_moment('2026-01-01T00:00:00Z')
+        self.assertEqual(aware.tzinfo, timezone.utc)
+        naive = scheduled_jobs._parse_moment('2026-01-01T08:00:00')
+        self.assertEqual(str(naive.tzinfo), 'Asia/Shanghai')
+        self.assertIsNone(scheduled_jobs._parse_moment('not-a-time'))

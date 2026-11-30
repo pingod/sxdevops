@@ -8,15 +8,17 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from netops.core.audit import mirror_event
-from netops.core.views import NetopsServiceViewSet, translate_engine_exception
+from netops.core.views import NetopsConflict, NetopsServiceViewSet, translate_engine_exception
 from rbac.permissions import build_rbac_permission
 
-from . import playbooks, scripts, services
+from . import playbooks, scheduled_jobs, scripts, services
 
 
 def _run(function, *args, **kwargs):
     try:
         return function(*args, **kwargs)
+    except scheduled_jobs.ScheduleConflict as exc:
+        raise NetopsConflict(str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
         raise translate_engine_exception(exc) from exc
 
@@ -611,3 +613,216 @@ class PlaybookVersionViewSet(NetopsServiceViewSet):
     @action(detail=True, methods=['post'])
     def publish(self, request, pk=None):
         return self._transition(request, pk, 'publish', playbooks.publish_version)
+
+
+class ScheduledJobViewSet(NetopsServiceViewSet):
+    """定时作业：有界授权、审批、执行历史与未来排班。"""
+
+    netops_module = 'automation'
+    rbac_permissions = {
+        'list': 'netops.job.view',
+        'retrieve': 'netops.job.view',
+        'summary': 'netops.job.view',
+        'runs': 'netops.job.view',
+        'cron_preview': 'netops.job.view',
+        'future': 'netops.job.view',
+        'create': 'netops.job.manage',
+        'update': 'netops.job.manage',
+        'partial_update': 'netops.job.manage',
+        'destroy': 'netops.job.manage',
+        'toggle': 'netops.job.manage',
+        'resolve_run': 'netops.job.manage',
+        'approvers': 'netops.job.manage',
+        'approval_request': 'netops.job.manage',
+        'approval_verify': 'netops.job.manage',
+    }
+
+    def _filters(self, request):
+        enabled = request.query_params.get('enabled')
+        if enabled in ('', None):
+            enabled_value = None
+        elif str(enabled).lower() in {'1', 'true', 'yes'}:
+            enabled_value = True
+        elif str(enabled).lower() in {'0', 'false', 'no'}:
+            enabled_value = False
+        else:
+            raise ValidationError('enabled 只能是 0 或 1')
+        return {
+            'job_type': request.query_params.get('job_type') or '',
+            'status': request.query_params.get('status') or '',
+            'action_type': request.query_params.get('action_type') or '',
+            'keyword': request.query_params.get('keyword') or request.query_params.get('q') or '',
+            'enabled': enabled_value,
+        }
+
+    def list(self, request):
+        page, page_size = _paged(request)
+        payload = _run(
+            scheduled_jobs.list_jobs,
+            user=self.netops_user(),
+            page=page,
+            page_size=page_size,
+            **self._filters(request),
+        )
+        return Response(payload)
+
+    def retrieve(self, request, pk=None):
+        return Response(_run(scheduled_jobs.get_job, pk, self.netops_user()))
+
+    @action(detail=False, methods=['get'])
+    def summary(self, request):
+        return Response(_run(scheduled_jobs.summary, user=self.netops_user()))
+
+    @action(detail=False, methods=['get'], url_path='cron-preview')
+    def cron_preview(self, request):
+        expression = request.query_params.get('cron_expr') or ''
+        count = request.query_params.get('count') or 10
+        return Response(_run(scheduled_jobs.cron_preview, expression, count))
+
+    @action(detail=False, methods=['get'])
+    def future(self, request):
+        page, page_size = _paged(request)
+        return Response(_run(
+            scheduled_jobs.upcoming_runs,
+            user=self.netops_user(),
+            time_range=request.query_params.get('time_range') or '1d',
+            start_time=request.query_params.get('start_time') or '',
+            end_time=request.query_params.get('end_time') or '',
+            query=request.query_params.get('query') or '',
+            page=page,
+            page_size=page_size,
+        ))
+
+    @action(detail=False, methods=['get'])
+    def approvers(self, request):
+        return Response(
+            {'items': _run(scheduled_jobs.approvers, self.netops_user())}
+        )
+
+    @action(detail=True, methods=['get'])
+    def runs(self, request, pk=None):
+        page, page_size = _paged(request)
+        return Response(_run(
+            scheduled_jobs.list_runs,
+            pk,
+            self.netops_user(),
+            page=page,
+            page_size=page_size,
+        ))
+
+    @action(
+        detail=True,
+        methods=['post'],
+        url_path=r'runs/(?P<run_id>[^/.]+)/resolve',
+    )
+    def resolve_run(self, request, pk=None, run_id=None):
+        payload = _run(
+            scheduled_jobs.resolve_run,
+            pk,
+            run_id,
+            request.data or {},
+            self.netops_user(),
+        )
+        mirror_event(
+            request=request,
+            action='scheduled_job.run.resolve',
+            title=f'人工核实计划作业运行 {run_id}',
+            summary=str((request.data or {}).get('outcome') or ''),
+            resource_type='netops_scheduled_job',
+            resource_id=str(pk),
+            severity='warning',
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['post'], url_path='approval-request')
+    def approval_request(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        operation = str(data.get('operation') or 'CREATE').upper()
+        job_id = str(data.get('job_id') or '').strip()
+        payload = _run(
+            scheduled_jobs.request_approval,
+            data,
+            self.netops_user(),
+            operation=operation,
+            job_id=job_id,
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['post'], url_path='approval-verify')
+    def approval_verify(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        operation = str(data.get('operation') or 'CREATE').upper()
+        job_id = str(data.get('job_id') or '').strip()
+        payload = _run(
+            scheduled_jobs.verify_approval,
+            data,
+            self.netops_user(),
+            operation=operation,
+            job_id=job_id,
+        )
+        return Response(payload)
+
+    def create(self, request):
+        payload = _run(
+            scheduled_jobs.create_job, request.data or {}, self.netops_user()
+        )
+        mirror_event(
+            request=request,
+            action='scheduled_job.create',
+            title=f'创建计划作业 {payload.get("id")}',
+            summary=str((request.data or {}).get('name') or ''),
+            resource_type='netops_scheduled_job',
+            resource_id=str(payload.get('id') or ''),
+            resource_name=str((request.data or {}).get('name') or ''),
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    def update(self, request, pk=None):
+        payload = _run(
+            scheduled_jobs.update_job, pk, request.data or {}, self.netops_user()
+        )
+        mirror_event(
+            request=request,
+            action='scheduled_job.update',
+            title=f'更新计划作业 {pk}',
+            summary=str((request.data or {}).get('name') or ''),
+            resource_type='netops_scheduled_job',
+            resource_id=str(pk),
+            resource_name=str((request.data or {}).get('name') or ''),
+        )
+        return Response(payload)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    def destroy(self, request, pk=None):
+        data = dict(request.data or {}) if isinstance(request.data, dict) else {}
+        data.setdefault('approval_token', request.query_params.get('approval_token') or '')
+        data.setdefault('approval_code', request.query_params.get('approval_code') or '')
+        payload = _run(
+            scheduled_jobs.delete_job, pk, data, self.netops_user()
+        )
+        mirror_event(
+            request=request,
+            action='scheduled_job.delete',
+            title=f'删除计划作业 {pk}',
+            resource_type='netops_scheduled_job',
+            resource_id=str(pk),
+            severity='warning',
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['post'])
+    def toggle(self, request, pk=None):
+        payload = _run(
+            scheduled_jobs.toggle_job, pk, request.data or {}, self.netops_user()
+        )
+        mirror_event(
+            request=request,
+            action='scheduled_job.enable' if payload.get('enabled') else 'scheduled_job.disable',
+            title=f'{"启用" if payload.get("enabled") else "停用"}计划作业 {pk}',
+            resource_type='netops_scheduled_job',
+            resource_id=str(pk),
+            severity='warning',
+        )
+        return Response(payload)

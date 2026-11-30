@@ -297,6 +297,7 @@ const menuItems = [
       { path: '/netops/inspection', visibilityKey: 'netops.inspection', title: '巡检中心', icon: 'DocumentChecked', permission: 'netops.inspection.view' },
       { path: '/netops/scripts', visibilityKey: 'netops.scripts', title: '脚本库', icon: 'Document', permission: 'netops.script.view' },
       { path: '/netops/playbooks', visibilityKey: 'netops.playbooks', title: 'Playbook 版本', icon: 'Tickets', permission: 'netops.playbook.view' },
+      { path: '/netops/schedules', visibilityKey: 'netops.schedules', title: '定时作业', icon: 'AlarmClock', permission: 'netops.job.view' },
       { path: '/netops/tickets', visibilityKey: 'netops.tickets', title: '网络工单', icon: 'Tickets', permission: 'netops.ticket.view' },
       { path: '/netops/service-catalog', visibilityKey: 'netops.service', title: '服务目录', icon: 'Files', permission: 'netops.service.view' },
       { path: '/netops/sla', visibilityKey: 'netops.sla', title: 'SLA 配置', icon: 'Timer', permission: 'netops.sla.view' },

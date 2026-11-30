@@ -1,4 +1,4 @@
-"""作业中心、巡检、脚本库与 Playbook 版本治理路由。"""
+"""作业中心、巡检、脚本库、Playbook 版本与定时作业路由。"""
 from rest_framework.routers import DefaultRouter
 
 from .views import (
@@ -6,6 +6,7 @@ from .views import (
     JobViewSet,
     PlaybookVersionViewSet,
     PlaybookViewSet,
+    ScheduledJobViewSet,
     ScriptViewSet,
 )
 
@@ -15,5 +16,6 @@ router.register('automation/inspection', InspectionViewSet, basename='netops-ins
 router.register('automation/scripts', ScriptViewSet, basename='netops-script')
 router.register('automation/playbook-versions', PlaybookVersionViewSet, basename='netops-playbook-version')
 router.register('automation/playbooks', PlaybookViewSet, basename='netops-playbook')
+router.register('automation/schedules', ScheduledJobViewSet, basename='netops-schedule')
 
 urlpatterns = [*router.urls]
