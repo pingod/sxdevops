@@ -566,6 +566,18 @@ const routes = [
         meta: { title: 'IP 定位', icon: 'Guide', permission: 'netops.locate.view' },
       },
       {
+        path: 'netops/jobs',
+        name: 'NetopsJobs',
+        component: () => import('@/views/netops/NetopsJobs.vue'),
+        meta: { title: '作业中心', icon: 'SetUp', permission: 'netops.job.view' },
+      },
+      {
+        path: 'netops/inspection',
+        name: 'NetopsInspection',
+        component: () => import('@/views/netops/NetopsInspection.vue'),
+        meta: { title: '巡检中心', icon: 'DocumentChecked', permission: 'netops.inspection.view' },
+      },
+      {
         path: 'network/noc',
         name: 'NetworkNoc',
         component: () => import('@/views/NetworkNoc.vue'),

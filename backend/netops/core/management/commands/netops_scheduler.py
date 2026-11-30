@@ -6,6 +6,7 @@
 import asyncio
 import signal
 
+from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 REFRESH_JOB_ID = 'netops_refresh_dynamic'
@@ -31,11 +32,34 @@ class Command(BaseCommand):
         except Exception as exc:  # noqa: BLE001
             raise CommandError(f'netops scheduler 启动失败: {exc}') from exc
 
+    def _register_inspection_master(self, scheduler):
+        """注册巡检计划检查器；默认每分钟检查一次各计划的 cron 是否到期。"""
+        from apscheduler.triggers.cron import CronTrigger
+
+        from netops.automation.schedules import run_due_inspections
+
+        expression = getattr(settings, 'NETOPS_INSPECTION_MASTER_CRON', '* * * * *')
+        try:
+            trigger = CronTrigger.from_crontab(expression, timezone=scheduler.timezone)
+        except (ValueError, KeyError):
+            self.stderr.write(f'巡检计划 cron 非法，使用每分钟检查: {expression}')
+            trigger = CronTrigger(minute='*', timezone=scheduler.timezone)
+        scheduler.add_job(
+            run_due_inspections,
+            trigger,
+            id='netops_inspection_master',
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=300,
+        )
+
     async def _run(self, *, refresh_seconds, once):
         from netops.engine.core.scheduler_manager import scheduler
         from netops.engine.services.scheduler_service import sync_scheduler_jobs
 
         sync_scheduler_jobs(scheduler)
+        self._register_inspection_master(scheduler)
         job_count = len(scheduler.get_jobs())
         self.stdout.write(f'netops scheduler 同步完成，任务数: {job_count}')
         if once:

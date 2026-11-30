@@ -1,0 +1,759 @@
+<template>
+  <div class="fade-in release-page workbench-page-shell">
+    <section class="hero panel">
+      <div class="release-hero-copy">
+        <div class="release-hero-title-row release-hero-title-inline">
+          <span class="release-header-icon"><el-icon><DocumentChecked /></el-icon></span>
+          <h2>巡检中心</h2>
+        </div>
+      </div>
+    </section>
+
+    <div class="audit-grid">
+      <div class="audit-card audit-card--inline">
+        <div class="stat-value">{{ runTotal }}</div>
+        <div class="stat-label">巡检记录</div>
+      </div>
+      <div class="audit-card audit-card--inline">
+        <div class="stat-value">{{ scheduleTotal }}</div>
+        <div class="stat-label">巡检计划</div>
+      </div>
+      <div class="audit-card audit-card--inline audit-card--success">
+        <div class="stat-value">{{ latestRun?.avg_health_score ?? '-' }}</div>
+        <div class="stat-label">最近平均健康分</div>
+      </div>
+      <div class="audit-card audit-card--inline audit-card--danger">
+        <div class="stat-value">{{ latestAbnormal }}</div>
+        <div class="stat-label">最近异常设备</div>
+      </div>
+    </div>
+
+    <div class="workbench-card release-content-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
+          <span class="toolbar-title">巡检与计划</span>
+          <span class="toolbar-desc">巡检同步采集设备连通性、指标与合规项；计划由调度器按 cron 触发。</span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-button :loading="loading.runs" @click="reloadActive">
+            <el-icon><RefreshRight /></el-icon>
+            刷新
+          </el-button>
+          <el-button v-if="canManage" type="primary" @click="openRunDialog">
+            <el-icon><VideoPlay /></el-icon>
+            立即巡检
+          </el-button>
+        </div>
+      </div>
+
+      <el-tabs v-model="activeTab" class="netops-inspection-tabs" @tab-change="onTabChange">
+        <el-tab-pane label="巡检记录" name="runs">
+          <el-table v-loading="loading.runs" :data="runs" stripe @row-click="openRunDetail">
+            <el-table-column label="巡检" min-width="220">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.name || row.schedule_name || '手动巡检' }}</span>
+                  <span class="netops-device-sub">{{ formatTime(row.started_at) }} · {{ triggerLabel(row.trigger_type) }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="110">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.status === 'completed' ? 'success' : row.status === 'running' ? 'warning' : 'danger'">
+                  {{ row.status === 'completed' ? '已完成' : row.status === 'running' ? '执行中' : '失败' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="设备" width="180">
+              <template #default="{ row }">
+                <span>{{ row.total_devices || 0 }} 台</span>
+                <span class="netops-device-sub">成功 {{ row.success_count || 0 }} / 不可达 {{ row.unreachable_count || 0 }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="健康分布" width="190">
+              <template #default="{ row }">
+                <span class="netops-health-dot netops-health-dot--ok">{{ row.healthy_count || 0 }}</span>
+                <span class="netops-health-dot netops-health-dot--warn">{{ row.warning_count || 0 }}</span>
+                <span class="netops-health-dot netops-health-dot--danger">{{ row.critical_count || 0 }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="平均分" width="100">
+              <template #default="{ row }">{{ row.avg_health_score ?? '-' }}</template>
+            </el-table-column>
+            <el-table-column label="耗时" min-width="150">
+              <template #default="{ row }">{{ formatTime(row.started_at) }} → {{ formatTime(row.completed_at) }}</template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无巡检记录" :image-size="80" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination v-model:current-page="runFilters.page" v-model:page-size="runFilters.page_size" :total="runTotal" :page-sizes="[10, 20, 50]" layout="total, sizes, prev, pager, next" @current-change="loadRuns" @size-change="resetRuns" />
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane label="巡检计划" name="schedules">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-button v-if="canManage" type="primary" @click="openScheduleDialog()">新建计划</el-button>
+            </div>
+          </div>
+          <el-table v-loading="loading.schedules" :data="schedules" stripe>
+            <el-table-column label="计划" min-width="220">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.name }}</span>
+                  <span class="netops-device-sub">{{ row.description || '未填写说明' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="范围" min-width="150">
+              <template #default="{ row }">{{ scopeLabel(row.scope_type) }}{{ row.scope_filter ? ` · ${row.scope_filter}` : '' }}</template>
+            </el-table-column>
+            <el-table-column label="触发" min-width="180">
+              <template #default="{ row }">
+                <span>{{ row.cron_expr || '一次性' }}</span>
+                <span v-if="row.scheduled_at" class="netops-device-sub">{{ formatTime(row.scheduled_at) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="启用" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="Number(row.enabled) ? 'success' : 'info'">{{ Number(row.enabled) ? '启用' : '停用' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="上次执行" min-width="160">
+              <template #default="{ row }">{{ formatTime(row.last_run_at) }}</template>
+            </el-table-column>
+            <el-table-column label="操作" width="140" fixed="right">
+              <template #default="{ row }">
+                <el-button v-if="canManage" link type="primary" size="small" @click="openScheduleDialog(row)">编辑</el-button>
+                <el-button v-if="canManage" link type="danger" size="small" @click="removeSchedule(row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无巡检计划" :image-size="80" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination v-model:current-page="scheduleFilters.page" v-model:page-size="scheduleFilters.page_size" :total="scheduleTotal" :page-sizes="[10, 20, 50]" layout="total, sizes, prev, pager, next" @current-change="loadSchedules" @size-change="resetSchedules" />
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane label="检查项" name="items">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-input v-model="itemFilters.q" clearable placeholder="搜索检查项 / 命令 / OID" style="width: 240px" @keyup.enter="resetItems" />
+              <el-select v-model="itemFilters.category" clearable placeholder="分类" style="width: 150px">
+                <el-option v-for="(count, name) in itemFacets.categories || {}" :key="name" :label="`${name || '未分类'} (${count})`" :value="name" />
+              </el-select>
+              <el-select v-model="itemFilters.method" clearable placeholder="采集方式" style="width: 140px">
+                <el-option v-for="(count, name) in itemFacets.methods || {}" :key="name" :label="`${name} (${count})`" :value="name" />
+              </el-select>
+              <el-button type="primary" @click="resetItems">查询</el-button>
+              <el-button v-if="canManage" @click="openItemDialog()">新建检查项</el-button>
+            </div>
+          </div>
+          <el-table v-loading="loading.items" :data="items" stripe>
+            <el-table-column label="检查项" min-width="240">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.name_zh || row.name }}</span>
+                  <span class="netops-device-sub">{{ row.check_key }} · {{ row.name }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="category" label="分类" width="130" />
+            <el-table-column prop="method" label="方式" width="100" />
+            <el-table-column prop="vendor" label="厂商" width="120" />
+            <el-table-column label="阈值" min-width="160">
+              <template #default="{ row }">
+                <span v-if="row.warning_threshold !== null && row.warning_threshold !== undefined">警告 {{ row.warning_threshold }}</span>
+                <span v-if="row.critical_threshold !== null && row.critical_threshold !== undefined"> · 严重 {{ row.critical_threshold }}</span>
+                <span v-if="(row.warning_threshold === null || row.warning_threshold === undefined) && (row.critical_threshold === null || row.critical_threshold === undefined)">-</span>
+                <span class="netops-device-sub">{{ row.unit || '' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="140" fixed="right">
+              <template #default="{ row }">
+                <el-button v-if="canManage" link type="primary" size="small" @click="openItemDialog(row)">编辑</el-button>
+                <el-button v-if="canManage" link type="danger" size="small" @click="removeItem(row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无检查项" :image-size="80" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination v-model:current-page="itemFilters.page" v-model:page-size="itemFilters.page_size" :total="itemTotal" :page-sizes="[10, 20, 50]" layout="total, sizes, prev, pager, next" @current-change="loadItems" @size-change="resetItems" />
+          </div>
+        </el-tab-pane>
+      </el-tabs>
+    </div>
+
+    <el-drawer v-model="runDetail.visible" :title="`巡检详情 · ${formatTime(runDetail.run?.started_at)}`" size="76%">
+      <div v-loading="runDetail.loading">
+        <el-descriptions v-if="runDetail.run" :column="4" border size="small">
+          <el-descriptions-item label="状态">{{ runDetail.run.status }}</el-descriptions-item>
+          <el-descriptions-item label="触发">{{ triggerLabel(runDetail.run.trigger_type) }}</el-descriptions-item>
+          <el-descriptions-item label="设备总数">{{ runDetail.run.total_devices || 0 }}</el-descriptions-item>
+          <el-descriptions-item label="平均健康分">{{ runDetail.run.avg_health_score ?? '-' }}</el-descriptions-item>
+          <el-descriptions-item label="健康 / 警告">{{ runDetail.run.healthy_count || 0 }} / {{ runDetail.run.warning_count || 0 }}</el-descriptions-item>
+          <el-descriptions-item label="严重 / 不可达">{{ runDetail.run.critical_count || 0 }} / {{ runDetail.run.unreachable_count || 0 }}</el-descriptions-item>
+          <el-descriptions-item label="范围">{{ scopeLabel(runDetail.run.scope_type) }}{{ runDetail.run.scope_filter ? ` · ${runDetail.run.scope_filter}` : '' }}</el-descriptions-item>
+          <el-descriptions-item label="执行人">{{ runDetail.run.created_by || '-' }}</el-descriptions-item>
+        </el-descriptions>
+
+        <div class="netops-drawer-section-title">设备结果</div>
+        <el-table :data="runDetail.run?.results || []" size="small" stripe>
+          <el-table-column label="设备" min-width="200">
+            <template #default="{ row }">
+              <div class="netops-device-cell">
+                <span>{{ row.hostname || row.device_id }}</span>
+                <span class="netops-device-sub">{{ row.ip_address || '-' }}</span>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="健康" width="110">
+            <template #default="{ row }">
+              <el-tag size="small" :type="healthTagType(row.health_status)">{{ healthLabel(row.health_status) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="health_score" label="评分" width="80" />
+          <el-table-column label="连通性" width="120">
+            <template #default="{ row }">Ping {{ Number(row.ping_ok) ? '通' : '断' }} · SSH {{ Number(row.ssh_ok) ? '通' : '断' }}</template>
+          </el-table-column>
+          <el-table-column label="CPU / 内存" width="140">
+            <template #default="{ row }">{{ metricValue(row.cpu_usage) }} / {{ metricValue(row.memory_usage) }}</template>
+          </el-table-column>
+          <el-table-column label="发现" min-width="220">
+            <template #default="{ row }">
+              <span>{{ findingSummary(row.findings_json) }}</span>
+            </template>
+          </el-table-column>
+          <template #empty><el-empty description="暂无设备结果" :image-size="70" /></template>
+        </el-table>
+      </div>
+    </el-drawer>
+
+    <el-dialog v-model="runDialog.visible" title="立即巡检" width="560px">
+      <el-form label-width="110px">
+        <el-form-item label="巡检范围">
+          <el-select v-model="runDialog.form.scope_type" style="width: 100%">
+            <el-option v-for="item in scopeOptions" :key="item.value" :label="item.label" :value="item.value" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="runDialog.form.scope_type !== 'all'" label="范围值">
+          <el-input v-model="runDialog.form.scope_filter" :placeholder="scopePlaceholder" />
+        </el-form-item>
+        <el-form-item label="管理凭据">
+          <el-switch v-model="runDialog.form.use_admin_creds" />
+          <span class="netops-form-hint">使用设备的管理员凭据采集</span>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="runDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="runDialog.saving" @click="submitRun">开始巡检</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="scheduleDialog.visible" :title="scheduleDialog.id ? '编辑巡检计划' : '新建巡检计划'" width="620px">
+      <el-form label-width="110px">
+        <el-form-item label="计划名称"><el-input v-model="scheduleDialog.form.name" /></el-form-item>
+        <el-form-item label="cron 表达式"><el-input v-model="scheduleDialog.form.cron_expr" placeholder="如 30 2 * * *（5 段 cron，北京时间）" /></el-form-item>
+        <el-form-item label="一次性时间">
+          <el-date-picker v-model="scheduleDialog.form.scheduled_at" type="datetime" value-format="YYYY-MM-DDTHH:mm:ss" placeholder="不填则按 cron 循环" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="巡检范围">
+          <el-select v-model="scheduleDialog.form.scope_type" style="width: 100%">
+            <el-option v-for="item in scopeOptions" :key="item.value" :label="item.label" :value="item.value" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="scheduleDialog.form.scope_type !== 'all'" label="范围值">
+          <el-input v-model="scheduleDialog.form.scope_filter" :placeholder="scheduleScopePlaceholder" />
+        </el-form-item>
+        <el-form-item label="说明"><el-input v-model="scheduleDialog.form.description" type="textarea" :rows="2" /></el-form-item>
+        <el-form-item v-if="scheduleDialog.id" label="启用">
+          <el-switch v-model="scheduleDialog.form.enabled" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="scheduleDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="scheduleDialog.saving" @click="submitSchedule">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="itemDialog.visible" :title="itemDialog.id ? '编辑检查项' : '新建检查项'" width="720px">
+      <el-form label-width="110px">
+        <el-form-item label="名称（英文）"><el-input v-model="itemDialog.form.name" /></el-form-item>
+        <el-form-item label="名称（中文）"><el-input v-model="itemDialog.form.name_zh" /></el-form-item>
+        <el-form-item label="分类"><el-input v-model="itemDialog.form.category" placeholder="如 system / interface" /></el-form-item>
+        <el-form-item label="检查键"><el-input v-model="itemDialog.form.check_key" /></el-form-item>
+        <el-form-item label="采集方式">
+          <el-select v-model="itemDialog.form.method" style="width: 100%">
+            <el-option label="SNMP" value="SNMP" />
+            <el-option label="CLI" value="CLI" />
+            <el-option label="Shell" value="SHELL" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="命令 / OID">
+          <el-input v-model="itemDialog.form.command" placeholder="CLI 命令" />
+          <el-input v-model="itemDialog.form.oid" placeholder="SNMP OID" style="margin-top: 8px" />
+        </el-form-item>
+        <el-form-item label="厂商"><el-input v-model="itemDialog.form.vendor" placeholder="留空表示通用" /></el-form-item>
+        <el-form-item label="单位"><el-input v-model="itemDialog.form.unit" /></el-form-item>
+        <el-form-item label="警告 / 严重">
+          <el-input v-model="itemDialog.form.warning_threshold" placeholder="警告阈值" />
+          <span class="netops-form-gap" />
+          <el-input v-model="itemDialog.form.critical_threshold" placeholder="严重阈值" />
+        </el-form-item>
+        <el-form-item label="说明"><el-input v-model="itemDialog.form.description" type="textarea" :rows="2" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="itemDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="itemDialog.saving" @click="submitItem">保存</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { DocumentChecked, RefreshRight, VideoPlay } from '@element-plus/icons-vue'
+import {
+  createInspectionItem,
+  createInspectionSchedule,
+  deleteInspectionItem,
+  deleteInspectionSchedule,
+  getInspectionRun,
+  listInspectionItems,
+  listInspectionRuns,
+  listInspectionSchedules,
+  runInspection,
+  updateInspectionItem,
+  updateInspectionSchedule,
+} from '@/api/modules/netops'
+import { useAuthStore } from '@/stores/auth'
+
+const authStore = useAuthStore()
+const canManage = computed(() => authStore.hasPermission('netops.inspection.manage'))
+
+const scopeOptions = [
+  { value: 'all', label: '全部设备' },
+  { value: 'site', label: '按站点' },
+  { value: 'device', label: '单台设备' },
+  { value: 'devices', label: '多台设备（ID 逗号分隔）' },
+  { value: 'role', label: '按角色' },
+  { value: 'ip', label: '按 IP（逗号分隔）' },
+  { value: 'tags', label: '按标签（编码逗号分隔）' },
+]
+const scopeLabels = Object.fromEntries(scopeOptions.map((item) => [item.value, item.label]))
+const scopePlaceholders = {
+  site: '站点名称',
+  device: '设备 ID',
+  devices: '设备 ID，逗号分隔',
+  role: '设备角色',
+  ip: 'IP 地址，逗号分隔',
+  tags: '标签编码，逗号分隔',
+}
+
+const activeTab = ref('runs')
+const loading = reactive({ runs: false, schedules: false, items: false })
+const runs = ref([])
+const runTotal = ref(0)
+const schedules = ref([])
+const scheduleTotal = ref(0)
+const items = ref([])
+const itemTotal = ref(0)
+const itemFacets = ref({})
+const runFilters = reactive({ page: 1, page_size: 20 })
+const scheduleFilters = reactive({ page: 1, page_size: 20 })
+const itemFilters = reactive({ q: '', category: '', method: '', page: 1, page_size: 20 })
+const loaded = reactive({ runs: false, schedules: false, items: false })
+
+const runDetail = reactive({ visible: false, loading: false, run: null })
+const runDialog = reactive({
+  visible: false,
+  saving: false,
+  form: { scope_type: 'all', scope_filter: '', use_admin_creds: false },
+})
+const scheduleDialog = reactive({ visible: false, id: '', saving: false, form: {} })
+const itemDialog = reactive({ visible: false, id: '', saving: false, form: {} })
+
+const latestRun = computed(() => runs.value[0] || null)
+const latestAbnormal = computed(() => {
+  const run = latestRun.value
+  if (!run) return '-'
+  return Number(run.critical_count || 0) + Number(run.warning_count || 0)
+})
+const scopePlaceholder = computed(() => scopePlaceholders[runDialog.form.scope_type] || '')
+const scheduleScopePlaceholder = computed(() => scopePlaceholders[scheduleDialog.form.scope_type] || '')
+
+function scopeLabel(value) {
+  return scopeLabels[value] || value || '-'
+}
+
+function triggerLabel(value) {
+  return { manual: '手动', scheduled: '定时', schedule: '定时' }[value] || value || '-'
+}
+
+function healthLabel(value) {
+  return { healthy: '健康', warning: '警告', critical: '严重', unknown: '未知' }[value] || value || '未知'
+}
+
+function healthTagType(value) {
+  if (value === 'healthy') return 'success'
+  if (value === 'warning') return 'warning'
+  if (value === 'critical') return 'danger'
+  return 'info'
+}
+
+function metricValue(value) {
+  if (value === null || value === undefined || value === '') return '-'
+  const number = Number(value)
+  return Number.isNaN(number) ? String(value) : `${Math.round(number * 10) / 10}%`
+}
+
+function findingSummary(value) {
+  if (!value) return '-'
+  try {
+    const findings = typeof value === 'string' ? JSON.parse(value) : value
+    if (!Array.isArray(findings) || !findings.length) return '-'
+    return findings.map((item) => item.title || item.message || item.type || '发现').slice(0, 3).join('；')
+  } catch {
+    return String(value).slice(0, 120)
+  }
+}
+
+function formatTime(value) {
+  if (!value) return '-'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return String(value)
+  return date.toLocaleString('zh-CN', { hour12: false })
+}
+
+function errorMessage(error, fallback) {
+  return error?.response?.data?.detail || fallback
+}
+
+async function loadRuns() {
+  loading.runs = true
+  try {
+    const data = await listInspectionRuns({ ...runFilters })
+    runs.value = data?.items || []
+    runTotal.value = data?.total || 0
+    loaded.runs = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载巡检记录失败'))
+  } finally {
+    loading.runs = false
+  }
+}
+
+async function loadSchedules() {
+  loading.schedules = true
+  try {
+    const data = await listInspectionSchedules({ ...scheduleFilters })
+    schedules.value = data?.items || []
+    scheduleTotal.value = data?.total || 0
+    loaded.schedules = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载巡检计划失败'))
+  } finally {
+    loading.schedules = false
+  }
+}
+
+async function loadItems() {
+  loading.items = true
+  try {
+    const params = { ...itemFilters }
+    if (!params.q) delete params.q
+    if (!params.category) delete params.category
+    if (!params.method) delete params.method
+    const data = await listInspectionItems(params)
+    items.value = data?.items || []
+    itemTotal.value = data?.total || 0
+    itemFacets.value = data?.facets || {}
+    loaded.items = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载检查项失败'))
+  } finally {
+    loading.items = false
+  }
+}
+
+function resetRuns() {
+  runFilters.page = 1
+  loadRuns()
+}
+
+function resetSchedules() {
+  scheduleFilters.page = 1
+  loadSchedules()
+}
+
+function resetItems() {
+  itemFilters.page = 1
+  loadItems()
+}
+
+function onTabChange(name) {
+  if (name === 'runs' && !loaded.runs) loadRuns()
+  if (name === 'schedules' && !loaded.schedules) loadSchedules()
+  if (name === 'items' && !loaded.items) loadItems()
+}
+
+function reloadActive() {
+  if (activeTab.value === 'runs') loadRuns()
+  else if (activeTab.value === 'schedules') loadSchedules()
+  else loadItems()
+}
+
+async function openRunDetail(row) {
+  runDetail.visible = true
+  runDetail.loading = true
+  runDetail.run = null
+  try {
+    runDetail.run = await getInspectionRun(row.id)
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载巡检详情失败'))
+  } finally {
+    runDetail.loading = false
+  }
+}
+
+function openRunDialog() {
+  runDialog.form = { scope_type: 'all', scope_filter: '', use_admin_creds: false }
+  runDialog.visible = true
+}
+
+async function submitRun() {
+  const form = runDialog.form
+  if (form.scope_type !== 'all' && !form.scope_filter.trim()) {
+    ElMessage.warning('请填写巡检范围值')
+    return
+  }
+  runDialog.saving = true
+  try {
+    const payload = await runInspection({
+      scope_type: form.scope_type,
+      scope_filter: form.scope_filter.trim(),
+      use_admin_creds: form.use_admin_creds,
+    })
+    const result = payload?.data || {}
+    ElMessage.success(`巡检完成：${result.total_devices || 0} 台设备，严重 ${result.critical_count || 0} 台`)
+    runDialog.visible = false
+    activeTab.value = 'runs'
+    await loadRuns()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '巡检执行失败'))
+  } finally {
+    runDialog.saving = false
+  }
+}
+
+function openScheduleDialog(row = null) {
+  scheduleDialog.id = row?.id || ''
+  scheduleDialog.form = row
+    ? {
+        name: row.name || '',
+        cron_expr: row.cron_expr || '',
+        scheduled_at: row.scheduled_at || '',
+        scope_type: row.scope_type || 'all',
+        scope_filter: row.scope_filter || '',
+        description: row.description || '',
+        enabled: Boolean(Number(row.enabled)),
+      }
+    : {
+        name: '',
+        cron_expr: '',
+        scheduled_at: '',
+        scope_type: 'all',
+        scope_filter: '',
+        description: '',
+        enabled: true,
+      }
+  scheduleDialog.visible = true
+}
+
+async function submitSchedule() {
+  const form = scheduleDialog.form
+  if (!form.name.trim()) {
+    ElMessage.warning('请填写计划名称')
+    return
+  }
+  if (!form.cron_expr.trim() && !form.scheduled_at) {
+    ElMessage.warning('请填写 cron 表达式或一次性执行时间')
+    return
+  }
+  if (form.scope_type !== 'all' && !String(form.scope_filter || '').trim()) {
+    ElMessage.warning('请填写巡检范围值')
+    return
+  }
+  scheduleDialog.saving = true
+  try {
+    const payload = {
+      name: form.name.trim(),
+      cron_expr: form.cron_expr.trim(),
+      scheduled_at: form.scheduled_at || '',
+      scope_type: form.scope_type,
+      scope_filter: String(form.scope_filter || '').trim(),
+      description: String(form.description || '').trim(),
+    }
+    if (scheduleDialog.id) {
+      payload.enabled = form.enabled
+      await updateInspectionSchedule(scheduleDialog.id, payload)
+    } else {
+      await createInspectionSchedule(payload)
+    }
+    ElMessage.success('巡检计划已保存')
+    scheduleDialog.visible = false
+    await loadSchedules()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '保存巡检计划失败'))
+  } finally {
+    scheduleDialog.saving = false
+  }
+}
+
+async function removeSchedule(row) {
+  try {
+    await ElMessageBox.confirm(`确认删除巡检计划「${row.name}」？`, '删除计划', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteInspectionSchedule(row.id)
+    ElMessage.success('巡检计划已删除')
+    await loadSchedules()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '删除巡检计划失败'))
+  }
+}
+
+function openItemDialog(row = null) {
+  itemDialog.id = row?.id || ''
+  itemDialog.form = row
+    ? {
+        name: row.name || '',
+        name_zh: row.name_zh || '',
+        category: row.category || '',
+        check_key: row.check_key || '',
+        method: row.method || 'SNMP',
+        command: row.command || '',
+        oid: row.oid || '',
+        vendor: row.vendor || '',
+        unit: row.unit || '',
+        warning_threshold: row.warning_threshold ?? '',
+        critical_threshold: row.critical_threshold ?? '',
+        description: row.description || '',
+      }
+    : {
+        name: '',
+        name_zh: '',
+        category: '',
+        check_key: '',
+        method: 'SNMP',
+        command: '',
+        oid: '',
+        vendor: '',
+        unit: '',
+        warning_threshold: '',
+        critical_threshold: '',
+        description: '',
+      }
+  itemDialog.visible = true
+}
+
+async function submitItem() {
+  const form = itemDialog.form
+  for (const [key, label] of [['name', '英文名称'], ['name_zh', '中文名称'], ['category', '分类'], ['check_key', '检查键']]) {
+    if (!String(form[key] || '').trim()) {
+      ElMessage.warning(`请填写${label}`)
+      return
+    }
+  }
+  itemDialog.saving = true
+  try {
+    const payload = {
+      name: form.name.trim(),
+      name_zh: form.name_zh.trim(),
+      category: form.category.trim(),
+      check_key: form.check_key.trim(),
+      method: form.method,
+      command: form.command || '',
+      oid: form.oid || '',
+      vendor: form.vendor || '',
+      unit: form.unit || '',
+      warning_threshold: form.warning_threshold === '' ? null : form.warning_threshold,
+      critical_threshold: form.critical_threshold === '' ? null : form.critical_threshold,
+      description: form.description || '',
+    }
+    if (itemDialog.id) await updateInspectionItem(itemDialog.id, payload)
+    else await createInspectionItem(payload)
+    ElMessage.success('检查项已保存')
+    itemDialog.visible = false
+    await loadItems()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '保存检查项失败'))
+  } finally {
+    itemDialog.saving = false
+  }
+}
+
+async function removeItem(row) {
+  try {
+    await ElMessageBox.confirm(`确认删除检查项「${row.name_zh || row.name}」？`, '删除检查项', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteInspectionItem(row.id)
+    ElMessage.success('检查项已删除')
+    await loadItems()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '删除检查项失败'))
+  }
+}
+
+onMounted(() => {
+  loadRuns()
+  loadSchedules()
+})
+</script>
+
+<style scoped>
+.netops-health-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 22px;
+  margin-right: 6px;
+  padding: 0 6px;
+  border-radius: 11px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.netops-health-dot--ok {
+  color: var(--el-color-success);
+  background: var(--el-color-success-light-9);
+}
+.netops-health-dot--warn {
+  color: var(--el-color-warning);
+  background: var(--el-color-warning-light-9);
+}
+.netops-health-dot--danger {
+  color: var(--el-color-danger);
+  background: var(--el-color-danger-light-9);
+}
+.netops-drawer-section-title {
+  margin: 18px 0 10px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+.netops-form-hint {
+  margin-left: 10px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+.netops-form-gap {
+  display: inline-block;
+  width: 14px;
+}
+</style>

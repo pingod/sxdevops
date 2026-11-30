@@ -7,4 +7,5 @@ urlpatterns = [
     path('', include('netops.config.urls')),
     path('', include('netops.monitoring.urls')),
     path('', include('netops.network.urls')),
+    path('', include('netops.automation.urls')),
 ]

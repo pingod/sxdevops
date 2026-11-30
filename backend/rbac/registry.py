@@ -126,6 +126,10 @@ PERMISSION_DEFINITIONS = [
     ('netops.reconcile.operate', '处理 IPAM 对账', 'netops', '生成对账发现并提交、审批处理动作'),
     ('netops.locate.view', '查看 IP 定位', 'netops', '查看网络终端、ARP 表与路由缓存'),
     ('netops.locate.operate', '执行 IP 定位', 'netops', '执行 IP/MAC 定位与路径追踪'),
+    ('netops.job.view', '查看自动化作业', 'netops', '查看作业队列、执行进度与目标结果'),
+    ('netops.job.manage', '管理自动化作业', 'netops', '创建设备发现或接口采集作业，取消与重试'),
+    ('netops.inspection.view', '查看巡检', 'netops', '查看巡检记录、计划与检查项目录'),
+    ('netops.inspection.manage', '管理巡检', 'netops', '执行巡检并维护巡检计划与检查项'),
     ('sqlaudit.datasource.view', '查看 SQL 数据源', 'sqlaudit', '查看数据库数据源与库列表'),
     ('sqlaudit.datasource.manage', '管理 SQL 数据源', 'sqlaudit', '维护数据库数据源与测试连通性'),
     ('sqlaudit.order.view', '查看 SQL 工单', 'sqlaudit', '查看 SQL 工单与检查结果'),
@@ -222,6 +226,8 @@ BUILTIN_ROLES = [
             'netops.ipam.view', 'netops.ipam.manage',
             'netops.reconcile.view', 'netops.reconcile.operate',
             'netops.locate.view', 'netops.locate.operate',
+            'netops.job.view', 'netops.job.manage',
+            'netops.inspection.view', 'netops.inspection.manage',
         ],
     },
     {
@@ -263,7 +269,7 @@ BUILTIN_ROLES = [
             'netops.monitoring.view', 'netops.alert.view', 'netops.topology.view',
             'netops.wan.view', 'netops.capacity.view',
             'netops.cmdb.view', 'netops.ipam.view', 'netops.reconcile.view',
-            'netops.locate.view',
+            'netops.locate.view', 'netops.job.view', 'netops.inspection.view',
         ],
     },
     {
@@ -287,7 +293,7 @@ BUILTIN_ROLES = [
             'netops.monitoring.view', 'netops.alert.view', 'netops.topology.view',
             'netops.wan.view', 'netops.capacity.view',
             'netops.cmdb.view', 'netops.ipam.view', 'netops.reconcile.view',
-            'netops.locate.view',
+            'netops.locate.view', 'netops.job.view', 'netops.inspection.view',
         ],
     },
 ]

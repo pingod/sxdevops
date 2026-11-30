@@ -485,6 +485,7 @@ INSTALLED_APPS = [
     'netops.config.apps.NetopsConfigConfig',
     'netops.monitoring.apps.NetopsMonitoringConfig',
     'netops.network.apps.NetopsNetworkConfig',
+    'netops.automation.apps.NetopsAutomationConfig',
 ]
 
 MIDDLEWARE = [
@@ -534,11 +535,19 @@ NETOPS_ENABLED = _bool_value(os.getenv('NETOPS_ENABLED'), True) and (
 NETOPS_MODULES = [
     item.strip().lower()
     for item in os.getenv(
-        'NETOPS_MODULES', 'core,inventory,config,monitoring,cmdb,ipam'
+        'NETOPS_MODULES', 'core,inventory,config,monitoring,cmdb,ipam,automation'
     ).split(',')
     if item.strip()
 ]
 NETOPS_SUPPORTED_POSTGRES_VERSIONS = (16, 17, 18)
+# worker 每轮最多领取的自动化作业数；调度器检查巡检计划的 cron（默认每分钟）。
+try:
+    NETOPS_JOB_BATCH_SIZE = max(1, int(os.getenv('NETOPS_JOB_BATCH_SIZE', '2') or 2))
+except (TypeError, ValueError):
+    NETOPS_JOB_BATCH_SIZE = 2
+NETOPS_INSPECTION_MASTER_CRON = os.getenv(
+    'NETOPS_INSPECTION_MASTER_CRON', '* * * * *'
+).strip() or '* * * * *'
 NETOPS_DATABASE_URL = os.getenv('NETOPS_DATABASE_URL', '').strip() or _postgresql_url(
     DATABASES['netops']
 )

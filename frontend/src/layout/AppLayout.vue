@@ -293,6 +293,8 @@ const menuItems = [
       { path: '/netops/ipam', visibilityKey: 'netops.ipam', title: 'IPAM', icon: 'LocationInformation', permission: 'netops.ipam.view' },
       { path: '/netops/reconcile', visibilityKey: 'netops.reconcile', title: 'IP 对账', icon: 'Aim', permission: 'netops.reconcile.view' },
       { path: '/netops/locator', visibilityKey: 'netops.locator', title: 'IP 定位', icon: 'Guide', permission: 'netops.locate.view' },
+      { path: '/netops/jobs', visibilityKey: 'netops.jobs', title: '作业中心', icon: 'SetUp', permission: 'netops.job.view' },
+      { path: '/netops/inspection', visibilityKey: 'netops.inspection', title: '巡检中心', icon: 'DocumentChecked', permission: 'netops.inspection.view' },
     ],
   },
   {
