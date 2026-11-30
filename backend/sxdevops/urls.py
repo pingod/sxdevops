@@ -34,6 +34,7 @@ urlpatterns = [
     path('api/', include('eventwall.urls')),
     path('api/', include('planning.urls')),
     path('api/network/', include('network.urls')),
+    path('api/netops/', include('netops.urls')),
     path('api/datacenter/twin/', include('datacenter.urls')),
     path('api/datacenter/rack/', include('datacenter.rack_urls')),
     re_path(r'^planning-app(?:/(?P<path>.*))?$', planning_views.planning_app),

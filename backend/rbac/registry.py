@@ -98,6 +98,9 @@ PERMISSION_DEFINITIONS = [
     ('network.monitor.view', '查看网络监控', 'network', '查看 NOC 监控总览、接口流量与设备健康指标趋势'),
     ('network.alert.view', '查看网络告警', 'network', '查看网络告警规则、活动告警与历史告警'),
     ('network.alert.manage', '管理网络告警', 'network', '维护网络告警规则、启停规则与确认告警'),
+    ('netops.view', '查看网络运维平台', 'netops', '查看网络设备、凭据与配置备份等网络运维信息'),
+    ('netops.operate', '操作网络运维平台', 'netops', '执行配置备份、设备采集与自动化等网络运维操作'),
+    ('netops.admin', '管理网络运维平台', 'netops', '管理网络运维凭据、设备、策略与平台设置'),
     ('sqlaudit.datasource.view', '查看 SQL 数据源', 'sqlaudit', '查看数据库数据源与库列表'),
     ('sqlaudit.datasource.manage', '管理 SQL 数据源', 'sqlaudit', '维护数据库数据源与测试连通性'),
     ('sqlaudit.order.view', '查看 SQL 工单', 'sqlaudit', '查看 SQL 工单与检查结果'),
@@ -182,6 +185,7 @@ BUILTIN_ROLES = [
             'datacenter.twin.view', 'datacenter.twin.manage',
             'network.device.view', 'network.device.manage', 'network.monitor.view',
             'network.alert.view', 'network.alert.manage',
+            'netops.view', 'netops.operate', 'netops.admin',
         ],
     },
     {
@@ -219,6 +223,7 @@ BUILTIN_ROLES = [
             'datacenter.rack.view',
             'datacenter.twin.view',
             'network.device.view', 'network.monitor.view', 'network.alert.view',
+            'netops.view',
         ],
     },
     {
@@ -238,6 +243,7 @@ BUILTIN_ROLES = [
             'datacenter.rack.view',
             'datacenter.twin.view',
             'network.device.view', 'network.monitor.view', 'network.alert.view',
+            'netops.view',
         ],
     },
 ]

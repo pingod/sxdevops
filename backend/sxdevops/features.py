@@ -1,5 +1,7 @@
 from django.conf import settings
 
+from netops.features import permission_enabled as netops_permission_enabled
+
 
 SYSTEM_POSTURE_PERMISSION_CODES = {
     'ops.observability.system_posture.view',
@@ -18,6 +20,8 @@ def is_system_posture_enabled():
 def permission_feature_enabled(code):
     if code in SYSTEM_POSTURE_PERMISSION_CODES:
         return is_system_posture_enabled()
+    if str(code or '').startswith('netops.'):
+        return bool(getattr(settings, 'NETOPS_ENABLED', True)) and netops_permission_enabled(code)
     return True
 
 

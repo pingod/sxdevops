@@ -39,8 +39,15 @@ services:
       PLANNING_ENGINE_URL: http://planning-engine:18001
       # 可观测性快照刷新交给独立服务单实例执行，避免每个 Daphne worker 各起一条线程。
       SXDEVOPS_OBSERVABILITY_SCHEDULER: "0"
+      # 网络运维（吸收 NEXORA）：core 常开，Wave 1 再加 inventory,config。
+      NETOPS_ENABLED: "1"
+      NETOPS_MODULES: ${NETOPS_MODULES:-core}
+      NETOPS_DB_NAME: ${NETOPS_DB_NAME:-nexora}
+      NETOPS_CREDENTIAL_ENCRYPTION_KEY: ${NETOPS_CREDENTIAL_ENCRYPTION_KEY:-}
+      SXDEVOPS_NETOPS_BOOTSTRAP: "1"
     volumes:
       - aiops_runtime:/app/backend/runtime
+      - netops_data:/app/backend/netops/data
     ports:
       - "8000:8000"
 
@@ -300,8 +307,78 @@ services:
       - aiops_runtime:/app/backend/runtime
     command: ["python", "manage.py", "run_observability_scheduler", "--interval", "3600"]
 
+  netops-worker:
+    image: sxdevops:latest
+    container_name: sxdevops-netops-worker
+    restart: unless-stopped
+    depends_on:
+      sxdevops:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_ENGINE: postgresql
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: sxdevops
+      POSTGRES_USER: sxdevops
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run start.sh or start.cmd to generate POSTGRES_PASSWORD}
+      CACHE_BACKEND: redis
+      CACHE_IGNORE_EXCEPTIONS: "0"
+      ALLOWED_HOSTS: "${ALLOWED_HOSTS:-*}"
+      REDIS_URL: redis://redis:6379/0
+      CHANNEL_REDIS_URL: redis://redis:6379/1
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY to a unique random value before starting Compose}
+      CMDB_PASSWORD_ENCRYPTION_KEY: ${CMDB_PASSWORD_ENCRYPTION_KEY:?Set a persistent Fernet key; preserve the existing key on upgrades}
+      DEBUG: "0"
+      SXDEVOPS_WAIT_FOR_DB: "1"
+      SXDEVOPS_MIGRATE: "0"
+      SXDEVOPS_NETOPS_BOOTSTRAP: "0"
+      SXDEVOPS_SEED_DATA: "0"
+      SXDEVOPS_SEED_TEMPLATES: "0"
+      NETOPS_MODULES: ${NETOPS_MODULES:-core}
+      NETOPS_DB_NAME: ${NETOPS_DB_NAME:-nexora}
+      NETOPS_CREDENTIAL_ENCRYPTION_KEY: ${NETOPS_CREDENTIAL_ENCRYPTION_KEY:-}
+    volumes:
+      - netops_data:/app/backend/netops/data
+    command: ["python", "manage.py", "netops_worker", "--interval", "5"]
+
+  netops-scheduler:
+    image: sxdevops:latest
+    container_name: sxdevops-netops-scheduler
+    restart: unless-stopped
+    depends_on:
+      sxdevops:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_ENGINE: postgresql
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: sxdevops
+      POSTGRES_USER: sxdevops
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run start.sh or start.cmd to generate POSTGRES_PASSWORD}
+      CACHE_BACKEND: redis
+      CACHE_IGNORE_EXCEPTIONS: "0"
+      ALLOWED_HOSTS: "${ALLOWED_HOSTS:-*}"
+      REDIS_URL: redis://redis:6379/0
+      CHANNEL_REDIS_URL: redis://redis:6379/1
+      SECRET_KEY: ${SECRET_KEY:?Set a unique random value before starting Compose}
+      CMDB_PASSWORD_ENCRYPTION_KEY: ${CMDB_PASSWORD_ENCRYPTION_KEY:?Set a persistent Fernet key; preserve the existing key on upgrades}
+      DEBUG: "0"
+      SXDEVOPS_WAIT_FOR_DB: "1"
+      SXDEVOPS_MIGRATE: "0"
+      SXDEVOPS_NETOPS_BOOTSTRAP: "0"
+      SXDEVOPS_SEED_DATA: "0"
+      SXDEVOPS_SEED_TEMPLATES: "0"
+      NETOPS_MODULES: ${NETOPS_MODULES:-core}
+      NETOPS_DB_NAME: ${NETOPS_DB_NAME:-nexora}
+      NETOPS_CREDENTIAL_ENCRYPTION_KEY: ${NETOPS_CREDENTIAL_ENCRYPTION_KEY:-}
+    command: ["python", "manage.py", "netops_scheduler", "--refresh-seconds", "60"]
+
   postgres:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:0.8.6-pg16-bookworm
     container_name: sxdevops-postgres
     restart: unless-stopped
     environment:
@@ -336,3 +413,4 @@ volumes:
   redis_data:
   aiops_runtime:
   planning_projects:
+  netops_data:

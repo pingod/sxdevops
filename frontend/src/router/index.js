@@ -435,6 +435,17 @@ const routes = [
         meta: { title: '告警中心', icon: 'Bell', anyPermissions: ['ops.alert.view', 'ops.alert.config.view'] },
       },
       {
+        path: 'netops',
+        redirect: '/netops/overview',
+        meta: { hidden: true },
+      },
+      {
+        path: 'netops/overview',
+        name: 'NetopsOverview',
+        component: () => import('@/views/netops/NetopsOverview.vue'),
+        meta: { title: '网络运维概览', icon: 'Promotion', permission: 'netops.view' },
+      },
+      {
         path: 'network/noc',
         name: 'NetworkNoc',
         component: () => import('@/views/NetworkNoc.vue'),

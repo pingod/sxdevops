@@ -2,7 +2,7 @@
 
 本文适用于从源码构建的 Docker Compose / Podman Compose 环境。Kubernetes 另见[集群部署指南](Kubernetes部署指南.md)，v2 的迁移差异见[升级说明](releases/v2.0.0-release-guide.md)。
 
-新部署默认推荐 PostgreSQL 16。MySQL 8 作为备选，使用 `docker-compose.mysql.yml`（启动脚本为 `sh start.sh --mysql` 或 Windows `.\start.cmd -Database mysql`）；已有 MySQL 部署继续沿用该清单及原密钥。下文覆盖示例基于 PostgreSQL；MySQL 环境应改用 `MYSQL_PASSWORD`、`MYSQL_ROOT_PASSWORD` 及 `AIOPS_LANGGRAPH_CHECKPOINT_BACKEND=mysql`，不要合入 PostgreSQL 配置。切换引擎不会自动转换业务数据库或 checkpoint，本地 SQLite 测试库保持原配置。
+新部署默认推荐 PostgreSQL 16。Compose 使用 `pgvector/pgvector:0.8.6-pg16-bookworm`（主版本仍是 16，数据目录兼容，额外提供 `vector` / `pg_trgm` 扩展），网络运维库依赖这两个扩展。MySQL 8 作为备选，使用 `docker-compose.mysql.yml`（启动脚本为 `sh start.sh --mysql` 或 Windows `.\start.cmd -Database mysql`）；已有 MySQL 部署继续沿用该清单及原密钥。下文覆盖示例基于 PostgreSQL；MySQL 环境应改用 `MYSQL_PASSWORD`、`MYSQL_ROOT_PASSWORD` 及 `AIOPS_LANGGRAPH_CHECKPOINT_BACKEND=mysql`，不要合入 PostgreSQL 配置。切换引擎不会自动转换业务数据库或 checkpoint，本地 SQLite 测试库保持原配置。
 
 ## 服务与状态
 
@@ -13,7 +13,9 @@
 | AIOps worker | `aiops-chat-worker` | 异步聊天、租约恢复和处置效果验证 |
 | 告警升级调度器 | `alert-escalation-scheduler` | 每 60 秒扫描到期未升级的告警并外发升级通知（v2.0.3 新增） |
 | 可观测性调度器 | `observability-scheduler` | 每小时刷新系统态势快照，靠缓存锁保证多副本只跑一次（v2.0.3 新增） |
-| PostgreSQL / Redis | `postgres` / `redis` | 业务数据、共享 checkpoint、缓存与实时通信 |
+| 网络运维 worker | `netops-worker` | 执行配置备份、采集与自动化作业；单实例或按队列扩容 |
+| 网络运维调度器 | `netops-scheduler` | 同步数据库定时任务到 APScheduler，每 60 秒刷新 |
+| PostgreSQL / Redis | `postgres` / `redis` | 业务数据、共享 checkpoint、缓存与实时通信；PostgreSQL 同时承载 `sxdevops` 与 `nexora` 两个库 |
 
 应用、调度器和 worker 必须使用同一份发行镜像及兼容配置。只更新 Web 会造成 worker 沿用旧图或旧权限逻辑。
 
@@ -23,7 +25,7 @@
 
 当前镜像（linux/arm64，未压缩）约 516MB，主要构成为：Debian + Python 基础约 145MB，Python 依赖约 277MB，`kubectl` 约 47MB，前端与后端代码/静态资源约 36MB。Dockerfile 已移除 pip、ansible-test、类型存根、`kubernetes/aio`、测试目录、`__pycache__` 与未使用的 CPython 工具，并对 site-packages 的 `.so` 执行 `strip --strip-unneeded`。继续显著缩小需要拆分 worker 镜像（去掉前端与 kubectl）或改用 Alpine，两者都需要单独验证，不在当前镜像内直接裁剪。
 
-持久状态包括数据库、Redis 数据和 `aiops_runtime` 卷（挂到 `/app/backend/runtime`）。该卷在 v2.0.3 起还保存 `known_hosts`，丢失后所有受管主机会重新走一次 TOFU 记录；AIOps SQLite checkpoint 也在这里。已有凭据还依赖稳定的 `CMDB_PASSWORD_ENCRYPTION_KEY`。
+持久状态包括数据库、Redis 数据、`aiops_runtime` 卷（挂到 `/app/backend/runtime`）和 `netops_data` 卷（挂到 `/app/backend/netops/data`）。`aiops_runtime` 在 v2.0.3 起还保存 `known_hosts`，丢失后所有受管主机会重新走一次 TOFU 记录；AIOps SQLite checkpoint 也在这里。`netops_data` 保存网络配置快照与临时文件，丢失后历史备份文件无法恢复（数据库中的索引仍在）。已有凭据还依赖稳定的 `CMDB_PASSWORD_ENCRYPTION_KEY`；网络设备凭据还依赖稳定的 `NETOPS_CREDENTIAL_ENCRYPTION_KEY`。
 
 v2.0.3 起应用容器设置了 `SXDEVOPS_OBSERVABILITY_SCHEDULER=0`，态势刷新只由 `observability-scheduler` 执行；如果自行删掉该服务，需要把该变量改回 `1`，否则快照不再更新。
 
@@ -37,6 +39,7 @@ v2.0.3 起应用容器设置了 `SXDEVOPS_OBSERVABILITY_SCHEDULER=0`，态势刷
 SECRET_KEY=<独立长随机值>
 POSTGRES_PASSWORD=<独立数据库密码>
 CMDB_PASSWORD_ENCRYPTION_KEY=<首次生成或保留的原Fernet密钥>
+NETOPS_CREDENTIAL_ENCRYPTION_KEY=<独立的网络设备凭据主密钥，保存后不可更换>
 SXDEVOPS_HOSTS=<实际访问域名,必要的本机地址>
 SXDEVOPS_TRUSTED_PROXIES=<实际可信入口代理IP或CIDR，多个用逗号分隔>
 ```
@@ -105,10 +108,10 @@ docker compose -f docker-compose.yml -f compose.production.local exec sxdevops p
 4. 停止五项应用服务，保留数据库和卷，构建候选镜像并执行一次完整迁移。
 
 ```bash
-docker compose stop sxdevops aiops-chat-worker cmdb-sync-scheduler alert-escalation-scheduler observability-scheduler
+docker compose stop sxdevops aiops-chat-worker cmdb-sync-scheduler alert-escalation-scheduler observability-scheduler netops-worker netops-scheduler
 docker compose build sxdevops
 docker compose run --rm -e SXDEVOPS_MIGRATE=0 -e SXDEVOPS_SEED_DATA=0 -e SXDEVOPS_SEED_TEMPLATES=0 sxdevops python manage.py migrate --noinput
-docker compose up -d --force-recreate sxdevops cmdb-sync-scheduler aiops-chat-worker alert-escalation-scheduler observability-scheduler
+docker compose up -d --force-recreate sxdevops cmdb-sync-scheduler aiops-chat-worker alert-escalation-scheduler observability-scheduler netops-worker netops-scheduler
 ```
 
 重建镜像后显式重建应用容器，避免仅镜像更新而旧容器继续运行。不要运行 `down -v` 清理升级环境，它会删除持久卷。首次迁移后保持已有加密密钥；图版本变化前处理旧的未完成 checkpoint，不假设能够跨版本恢复。
@@ -122,11 +125,20 @@ docker compose up -d --force-recreate sxdevops cmdb-sync-scheduler aiops-chat-wo
 5. 前端必须同版本升级：终端改用一次性 WS 票据，旧 `?token=` 仅兼容一个版本。
 6. 受管主机首次连接会记录主机密钥；确认 `/app/backend/runtime` 已持久化，否则每次重建容器都会重新 TOFU。
 
+### 网络运维升级要点
+
+1. PostgreSQL 镜像从 `postgres:16-alpine` 换成 `pgvector/pgvector:0.8.6-pg16-bookworm`；主版本相同，`postgres_data` 卷直接复用。首次拉起前确认卷已备份。
+2. web 启动时执行 `manage.py netops_bootstrap`：创建 `nexora` 库；只有存在 `backend/netops/schema/nexora_schema.sql` 时才执行基线迁移。快照缺失只告警，不影响主平台启动。
+3. 新增 `netops-worker` 与 `netops-scheduler` 两个服务，均使用同一镜像并挂载 `netops_data` 卷；升级命令需一并重建。
+4. 首次启用网络凭据前配置 `NETOPS_CREDENTIAL_ENCRYPTION_KEY`；该密钥与 CMDB 密钥独立，丢失会导致已存网络凭据无法解密。
+5. 只想隐藏入口时设置 `NETOPS_ENABLED=0` 或 `NETOPS_MODULES=core`；彻底回退需删除 `nexora` 库与 `netops_data` 卷，`sxdevops` 库不受影响。
+6. 详细架构与排障见[网络运维平台集成](网络运维平台集成.md)。
+
 ## 上线检查
 
 ```bash
 docker compose ps
-docker compose logs --tail=100 sxdevops aiops-chat-worker cmdb-sync-scheduler alert-escalation-scheduler observability-scheduler
+docker compose logs --tail=100 sxdevops aiops-chat-worker cmdb-sync-scheduler alert-escalation-scheduler observability-scheduler netops-worker netops-scheduler
 docker compose exec sxdevops python manage.py check
 docker compose exec sxdevops python manage.py showmigrations
 curl -fsS http://127.0.0.1:8000/healthz

@@ -26,6 +26,9 @@ Compose 的 `.env` 用于变量插值，只有编排 `environment` / `env_file` 
 | `CHANNEL_REDIS_URL` | Channels 通信，例如 `redis://redis:6379/1` |
 | `CACHE_BACKEND` | `redis` 或 `local`；未配 Redis 时默认进程内缓存 |
 | `CACHE_IGNORE_EXCEPTIONS` | Redis 异常是否忽略；部署清单设为 `0`，登录计数失败时拒绝登录 |
+| `NETOPS_DB_NAME` | 网络运维库名，默认 `nexora`；与主库同一 PostgreSQL 实例，首次启动自动创建 |
+| `NETOPS_TEST_DB_NAME` | 网络运维测试库名，默认 `test_nexora` |
+| `NETOPS_DATABASE_URL` | 可选；直接覆盖引擎读取的 `DATABASE_URL`。留空时由 `NETOPS_DB_NAME` 与主库连接参数拼装 |
 
 JSON 示例中的 `database` 和 `cache` 字段分别映射这些设置。多实例环境应使用共享 Redis；进程内缓存无法统一登录限流计数。缓存容错不等于限流始终有效，应监控 Redis 故障并在入口网关补充限流。
 
@@ -51,6 +54,18 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 密文统一带 `fernet:v1:` 前缀（`backend/sxdevops/secrets.py`）。读取时无前缀的值按历史明文返回，写入时立即加密，因此迁移后手动导入的明文数据可以用 `python manage.py encrypt_ssh_passwords` 补加密（仅覆盖 ops 四张表）。
 
 当前 settings 未提供 CORS 来源列表、CSRF 可信来源列表和 HTTPS 代理设置的同名环境变量映射。优先采用同源反向代理；确需跨域或 Session 跨站请求时，需先在 Django 配置中显式接入准确白名单及可信代理设置，再验证。不能通过写入未支持的环境变量假定其已生效。
+
+## 网络运维（NEXORA 吸收）
+
+| 变量 | 默认 / 含义 |
+| --- | --- |
+| `NETOPS_ENABLED` | 默认 `1`，但主库不是 PostgreSQL 时强制关闭（引擎只支持 PG）；设为 `0` 时 `netops.*` 权限与菜单全部不可见，接口仍安装但无法授权 |
+| `NETOPS_MODULES` | 逗号分隔的已启用模块，默认 `core`；Wave 1 开启设备与配置管理时设为 `core,inventory,config` |
+| `NETOPS_CREDENTIAL_ENCRYPTION_KEY` | 网络设备与配置凭据的 PBKDF2 主密钥，与 `CMDB_PASSWORD_ENCRYPTION_KEY` 相互独立。保存任何网络凭据前配置并单独备份；留空时加密/解密直接报错，不会退化为明文 |
+| `NETOPS_STORAGE_ROOT` | 配置快照存储目录，默认 `backend/netops/data/storage`；Compose 挂载 `netops_data` 卷 |
+| `NETOPS_SPOOL_ROOT` | 上传与导出临时目录，默认 `backend/netops/data/spool` |
+
+`NETOPS_MODULES` 只控制菜单与权限可见性，不会创建或删除表；schema 由 `netops.core.migrations.0001_nexora_schema` 的基线快照建立。关闭模块比回退数据库更容易，删库会丢失全部网络运维数据。
 
 ## 凭据、终端与调度开关
 

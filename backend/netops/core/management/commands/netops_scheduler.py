@@ -1,0 +1,67 @@
+"""网络运维调度进程。
+
+复用引擎的全局 AsyncIOScheduler（``netops.engine.core.scheduler_manager``），
+启动后把数据库里启用的定时任务同步进来，并周期性刷新。
+"""
+import asyncio
+import signal
+
+from django.core.management.base import BaseCommand, CommandError
+
+REFRESH_JOB_ID = 'netops_refresh_dynamic'
+
+
+class Command(BaseCommand):
+    help = '运行网络运维调度器（APScheduler）'
+
+    def add_arguments(self, parser):
+        parser.add_argument('--refresh-seconds', type=int, default=60,
+                            help='重新同步数据库定时任务的间隔（秒）')
+        parser.add_argument('--once', action='store_true',
+                            help='同步一次后退出，不常驻')
+
+    def handle(self, *args, **options):
+        try:
+            asyncio.run(self._run(
+                refresh_seconds=max(int(options['refresh_seconds']), 5),
+                once=bool(options['once']),
+            ))
+        except CommandError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise CommandError(f'netops scheduler 启动失败: {exc}') from exc
+
+    async def _run(self, *, refresh_seconds, once):
+        from netops.engine.core.scheduler_manager import scheduler
+        from netops.engine.services.scheduler_service import sync_scheduler_jobs
+
+        sync_scheduler_jobs(scheduler)
+        job_count = len(scheduler.get_jobs())
+        self.stdout.write(f'netops scheduler 同步完成，任务数: {job_count}')
+        if once:
+            return
+
+        scheduler.start()
+        scheduler.add_job(
+            sync_scheduler_jobs,
+            'interval',
+            seconds=refresh_seconds,
+            args=[scheduler],
+            id=REFRESH_JOB_ID,
+            replace_existing=True,
+            max_instances=1,
+        )
+
+        stop_event = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                loop.add_signal_handler(sig, stop_event.set)
+            except NotImplementedError:  # pragma: no cover - Windows 无信号处理
+                pass
+        self.stdout.write('netops scheduler 已启动')
+        try:
+            await stop_event.wait()
+        finally:
+            scheduler.shutdown(wait=False)
+            self.stdout.write('netops scheduler 已停止')

@@ -13,6 +13,9 @@ class RbacConfig(AppConfig):
 
 
 def sync_builtin_rbac(**kwargs):
+    # 内置角色只落在默认库；netops 等附加库的 post_migrate 不应触发。
+    if kwargs.get('using', 'default') != 'default':
+        return
     from .services import ensure_builtin_rbac, ensure_default_superuser
 
     ensure_builtin_rbac()

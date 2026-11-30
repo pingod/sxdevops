@@ -32,6 +32,10 @@ if [ "${SXDEVOPS_MIGRATE:-1}" = "1" ]; then
   python manage.py migrate --noinput
 fi
 
+if [ "${SXDEVOPS_NETOPS_BOOTSTRAP:-1}" = "1" ]; then
+  python manage.py netops_bootstrap
+fi
+
 if [ "${SXDEVOPS_WAIT_FOR_SCHEMA:-0}" = "1" ]; then
   python manage.py wait_for_schema --timeout 600
 fi

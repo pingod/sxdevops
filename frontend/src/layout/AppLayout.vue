@@ -268,6 +268,14 @@ const menuItems = [
     ],
   },
   {
+    moduleKey: 'netops',
+    title: '网络运维',
+    icon: 'Promotion',
+    children: [
+      { path: '/netops/overview', visibilityKey: 'netops.overview', title: '工作台概览', icon: 'Promotion', permission: 'netops.view' },
+    ],
+  },
+  {
     moduleKey: 'aiops',
     title: 'AIOps',
     icon: 'ChatDotSquare',

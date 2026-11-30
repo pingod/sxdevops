@@ -49,3 +49,36 @@ huaweicloudsdkcss>=3.1
 huaweicloudsdkeip>=3.1
 huaweicloudsdkobs>=1.0
 pyvmomi>=8.0
+
+# 网络运维（吸收自 NEXORA/Release-netops，Apache-2.0）。
+# HTTP 层已改写为 DRF；FastAPI 仅作为引擎内异常与 schema 类型依赖保留，
+# 不启动任何 ASGI 进程。celery 仅用于告警通知 outbox，默认不启动 worker。
+fastapi>=0.111,<1.0
+pydantic>=2.6,<3.0
+pydantic-settings>=2.2,<3.0
+python-dotenv>=1.0
+sqlalchemy>=2.0,<3.0
+psycopg2-binary>=2.9.9
+PyYAML>=6.0
+bcrypt>=4.1
+netmiko>=4.3,<5.0
+puresnmp>=2.0,<3.0
+ntc-templates>=5.0
+textfsm>=1.1.3
+jinja2>=3.1
+openpyxl>=3.1,<4.0
+xlsxwriter>=3.1
+xhtml2pdf>=0.2.11
+reportlab>=4.0
+apscheduler>=3.10,<4.0
+croniter>=2.0
+httpx>=0.27
+ping3>=4.0.4
+boto3>=1.34,<2.0
+psutil>=5.9
+redis>=5.0
+python-docx>=1.1
+pypdf>=5.0
+pytricia>=1.2
+hvac>=2.0
+celery[redis]>=5.5,<6.0

@@ -303,6 +303,38 @@ def _build_database_config():
     raise RuntimeError(f'Unsupported database engine: {engine}')
 
 
+def _build_netops_database_config(databases):
+    """nexora 库：默认复用主库连接参数，只换库名。"""
+    default_config = databases.get('default') or {}
+    if default_config.get('ENGINE') == 'django.db.backends.postgresql':
+        config = dict(default_config)
+    else:
+        config = _postgresql_database_config(
+            _app_config_section('netops', 'database')
+        )
+    config['NAME'] = os.getenv('NETOPS_DB_NAME', 'nexora').strip() or 'nexora'
+    test_config = dict(config.get('TEST') or {})
+    test_config['NAME'] = (
+        os.getenv('NETOPS_TEST_DB_NAME', 'test_nexora').strip() or 'test_nexora'
+    )
+    config['TEST'] = test_config
+    return config
+
+
+def _postgresql_url(config):
+    from urllib.parse import quote
+
+    if config.get('ENGINE') != 'django.db.backends.postgresql':
+        return ''
+    user = quote(str(config.get('USER') or ''), safe='')
+    password = quote(str(config.get('PASSWORD') or ''), safe='')
+    auth = f'{user}:{password}@' if password else (f'{user}@' if user else '')
+    host = config.get('HOST') or 'localhost'
+    port = config.get('PORT') or '5432'
+    name = config.get('NAME') or 'nexora'
+    return f'postgresql://{auth}{host}:{port}/{name}'
+
+
 def _build_cache_config():
     section = _app_config_section('cache')
     backend = str(_setting_value(
@@ -448,6 +480,9 @@ INSTALLED_APPS = [
     'planning',
     'network',
     'datacenter',
+    'netops.core.apps.NetopsCoreConfig',
+    'netops.inventory.apps.NetopsInventoryConfig',
+    'netops.config.apps.NetopsConfigConfig',
 ]
 
 MIDDLEWARE = [
@@ -485,6 +520,41 @@ WSGI_APPLICATION = 'sxdevops.wsgi.application'
 # https://docs.djangoproject.com/en/6.0/ref/settings/#databases
 
 DATABASES = _build_database_config()
+DATABASES['netops'] = _build_netops_database_config(DATABASES)
+
+DATABASE_ROUTERS = ['netops.core.router.NetopsDatabaseRouter']
+
+# 网络运维（吸收自 NEXORA）：core 常开，inventory/config 在 Wave 1 开启。
+# 引擎只支持 PostgreSQL；MySQL/SQLite 部署自动关闭，避免菜单指向不可用功能。
+NETOPS_ENABLED = _bool_value(os.getenv('NETOPS_ENABLED'), True) and (
+    DATABASES['default'].get('ENGINE') == 'django.db.backends.postgresql'
+)
+NETOPS_MODULES = [
+    item.strip().lower()
+    for item in os.getenv('NETOPS_MODULES', 'core').split(',')
+    if item.strip()
+]
+NETOPS_SUPPORTED_POSTGRES_VERSIONS = (16, 17, 18)
+NETOPS_DATABASE_URL = os.getenv('NETOPS_DATABASE_URL', '').strip() or _postgresql_url(
+    DATABASES['netops']
+)
+# vendored 引擎在导入期读取 DATABASE_URL；Django settings 早于任何引擎模块加载。
+if NETOPS_ENABLED and NETOPS_DATABASE_URL:
+    os.environ.setdefault('DATABASE_URL', NETOPS_DATABASE_URL)
+os.environ.setdefault(
+    'CREDENTIAL_ENCRYPTION_KEY',
+    os.getenv('NETOPS_CREDENTIAL_ENCRYPTION_KEY', '').strip(),
+)
+# 表结构由 Django migration 管理；引擎内的 init_db 只能空转。
+os.environ.setdefault('NETOPS_SCHEMA_MANAGED', '1')
+os.environ.setdefault(
+    'STORAGE_LOCAL_ROOT',
+    os.getenv('NETOPS_STORAGE_ROOT', str(BASE_DIR / 'netops' / 'data' / 'storage')),
+)
+os.environ.setdefault(
+    'STORAGE_SPOOL_ROOT',
+    os.getenv('NETOPS_SPOOL_ROOT', str(BASE_DIR / 'netops' / 'data' / 'spool')),
+)
 
 # 测试结束后清理后台线程残留的 PostgreSQL 会话，避免删除测试库失败。
 TEST_RUNNER = 'sxdevops.test_runner.SxDevOpsTestRunner'
