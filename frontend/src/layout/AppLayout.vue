@@ -301,6 +301,7 @@ const menuItems = [
       { path: '/netops/service-catalog', visibilityKey: 'netops.service', title: '服务目录', icon: 'Files', permission: 'netops.service.view' },
       { path: '/netops/sla', visibilityKey: 'netops.sla', title: 'SLA 配置', icon: 'Timer', permission: 'netops.sla.view' },
       { path: '/netops/pam', visibilityKey: 'netops.pam', title: '会话审计', icon: 'Lock', permission: 'netops.pam.view' },
+      { path: '/netops/security', visibilityKey: 'netops.security', title: '账号安全', icon: 'Key', permission: 'netops.view' },
       { path: '/netops/reports', visibilityKey: 'netops.reports', title: '运行报表', icon: 'DataAnalysis', permission: 'netops.report.view' },
       { path: '/netops/platforms', visibilityKey: 'netops.platforms', title: '平台注册', icon: 'Cpu', permission: 'netops.platform.view' },
       { path: '/netops/librenms', visibilityKey: 'netops.librenms', title: 'LibreNMS 兼容', icon: 'Connection', permission: 'netops.platform.view' },

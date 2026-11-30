@@ -7,7 +7,7 @@ import io
 from django.http import FileResponse, HttpResponse, StreamingHttpResponse
 from rest_framework import status
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 
 from netops.core.audit import mirror_event
@@ -330,11 +330,22 @@ class PamJitGrantViewSet(NetopsServiceViewSet):
 
     def create(self, request):
         actor = self.netops_user()
+        data = request.data if isinstance(request.data, dict) else {}
+        mfa_verified = False
+        if data.get('break_glass'):
+            from netops.core import mfa as mfa_service
+
+            code = str(data.get('mfa_code') or '').strip()
+            if not code:
+                raise ValidationError('break-glass 授权需要提供 MFA 动态码')
+            _run(mfa_service.verify, request.user, code)
+            mfa_verified = True
         payload = _run(
             jit.create_grant,
-            request.data or {},
+            data,
             user=actor,
             is_admin=_is_netops_admin(request.user),
+            mfa_verified=mfa_verified,
         )
         mirror_event(
             request=request,

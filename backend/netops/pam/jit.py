@@ -1,9 +1,9 @@
 """Wave 7 PAM JIT 临时授权与 break-glass 复核。
 
 授权创建、校验与吊销委托给 vendored 引擎的 ``pam_audit_service``；本模块
-补充列表查询、租户回落与字段归一。break-glass 创建强制要求 MFA，而本地
-尚未接入 MFA 验证，因此接口固定传入 ``mfa_verified=False``，不会接受客户端
-自报的验证结果。
+补充列表查询、租户回落与字段归一。break-glass 创建强制要求 MFA：视图先
+用 ``netops.core.mfa`` 在服务端校验动态码，再把 ``mfa_verified=True`` 传给
+引擎；客户端自报的验证结果一律忽略。
 """
 from __future__ import annotations
 
@@ -129,7 +129,7 @@ def _action_list(value, field):
     return items
 
 
-def create_grant(payload, *, user, is_admin=False):
+def create_grant(payload, *, user, is_admin=False, mfa_verified=False):
     data = payload if isinstance(payload, dict) else {}
     actor = actor_of(user)
     subject = str(data.get('subject_user_id') or '').strip()
@@ -142,8 +142,8 @@ def create_grant(payload, *, user, is_admin=False):
         raise ValueError('scope 必须是对象')
     reason = str(data.get('reason') or '').strip()
     break_glass = bool(data.get('break_glass'))
-    if break_glass:
-        raise ValueError('break-glass 授权需要 MFA 验证，当前部署尚未接入 MFA，暂不可创建')
+    if break_glass and not mfa_verified:
+        raise PermissionError('break-glass 授权需要先通过 MFA 动态码验证')
     result = _service().create_jit_grant(
         tenant_id=tenant_of(user),
         subject_user_id=subject,
@@ -154,8 +154,8 @@ def create_grant(payload, *, user, is_admin=False):
         reason=reason,
         starts_at=data.get('starts_at') or None,
         ends_at=data.get('ends_at') or None,
-        break_glass=False,
-        mfa_verified=False,
+        break_glass=break_glass,
+        mfa_verified=bool(mfa_verified),
     )
     return result
 

@@ -371,8 +371,15 @@
         <el-form-item label="授权原因">
           <el-input v-model="jitDialog.form.reason" type="textarea" :rows="2" placeholder="说明授权目的" />
         </el-form-item>
+        <el-form-item label="break-glass">
+          <el-switch v-model="jitDialog.form.break_glass" />
+          <span class="netops-form-hint">紧急授权最长 4 小时，必须填写原因并通过 MFA 动态码验证</span>
+        </el-form-item>
+        <el-form-item v-if="jitDialog.form.break_glass" label="MFA 动态码">
+          <el-input v-model="jitDialog.form.mfa_code" maxlength="6" placeholder="输入身份验证器上的 6 位数字" />
+          <router-link class="netops-form-hint" to="/netops/security">前往账号安全启用或验证 MFA</router-link>
+        </el-form-item>
       </el-form>
-      <el-alert type="info" :closable="false" title="break-glass 授权需要 MFA，当前部署尚未接入，暂不可创建。" />
       <template #footer>
         <el-button @click="jitDialog.visible = false">取消</el-button>
         <el-button type="primary" :loading="jitDialog.saving" @click="submitJitGrant">创建</el-button>
@@ -474,6 +481,8 @@ function emptyJitForm() {
     starts_at: null,
     ends_at: null,
     reason: '',
+    break_glass: false,
+    mfa_code: '',
   }
 }
 
@@ -805,6 +814,16 @@ async function submitJitGrant() {
   const scope = {}
   const deviceIds = splitActions(form.device_ids)
   if (deviceIds.length) scope.device_ids = deviceIds
+  if (form.break_glass) {
+    if (!form.reason.trim()) {
+      ElMessage.warning('break-glass 授权必须填写原因')
+      return
+    }
+    if (!/^\d{6}$/.test(form.mfa_code.trim())) {
+      ElMessage.warning('break-glass 授权需要 6 位 MFA 动态码')
+      return
+    }
+  }
   jitDialog.saving = true
   try {
     await createPamJitGrant({
@@ -815,7 +834,8 @@ async function submitJitGrant() {
       reason: form.reason.trim(),
       starts_at: form.starts_at ? new Date(form.starts_at).toISOString() : '',
       ends_at: form.ends_at ? new Date(form.ends_at).toISOString() : '',
-      break_glass: false,
+      break_glass: form.break_glass,
+      mfa_code: form.break_glass ? form.mfa_code.trim() : '',
     })
     ElMessage.success('JIT 授权已创建')
     jitDialog.visible = false

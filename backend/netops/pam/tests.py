@@ -238,11 +238,12 @@ class PamRecordingTests(SimpleTestCase):
 
 
 class PamJitPayloadTests(SimpleTestCase):
-    def test_break_glass_requires_mfa_integration(self):
-        with self.assertRaisesMessage(ValueError, '暂不可创建'):
+    def test_break_glass_requires_server_side_mfa(self):
+        with self.assertRaisesMessage(PermissionError, 'MFA 动态码验证'):
             jit.create_grant(
                 {'break_glass': True, 'reason': 'incident', 'allowed_actions': ['show']},
                 user={'username': 'tester', 'tenant_id': ''},
+                mfa_verified=False,
             )
 
     def test_unknown_state_is_rejected_before_query(self):

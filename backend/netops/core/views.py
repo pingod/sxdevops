@@ -225,3 +225,94 @@ class NetopsStatusView(NetopsAPIView):
         from .status import build_status
 
         return Response(build_status())
+
+
+def _run_mfa(function, *args):
+    try:
+        return function(*args)
+    except Exception as exc:  # noqa: BLE001 - 统一异常边界
+        raise translate_engine_exception(exc) from exc
+
+
+def _mfa_code(request, field='code'):
+    data = request.data if isinstance(request.data, dict) else {}
+    return str(data.get(field) or '').strip()
+
+
+class NetopsMfaStatusView(NetopsAPIView):
+    """当前账号的 MFA 状态；不依赖网络运维模块开关。"""
+
+    required_permissions = ()
+
+    def get(self, request):
+        from . import mfa as mfa_service
+
+        return Response(_run_mfa(mfa_service.status, request.user))
+
+
+class NetopsMfaEnrollView(NetopsAPIView):
+    required_permissions = ()
+
+    def post(self, request):
+        from . import mfa as mfa_service
+
+        return Response(_run_mfa(mfa_service.start_enrollment, request.user))
+
+
+class NetopsMfaEnableView(NetopsAPIView):
+    required_permissions = ()
+
+    def post(self, request):
+        from netops.core.audit import mirror_event
+
+        from . import mfa as mfa_service
+
+        code = _mfa_code(request)
+        if not code:
+            raise ValidationError('请输入动态验证码')
+        payload = _run_mfa(mfa_service.enable, request.user, code)
+        mirror_event(
+            request=request,
+            action='security.mfa.enable',
+            title=f'启用 MFA {request.user.get_username()}',
+            summary='TOTP 多因素认证已启用',
+            resource_type='netops_user',
+            resource_id=request.user.get_username(),
+        )
+        return Response(payload)
+
+
+class NetopsMfaVerifyView(NetopsAPIView):
+    required_permissions = ()
+
+    def post(self, request):
+        from . import mfa as mfa_service
+
+        code = _mfa_code(request)
+        if not code:
+            raise ValidationError('请输入动态验证码')
+        return Response(_run_mfa(mfa_service.verify, request.user, code))
+
+
+class NetopsMfaDisableView(NetopsAPIView):
+    required_permissions = ()
+
+    def post(self, request):
+        from netops.core.audit import mirror_event
+
+        from . import mfa as mfa_service
+
+        code = _mfa_code(request)
+        if not code:
+            raise ValidationError('请输入动态验证码')
+        payload = _run_mfa(mfa_service.disable, request.user, code)
+        mirror_event(
+            request=request,
+            action='security.mfa.disable',
+            title=f'关闭 MFA {request.user.get_username()}',
+            summary='TOTP 多因素认证已关闭',
+            severity='warning',
+            resource_type='netops_user',
+            resource_id=request.user.get_username(),
+        )
+        return Response(payload)
