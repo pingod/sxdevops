@@ -14,6 +14,7 @@ from netops.knowledge import assistant, catalog, services, sources
 from netops.knowledge.urls import router
 from netops.knowledge.views import (
     KnowledgeBaseViewSet,
+    KnowledgeCatalogViewSet,
     KnowledgeDirectoryViewSet,
     KnowledgeDocumentViewSet,
     KnowledgeOverviewViewSet,
@@ -325,6 +326,78 @@ class KnowledgePayloadTests(SimpleTestCase):
     def test_chat_requires_message(self):
         with self.assertRaisesMessage(ValueError, 'message 不能为空'):
             assistant.chat({}, {'username': 't'})
+
+    def test_catalog_custom_model_requires_hierarchy_fields(self):
+        with self.assertRaisesMessage(ValueError, 'vendor_code 必填'):
+            catalog.create_custom_model({}, {'username': 't'})
+        with self.assertRaisesMessage(ValueError, 'model_code 必填'):
+            catalog.create_custom_model(
+                {
+                    'vendor_code': 'demo',
+                    'vendor_name': 'Demo',
+                    'family_code': 'fam',
+                    'family_name': 'Family',
+                    'series_code': 'ser',
+                    'series_name': 'Series',
+                    'display_name': 'Demo Model',
+                },
+                {'username': 't'},
+            )
+
+    def test_catalog_custom_model_passes_whitelisted_payload(self):
+        fake = mock.Mock()
+        fake.create_custom_product_model.return_value = {'product_model_id': 'm-1'}
+        payload = {
+            'vendor_code': 'demo',
+            'vendor_name': 'Demo',
+            'family_code': 'fam',
+            'family_name': 'Family',
+            'series_code': 'ser',
+            'series_name': 'Series',
+            'model_code': 'm1',
+            'display_name': 'Demo Model',
+            'status': 'active',
+            'software_scope': {'os_family': 'demo-os'},
+            'ignored': 'drop-me',
+        }
+        with mock.patch.object(catalog, '_engine', return_value=fake):
+            result = catalog.create_custom_model(payload, {'username': 't'})
+        self.assertEqual(result['product_model_id'], 'm-1')
+        passed = fake.create_custom_product_model.call_args.args[1]
+        self.assertEqual(passed['model_code'], 'm1')
+        self.assertEqual(passed['software_scope'], {'os_family': 'demo-os'})
+        self.assertNotIn('ignored', passed)
+
+    def test_catalog_custom_model_update_requires_a_field(self):
+        with self.assertRaisesMessage(ValueError, '没有可更新的字段'):
+            catalog.update_custom_model('m-1', {}, {'username': 't'})
+
+    def test_catalog_custom_model_delete_passes_reason(self):
+        fake = mock.Mock()
+        fake.delete_custom_product_model.return_value = {'product_model_id': 'm-1'}
+        with mock.patch.object(catalog, '_engine', return_value=fake):
+            catalog.delete_custom_model('m-1', {'reason': '停售'}, {'username': 't'})
+        fake.delete_custom_product_model.assert_called_once_with(
+            {'username': 't'}, 'm-1', reason='停售'
+        )
+
+    def test_catalog_custom_model_actions_need_manage_permission(self):
+        self.assertEqual(
+            KnowledgeCatalogViewSet.rbac_permissions['create'],
+            'netops.knowledge.manage',
+        )
+        self.assertEqual(
+            KnowledgeCatalogViewSet.rbac_permissions['update'],
+            'netops.knowledge.manage',
+        )
+        self.assertEqual(
+            KnowledgeCatalogViewSet.rbac_permissions['destroy'],
+            'netops.knowledge.manage',
+        )
+        self.assertEqual(
+            KnowledgeCatalogViewSet.rbac_permissions['list'],
+            'netops.knowledge.view',
+        )
 
     def test_flag_accepts_common_truthy_values(self):
         for value in ('1', 'true', 'yes', 'on', True):

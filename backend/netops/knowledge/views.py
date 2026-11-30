@@ -232,12 +232,61 @@ class KnowledgeCatalogViewSet(NetopsServiceViewSet):
         'list': 'netops.knowledge.view',
         'aliases': 'netops.knowledge.view',
         'resolve': 'netops.knowledge.view',
+        'create': 'netops.knowledge.manage',
+        'update': 'netops.knowledge.manage',
+        'partial_update': 'netops.knowledge.manage',
+        'destroy': 'netops.knowledge.manage',
     }
 
     def list(self, request):
         return Response(
             _run(catalog.list_catalog, request.query_params, self.netops_user())
         )
+
+    def create(self, request):
+        payload = _run(
+            catalog.create_custom_model, request.data or {}, self.netops_user()
+        )
+        mirror_event(
+            request=request,
+            action='knowledge.catalog.create',
+            title=f'新增产品型号 {_summary_text(payload, "display_name", "model_code", "product_model_id")}',
+            resource_type='netops_knowledge_catalog_model',
+            resource_id=str(payload.get('product_model_id') or ''),
+            resource_name=_summary_text(payload, 'display_name', 'model_code'),
+        )
+        return Response(payload, status=201)
+
+    def update(self, request, pk=None):
+        payload = _run(
+            catalog.update_custom_model, pk, request.data or {}, self.netops_user()
+        )
+        mirror_event(
+            request=request,
+            action='knowledge.catalog.update',
+            title=f'更新产品型号 {_summary_text(payload, "display_name", "model_code", "product_model_id")}',
+            resource_type='netops_knowledge_catalog_model',
+            resource_id=str(payload.get('product_model_id') or pk or ''),
+            resource_name=_summary_text(payload, 'display_name', 'model_code'),
+        )
+        return Response(payload)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    def destroy(self, request, pk=None):
+        payload = _run(
+            catalog.delete_custom_model, pk, request.query_params, self.netops_user()
+        )
+        mirror_event(
+            request=request,
+            action='knowledge.catalog.delete',
+            title=f'归档产品型号 {_summary_text(payload, "display_name", "model_code", "product_model_id")}',
+            resource_type='netops_knowledge_catalog_model',
+            resource_id=str(payload.get('product_model_id') or pk or ''),
+            resource_name=_summary_text(payload, 'display_name', 'model_code'),
+        )
+        return Response(payload)
 
     @action(detail=False, methods=['get'], url_path='aliases')
     def aliases(self, request):

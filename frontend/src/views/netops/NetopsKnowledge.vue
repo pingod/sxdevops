@@ -296,6 +296,7 @@
               <el-button type="primary" :loading="loading.catalog" @click="loadCatalog">查询</el-button>
               <el-input v-model="aliasQuery" clearable placeholder="型号别名解析，如 S5735" style="width: 220px" @keyup.enter="resolveAlias" />
               <el-button :loading="loading.alias" @click="resolveAlias">解析</el-button>
+              <el-button v-if="canManage" type="primary" plain @click="openCatalogDialog()">新建自定义型号</el-button>
             </div>
           </div>
 
@@ -341,6 +342,15 @@
             <el-table-column label="状态" width="90">
               <template #default="{ row }">
                 <el-tag size="small" :type="statusTagType(row.status)">{{ statusLabel(row.status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column v-if="canManage" label="操作" width="120" fixed="right">
+              <template #default="{ row }">
+                <template v-if="row.mutable">
+                  <el-button link type="primary" size="small" @click="openCatalogDialog(row)">编辑</el-button>
+                  <el-button link type="danger" size="small" @click="archiveCatalogModel(row)">归档</el-button>
+                </template>
+                <span v-else class="netops-device-sub">官方只读</span>
               </template>
             </el-table-column>
           </el-table>
@@ -537,6 +547,56 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="catalogDialog.visible" :title="catalogDialog.id ? '编辑自定义型号' : '新建自定义型号'" width="640px">
+      <el-form label-width="110px">
+        <el-form-item label="厂商编码" required>
+          <el-input v-model="catalogDialog.vendorCode" maxlength="64" :disabled="Boolean(catalogDialog.id)" placeholder="例如 demo-vendor" />
+        </el-form-item>
+        <el-form-item label="厂商名称" required>
+          <el-input v-model="catalogDialog.vendorName" maxlength="256" :disabled="Boolean(catalogDialog.id)" />
+        </el-form-item>
+        <el-form-item label="系列编码" required>
+          <el-input v-model="catalogDialog.familyCode" maxlength="64" :disabled="Boolean(catalogDialog.id)" placeholder="产品族编码" />
+        </el-form-item>
+        <el-form-item label="系列名称" required>
+          <el-input v-model="catalogDialog.familyName" maxlength="256" :disabled="Boolean(catalogDialog.id)" />
+        </el-form-item>
+        <el-form-item label="子系列编码" required>
+          <el-input v-model="catalogDialog.seriesCode" maxlength="64" :disabled="Boolean(catalogDialog.id)" placeholder="子系列编码" />
+        </el-form-item>
+        <el-form-item label="子系列名称" required>
+          <el-input v-model="catalogDialog.seriesName" maxlength="256" :disabled="Boolean(catalogDialog.id)" />
+        </el-form-item>
+        <el-form-item label="型号编码" required>
+          <el-input v-model="catalogDialog.modelCode" maxlength="128" :disabled="Boolean(catalogDialog.id)" />
+        </el-form-item>
+        <el-form-item label="显示名称" required>
+          <el-input v-model="catalogDialog.displayName" maxlength="256" />
+        </el-form-item>
+        <el-form-item label="状态">
+          <el-select v-model="catalogDialog.status" style="width: 100%">
+            <el-option label="草稿" value="draft" />
+            <el-option label="启用" value="active" />
+            <el-option label="停用" value="disabled" />
+            <el-option label="归档" value="archived" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="软件族">
+          <el-input v-model="catalogDialog.osFamily" maxlength="128" :disabled="Boolean(catalogDialog.id)" placeholder="software_scope.os_family" />
+        </el-form-item>
+        <el-form-item label="主版本">
+          <el-input v-model="catalogDialog.primaryVersion" maxlength="128" :disabled="Boolean(catalogDialog.id)" placeholder="software_scope.primary_version" />
+        </el-form-item>
+        <el-form-item label="说明">
+          <el-input v-model="catalogDialog.description" type="textarea" :rows="2" maxlength="4000" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="catalogDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="catalogDialog.saving" @click="saveCatalogModel">保存</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="sourceDialog.visible" title="新建知识来源" width="560px">
       <el-form label-width="110px">
         <el-form-item label="名称" required>
@@ -592,7 +652,9 @@ import {
   exportKnowledgeDocuments,
   chatKnowledgeAssistant,
   createKnowledgeConversation,
+  createKnowledgeCatalogModel,
   createKnowledgeSource,
+  deleteKnowledgeCatalogModel,
   deleteKnowledgeConversation,
   deleteKnowledgeSource,
   disableKnowledgeSource,
@@ -612,6 +674,7 @@ import {
   reindexKnowledgeDocument,
   renameKnowledgeDirectory,
   resolveKnowledgeCatalogAlias,
+  updateKnowledgeCatalogModel,
   validateKnowledgeSource,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
@@ -689,6 +752,24 @@ const sourceDialog = reactive({
   trustLevel: 'official',
   vendor: '',
   platform: '',
+})
+const catalogDialog = reactive({
+  visible: false,
+  saving: false,
+  id: '',
+  vendorCode: '',
+  vendorName: '',
+  familyCode: '',
+  familyName: '',
+  seriesCode: '',
+  seriesName: '',
+  modelCode: '',
+  displayName: '',
+  status: 'draft',
+  osFamily: '',
+  primaryVersion: '',
+  description: '',
+  updatedAt: '',
 })
 
 const detail = reactive({ visible: false, loading: false, tab: 'chunks', document: null })
@@ -873,6 +954,105 @@ async function loadCatalog() {
     catalog.total = 0
   } finally {
     loading.catalog = false
+  }
+}
+
+function openCatalogDialog(row = null) {
+  Object.assign(catalogDialog, {
+    visible: true,
+    saving: false,
+    id: row?.product_model_id || '',
+    vendorCode: row?.vendor_id || '',
+    vendorName: row?.vendor_name || '',
+    familyCode: row?.family_code || '',
+    familyName: row?.family_name || '',
+    seriesCode: row?.series_code || '',
+    seriesName: row?.series_name || '',
+    modelCode: row?.model_code || '',
+    displayName: row?.display_name || row?.model_code || '',
+    status: row?.status || 'draft',
+    osFamily: row?.software_scope?.os_family || '',
+    primaryVersion: row?.software_scope?.primary_version || '',
+    description: row?.description || '',
+    updatedAt: row?.updated_at || '',
+  })
+}
+
+async function saveCatalogModel() {
+  if (catalogDialog.id) {
+    if (!catalogDialog.displayName.trim()) {
+      ElMessage.warning('请填写显示名称')
+      return
+    }
+    const payload = {
+      display_name: catalogDialog.displayName.trim(),
+      description: catalogDialog.description.trim(),
+      status: catalogDialog.status,
+    }
+    if (catalogDialog.updatedAt) payload.expected_updated_at = catalogDialog.updatedAt
+    catalogDialog.saving = true
+    try {
+      await updateKnowledgeCatalogModel(catalogDialog.id, payload)
+      catalogDialog.visible = false
+      ElMessage.success('自定义型号已更新')
+      await loadCatalog()
+    } catch (error) {
+      // 错误提示由请求层统一处理
+    } finally {
+      catalogDialog.saving = false
+    }
+    return
+  }
+  const required = ['vendorCode', 'vendorName', 'familyCode', 'familyName', 'seriesCode', 'seriesName', 'modelCode', 'displayName']
+  if (required.some((field) => !String(catalogDialog[field] || '').trim())) {
+    ElMessage.warning('请填写厂商、系列、子系列与型号的编码和名称')
+    return
+  }
+  const softwareScope = {}
+  if (catalogDialog.osFamily.trim()) softwareScope.os_family = catalogDialog.osFamily.trim()
+  if (catalogDialog.primaryVersion.trim()) softwareScope.primary_version = catalogDialog.primaryVersion.trim()
+  const payload = {
+    vendor_code: catalogDialog.vendorCode.trim(),
+    vendor_name: catalogDialog.vendorName.trim(),
+    family_code: catalogDialog.familyCode.trim(),
+    family_name: catalogDialog.familyName.trim(),
+    series_code: catalogDialog.seriesCode.trim(),
+    series_name: catalogDialog.seriesName.trim(),
+    model_code: catalogDialog.modelCode.trim(),
+    display_name: catalogDialog.displayName.trim(),
+    status: catalogDialog.status,
+    description: catalogDialog.description.trim(),
+  }
+  if (Object.keys(softwareScope).length) payload.software_scope = softwareScope
+  catalogDialog.saving = true
+  try {
+    await createKnowledgeCatalogModel(payload)
+    catalogDialog.visible = false
+    ElMessage.success('自定义型号已创建')
+    await loadCatalog()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    catalogDialog.saving = false
+  }
+}
+
+async function archiveCatalogModel(row) {
+  try {
+    await ElMessageBox.confirm(
+      `确定归档自定义型号「${row.display_name || row.model_code}」？归档后默认列表不再展示。`,
+      '归档型号',
+      { type: 'warning' }
+    )
+  } catch (error) {
+    return
+  }
+  try {
+    await deleteKnowledgeCatalogModel(row.product_model_id)
+    ElMessage.success('型号已归档')
+    await loadCatalog()
+  } catch (error) {
+    // 错误提示由请求层统一处理
   }
 }
 
