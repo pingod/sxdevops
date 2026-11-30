@@ -113,6 +113,16 @@ class NetopsServiceViewSet(viewsets.ViewSet):
     required_write_permissions = ()
     rbac_permissions = {}
     pagination_class = NetopsPagination
+    # 波次模块开关；未启用时整组接口返回 404，而不是只隐藏前端入口。
+    netops_module = None
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if self.netops_module:
+            from netops import features
+
+            if not (settings.NETOPS_ENABLED and features.module_enabled(self.netops_module)):
+                raise NotFound(f'网络运维模块未启用: {self.netops_module}')
 
     def get_permissions(self):
         action = getattr(self, 'action', None)

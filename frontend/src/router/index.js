@@ -446,6 +446,18 @@ const routes = [
         meta: { title: '网络运维概览', icon: 'Promotion', permission: 'netops.view' },
       },
       {
+        path: 'netops/credentials',
+        name: 'NetopsCredentials',
+        component: () => import('@/views/netops/NetopsCredentials.vue'),
+        meta: { title: '网络凭据', icon: 'Key', permission: 'netops.credential.view' },
+      },
+      {
+        path: 'netops/devices',
+        name: 'NetopsDevices',
+        component: () => import('@/views/netops/NetopsDevices.vue'),
+        meta: { title: '网络设备', icon: 'Monitor', permission: 'netops.device.view' },
+      },
+      {
         path: 'network/noc',
         name: 'NetworkNoc',
         component: () => import('@/views/NetworkNoc.vue'),

@@ -273,6 +273,8 @@ const menuItems = [
     icon: 'Promotion',
     children: [
       { path: '/netops/overview', visibilityKey: 'netops.overview', title: '工作台概览', icon: 'Promotion', permission: 'netops.view' },
+      { path: '/netops/credentials', visibilityKey: 'netops.credentials', title: '网络凭据', icon: 'Key', permission: 'netops.credential.view' },
+      { path: '/netops/devices', visibilityKey: 'netops.devices', title: '网络设备', icon: 'Monitor', permission: 'netops.device.view' },
     ],
   },
   {

@@ -531,7 +531,7 @@ NETOPS_ENABLED = _bool_value(os.getenv('NETOPS_ENABLED'), True) and (
 )
 NETOPS_MODULES = [
     item.strip().lower()
-    for item in os.getenv('NETOPS_MODULES', 'core').split(',')
+    for item in os.getenv('NETOPS_MODULES', 'core,inventory').split(',')
     if item.strip()
 ]
 NETOPS_SUPPORTED_POSTGRES_VERSIONS = (16, 17, 18)

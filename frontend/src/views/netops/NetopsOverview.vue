@@ -115,8 +115,7 @@ const rows = computed(() => [
 async function load() {
   loading.value = true
   try {
-    const { data } = await getNetopsStatus()
-    status.value = data || { modules: [], database: {} }
+    status.value = (await getNetopsStatus()) || { modules: [], database: {} }
   } catch (error) {
     status.value = {
       modules: [],
