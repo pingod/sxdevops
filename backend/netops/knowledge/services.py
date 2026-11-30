@@ -22,7 +22,26 @@ DOCUMENT_STATUSES = {
     'active', 'draft', 'published', 'quarantined', 'superseded', 'disabled', 'all',
 }
 DOCUMENT_SORT_FIELDS = {'created_at', 'name', 'vendor', 'platform', 'status', 'chunk_count'}
+KNOWLEDGE_SCOPES = {'all', 'official', 'enterprise'}
 MAX_BATCH_DELETE = 100
+EXPORT_TEXT_FIELDS = (
+    ('source_type', 64),
+    ('directory_path', 500),
+    ('search', 200),
+    ('vendor', 128),
+    ('product_family', 256),
+    ('product_series', 256),
+    ('product_model', 256),
+    ('os_family', 128),
+    ('os_generation', 128),
+    ('software_train', 128),
+    ('software_release', 128),
+    ('cli_platform', 128),
+    ('document_category', 128),
+    ('feature_domain', 128),
+    ('source_trust_level', 32),
+    ('metadata_governance_status', 32),
+)
 
 
 def _service():
@@ -217,6 +236,39 @@ def document_action(doc_id, data, user):
         actor_username=str(user.get('username') or 'system'),
         confirm=_flag(data.get('confirm')),
         reason=_text(data.get('reason'), 'reason', 1024),
+    )
+
+
+def _export_service():
+    from netops.engine.ai.services.knowledge_export_service import (
+        knowledge_export_service,
+    )
+
+    return knowledge_export_service
+
+
+def _export_params(params):
+    params = params if isinstance(params, dict) else {}
+    scope = _text(params.get('knowledge_scope'), 'knowledge_scope', 32).lower()
+    if scope and scope not in KNOWLEDGE_SCOPES:
+        raise ValueError('knowledge_scope 仅支持 all / official / enterprise')
+    status = _text(params.get('status'), 'status', 32).lower() or 'active'
+    if status not in DOCUMENT_STATUSES:
+        raise ValueError('status 不在允许的文档状态范围内')
+    options = {}
+    for field, limit in EXPORT_TEXT_FIELDS:
+        options[field] = _text(params.get(field), field, limit)
+    options.update({
+        'knowledge_scope': scope or None,
+        'status': status,
+    })
+    return options
+
+
+def export_documents(params):
+    """构建租户范围内的可移植 ZIP；不含向量、ACL 与服务端身份字段。"""
+    return _export_service().build_export(
+        tenant_id=None, **_export_params(params)
     )
 
 

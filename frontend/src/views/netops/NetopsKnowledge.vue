@@ -41,6 +41,10 @@
           </el-button>
           <el-button v-if="canManage && activeTab === 'directories'" type="primary" @click="openCreateDirectory()">新建目录</el-button>
           <el-button v-if="canManage && activeTab === 'bases'" type="primary" @click="openCreateBase">新建知识库</el-button>
+          <el-button v-if="canManage && activeTab === 'documents'" :loading="exporting" @click="exportDocuments">
+            <el-icon><Download /></el-icon>
+            导出当前筛选
+          </el-button>
           <el-button
             v-if="canManage && activeTab === 'documents'"
             type="danger"
@@ -311,12 +315,13 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Reading, RefreshRight } from '@element-plus/icons-vue'
+import { Download, Reading, RefreshRight } from '@element-plus/icons-vue'
 import {
   batchDeleteKnowledgeDocuments,
   createKnowledgeBase,
   createKnowledgeDirectory,
   deleteKnowledgeDirectory,
+  exportKnowledgeDocuments,
   getKnowledgeDocument,
   getKnowledgeStats,
   listKnowledgeBases,
@@ -341,6 +346,7 @@ const statusOptions = [
 ]
 
 const activeTab = ref('documents')
+const exporting = ref(false)
 const loading = reactive({ stats: false, documents: false, directories: false, bases: false })
 
 const stats = reactive({ total_documents: 0, total_chunks: 0, total_vendors: 0, ready_indexes: 0 })
@@ -543,6 +549,33 @@ async function batchDeleteDocuments() {
     await Promise.all([loadStats(), loadDocuments()])
   } catch (error) {
     // 错误提示由请求层统一处理
+  }
+}
+
+async function exportDocuments() {
+  exporting.value = true
+  try {
+    const params = {
+      search: filters.search.trim(),
+      vendor: filters.vendor.trim(),
+      status: filters.status,
+    }
+    if (filters.sourceType) params.source_type = filters.sourceType
+    const blob = await exportKnowledgeDocuments(params)
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    const stamp = new Date().toISOString().slice(0, 10).replaceAll('-', '')
+    link.href = url
+    link.download = `knowledge-export-${stamp}.zip`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+    ElMessage.success('导出包已生成')
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    exporting.value = false
   }
 }
 

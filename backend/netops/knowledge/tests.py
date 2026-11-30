@@ -1,5 +1,6 @@
 """知识库与文档治理的单元测试（不访问 nexora 数据库）。"""
 import os
+from unittest import mock
 
 from django.apps import apps as django_apps
 from django.test import SimpleTestCase, override_settings
@@ -64,6 +65,10 @@ class KnowledgeRouteTests(SimpleTestCase):
             reverse('netops-knowledge-document-batch-delete'),
             '/api/netops/knowledge/documents/batch-delete/',
         )
+        self.assertEqual(
+            reverse('netops-knowledge-document-export'),
+            '/api/netops/knowledge/documents/export/',
+        )
 
 
 class KnowledgeFeatureTests(SimpleTestCase):
@@ -96,6 +101,10 @@ class KnowledgeFeatureTests(SimpleTestCase):
         )
         self.assertEqual(
             KnowledgeDirectoryViewSet.rbac_permissions['destroy'],
+            'netops.knowledge.manage',
+        )
+        self.assertEqual(
+            KnowledgeDocumentViewSet.rbac_permissions['export'],
             'netops.knowledge.manage',
         )
 
@@ -142,6 +151,42 @@ class KnowledgePayloadTests(SimpleTestCase):
             services.batch_delete(
                 {'doc_ids': too_many, 'confirm': True}, {'username': 't'}
             )
+
+    def test_export_params_default_to_active_and_no_scope(self):
+        options = services._export_params({'vendor': ' Acme '})
+        self.assertEqual(options['status'], 'active')
+        self.assertIsNone(options['knowledge_scope'])
+        self.assertEqual(options['vendor'], 'Acme')
+        self.assertEqual(options['search'], '')
+
+    def test_export_params_validate_scope_and_status(self):
+        self.assertEqual(
+            services._export_params({'knowledge_scope': 'OFFICIAL'})['knowledge_scope'],
+            'official',
+        )
+        with self.assertRaisesMessage(ValueError, 'knowledge_scope'):
+            services._export_params({'knowledge_scope': 'private'})
+        with self.assertRaisesMessage(ValueError, 'status'):
+            services._export_params({'status': 'archived'})
+        with self.assertRaisesMessage(ValueError, 'search'):
+            services._export_params({'search': 'x' * 201})
+
+    def test_export_documents_passes_tenant_scope_to_engine(self):
+        fake = mock.Mock()
+        fake.build_export.return_value = {
+            'content': b'zip-bytes',
+            'filename': 'knowledge.zip',
+            'document_count': 2,
+            'content_bytes': 9,
+        }
+        with mock.patch.object(services, '_export_service', return_value=fake):
+            result = services.export_documents({'vendor': 'Acme', 'status': 'all'})
+        fake.build_export.assert_called_once()
+        kwargs = fake.build_export.call_args.kwargs
+        self.assertIsNone(kwargs['tenant_id'])
+        self.assertEqual(kwargs['vendor'], 'Acme')
+        self.assertEqual(kwargs['status'], 'all')
+        self.assertEqual(result['document_count'], 2)
 
     def test_flag_accepts_common_truthy_values(self):
         for value in ('1', 'true', 'yes', 'on', True):

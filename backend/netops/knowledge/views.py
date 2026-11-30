@@ -1,6 +1,7 @@
 """知识库、目录与文档治理接口。"""
 from __future__ import annotations
 
+from django.http import HttpResponse
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
@@ -127,6 +128,7 @@ class KnowledgeDocumentViewSet(NetopsServiceViewSet):
         'impact': 'netops.knowledge.view',
         'actions': 'netops.knowledge.manage',
         'batch_delete': 'netops.knowledge.manage',
+        'export': 'netops.knowledge.manage',
     }
 
     def list(self, request):
@@ -134,6 +136,27 @@ class KnowledgeDocumentViewSet(NetopsServiceViewSet):
 
     def retrieve(self, request, pk=None):
         return Response(_run(services.get_document, pk))
+
+    @action(detail=False, methods=['get'], url_path='export')
+    def export(self, request):
+        payload = _run(services.export_documents, request.query_params)
+        document_count = int(payload.get('document_count') or 0)
+        mirror_event(
+            request=request,
+            action='knowledge.document.export',
+            title=f'导出知识文档 {document_count} 个',
+            summary=f'包体 {int(payload.get("content_bytes") or 0)} 字节，不含向量与 ACL',
+            resource_type='netops_knowledge_document',
+        )
+        response = HttpResponse(payload.get('content') or b'', content_type='application/zip')
+        response['Content-Disposition'] = f'attachment; filename="{payload.get("filename") or "knowledge-export.zip"}"'
+        response['Content-Length'] = str(len(payload.get('content') or b''))
+        response['X-Knowledge-Export-Documents'] = str(document_count)
+        response['X-Knowledge-Export-Content-Bytes'] = str(int(payload.get('content_bytes') or 0))
+        response['X-Knowledge-Export-Embeddings'] = 'false'
+        response['Cache-Control'] = 'no-store'
+        response['X-Content-Type-Options'] = 'nosniff'
+        return response
 
     @action(detail=True, methods=['get'], url_path='impact')
     def impact(self, request, pk=None):

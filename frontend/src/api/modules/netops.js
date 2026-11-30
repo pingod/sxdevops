@@ -302,3 +302,4 @@ export const getKnowledgeDocument = (id) => request.get(`/netops/knowledge/docum
 export const getKnowledgeDocumentImpact = (id) => request.get(`/netops/knowledge/documents/${id}/impact/`)
 export const performKnowledgeDocumentAction = (id, data) => request.post(`/netops/knowledge/documents/${id}/actions/`, data)
 export const batchDeleteKnowledgeDocuments = (data) => request.post('/netops/knowledge/documents/batch-delete/', data)
+export const exportKnowledgeDocuments = (params = {}) => request.get('/netops/knowledge/documents/export/', { params, responseType: 'blob' })
