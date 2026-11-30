@@ -10,7 +10,7 @@ from django.urls import reverse
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
-from netops.knowledge import catalog, services, sources
+from netops.knowledge import assistant, catalog, services, sources
 from netops.knowledge.urls import router
 from netops.knowledge.views import (
     KnowledgeBaseViewSet,
@@ -34,6 +34,8 @@ class KnowledgeRouteTests(SimpleTestCase):
                 'knowledge/reindex-jobs',
                 'knowledge/sources',
                 'knowledge/catalog',
+                'knowledge/conversations',
+                'knowledge/assistant',
             },
         )
 
@@ -100,6 +102,14 @@ class KnowledgeRouteTests(SimpleTestCase):
         self.assertEqual(
             reverse('netops-knowledge-catalog-resolve'),
             '/api/netops/knowledge/catalog/resolve/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-conversation-list'),
+            '/api/netops/knowledge/conversations/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-assistant-chat'),
+            '/api/netops/knowledge/assistant/chat/',
         )
 
 
@@ -307,6 +317,14 @@ class KnowledgePayloadTests(SimpleTestCase):
             catalog.resolve_alias(
                 {'query': 'S5735', 'limit': 100}, {'username': 't'}
             )
+
+    def test_conversation_page_size_is_bounded(self):
+        with self.assertRaisesMessage(ValueError, 'page_size'):
+            assistant.list_conversations({'page_size': '500'}, {'username': 't'})
+
+    def test_chat_requires_message(self):
+        with self.assertRaisesMessage(ValueError, 'message 不能为空'):
+            assistant.chat({}, {'username': 't'})
 
     def test_flag_accepts_common_truthy_values(self):
         for value in ('1', 'true', 'yes', 'on', True):

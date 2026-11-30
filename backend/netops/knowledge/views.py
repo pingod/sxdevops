@@ -8,7 +8,7 @@ from rest_framework.response import Response
 from netops.core.audit import mirror_event
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
-from . import catalog, services, sources
+from . import assistant, catalog, services, sources
 
 
 def _run(function, *args, **kwargs):
@@ -250,6 +250,87 @@ class KnowledgeCatalogViewSet(NetopsServiceViewSet):
         return Response(
             _run(catalog.resolve_alias, request.query_params, self.netops_user())
         )
+
+
+class KnowledgeConversationViewSet(NetopsServiceViewSet):
+    netops_module = 'knowledge'
+    rbac_permissions = {
+        'list': 'netops.knowledge.view',
+        'retrieve': 'netops.knowledge.view',
+        'create': 'netops.knowledge.manage',
+        'update': 'netops.knowledge.manage',
+        'partial_update': 'netops.knowledge.manage',
+        'destroy': 'netops.knowledge.manage',
+    }
+
+    def list(self, request):
+        return Response(
+            _run(assistant.list_conversations, request.query_params, self.netops_user())
+        )
+
+    def retrieve(self, request, pk=None):
+        return Response(
+            _run(assistant.get_conversation, pk, self.netops_user())
+        )
+
+    def create(self, request):
+        payload = _run(
+            assistant.create_conversation, request.data or {}, self.netops_user()
+        )
+        mirror_event(
+            request=request,
+            action='knowledge.assistant.conversation.create',
+            title=f'创建 AI 对话 {_summary_text(payload, "title", "id")}',
+            resource_type='netops_knowledge_conversation',
+            resource_id=str(payload.get('id') or ''),
+        )
+        return Response(payload, status=201)
+
+    def update(self, request, pk=None):
+        payload = _run(
+            assistant.rename_conversation, pk, request.data or {}, self.netops_user()
+        )
+        mirror_event(
+            request=request,
+            action='knowledge.assistant.conversation.rename',
+            title=f'重命名 AI 对话 {pk}',
+            resource_type='netops_knowledge_conversation',
+            resource_id=pk,
+        )
+        return Response(payload)
+
+    def partial_update(self, request, pk=None):
+        data = request.data or {}
+        if 'archived' in data:
+            payload = _run(
+                assistant.archive_conversation, pk, data, self.netops_user()
+            )
+        else:
+            payload = _run(
+                assistant.rename_conversation, pk, data, self.netops_user()
+            )
+        return Response(payload)
+
+    def destroy(self, request, pk=None):
+        payload = _run(assistant.delete_conversation, pk, self.netops_user())
+        mirror_event(
+            request=request,
+            action='knowledge.assistant.conversation.delete',
+            title=f'删除 AI 对话 {pk}',
+            resource_type='netops_knowledge_conversation',
+            resource_id=pk,
+        )
+        return Response({'deleted': bool(payload)})
+
+
+class KnowledgeAssistantViewSet(NetopsServiceViewSet):
+    netops_module = 'knowledge'
+    rbac_permissions = {'chat': 'netops.knowledge.manage'}
+
+    @action(detail=False, methods=['post'], url_path='chat')
+    def chat(self, request):
+        payload = _run(assistant.chat, request.data or {}, self.netops_user())
+        return Response(payload)
 
 
 class KnowledgeReindexJobViewSet(NetopsServiceViewSet):

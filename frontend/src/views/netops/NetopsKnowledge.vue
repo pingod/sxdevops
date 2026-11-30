@@ -348,6 +348,56 @@
             <span class="netops-device-sub">共 {{ catalog.total }} 个型号；目录 {{ catalog.collectionKind || '-' }}</span>
           </div>
         </el-tab-pane>
+      <el-tab-pane v-if="canManage" label="智能问答" name="assistant">
+          <div class="netops-chat-layout">
+            <div class="netops-chat-list" v-loading="loading.conversations">
+              <div class="netops-chat-list-head">
+                <span>对话</span>
+                <el-button link type="primary" size="small" @click="newConversation">新建</el-button>
+              </div>
+              <div
+                v-for="item in conversations.items"
+                :key="item.id"
+                class="netops-chat-item"
+                :class="{ 'is-active': item.id === activeConversationId }"
+                @click="openConversation(item)"
+              >
+                <span class="netops-chat-item-title">{{ item.title || '未命名对话' }}</span>
+                <span class="netops-device-sub">{{ formatTime(item.updated_at) }}</span>
+                <el-button link type="danger" size="small" @click.stop="removeConversation(item)">删除</el-button>
+              </div>
+              <el-empty v-if="!conversations.items.length" description="暂无对话" :image-size="60" />
+            </div>
+
+            <div class="netops-chat-panel">
+              <div class="netops-chat-messages" v-loading="loading.messages">
+                <el-empty v-if="!chatMessages.length" description="选择或新建对话后开始提问" :image-size="80" />
+                <div v-for="(message, index) in chatMessages" :key="index" class="netops-chat-message" :class="`is-${message.role}`">
+                  <div class="netops-chat-role">{{ message.role === 'assistant' ? '助手' : '我' }}</div>
+                  <div class="netops-chat-content">{{ message.content }}</div>
+                  <div v-if="message.citations?.length" class="netops-tag-row">
+                    <el-tag v-for="(cite, citeIndex) in message.citations" :key="citeIndex" size="small" effect="plain">
+                      {{ cite.document_name || cite.name || cite.source || '引用' }}
+                    </el-tag>
+                  </div>
+                </div>
+              </div>
+              <div class="netops-chat-input">
+                <el-input
+                  v-model="chatMessage"
+                  type="textarea"
+                  :rows="3"
+                  maxlength="8000"
+                  placeholder="描述问题，例如：S5735 如何查看接口光模块信息？"
+                />
+                <div class="netops-chat-actions">
+                  <span class="netops-device-sub">Enter 发送；未配置对话模型时由引擎返回本地降级结果。</span>
+                  <el-button type="primary" :loading="sending" :disabled="!chatMessage.trim()" @click="sendChat">发送</el-button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -540,9 +590,14 @@ import {
   createKnowledgeDirectory,
   deleteKnowledgeDirectory,
   exportKnowledgeDocuments,
+  chatKnowledgeAssistant,
+  createKnowledgeConversation,
   createKnowledgeSource,
+  deleteKnowledgeConversation,
   deleteKnowledgeSource,
   disableKnowledgeSource,
+  getKnowledgeConversation,
+  listKnowledgeConversations,
   enableKnowledgeSource,
   getKnowledgeCatalog,
   getKnowledgeDocument,
@@ -592,7 +647,17 @@ const activeTab = ref('documents')
 const exporting = ref(false)
 const importing = ref(false)
 const fileInputRef = ref(null)
-const loading = reactive({ stats: false, documents: false, directories: false, bases: false, sources: false, catalog: false, alias: false })
+const loading = reactive({
+  stats: false,
+  documents: false,
+  directories: false,
+  bases: false,
+  sources: false,
+  catalog: false,
+  alias: false,
+  conversations: false,
+  messages: false,
+})
 const reindexJob = reactive({ id: '', status: '', operation: '', processed: 0, total: 0, progress_percent: 0, errors: [] })
 let reindexTimer = null
 
@@ -610,6 +675,11 @@ const catalogSearch = ref('')
 const catalogStatus = ref('all')
 const aliasQuery = ref('')
 const aliasResult = ref([])
+const conversations = reactive({ items: [] })
+const activeConversationId = ref('')
+const chatMessages = ref([])
+const chatMessage = ref('')
+const sending = ref(false)
 const sourceDialog = reactive({
   visible: false,
   saving: false,
@@ -906,6 +976,82 @@ async function sourceAction(row, action) {
   }
 }
 
+async function loadConversations() {
+  loading.conversations = true
+  try {
+    const data = await listKnowledgeConversations({ page: 1, page_size: 50 })
+    conversations.items = Array.isArray(data?.items) ? data.items : []
+  } catch (error) {
+    conversations.items = []
+  } finally {
+    loading.conversations = false
+  }
+}
+
+async function openConversation(row) {
+  activeConversationId.value = row.id
+  loading.messages = true
+  try {
+    const data = await getKnowledgeConversation(row.id)
+    chatMessages.value = Array.isArray(data?.messages) ? data.messages : []
+  } catch (error) {
+    chatMessages.value = []
+  } finally {
+    loading.messages = false
+  }
+}
+
+async function newConversation() {
+  try {
+    const data = await createKnowledgeConversation({})
+    activeConversationId.value = data?.id || ''
+    chatMessages.value = []
+    await loadConversations()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  }
+}
+
+async function sendChat() {
+  const message = chatMessage.value.trim()
+  if (!message || sending.value) return
+  if (!activeConversationId.value) await newConversation()
+  if (!activeConversationId.value) return
+  sending.value = true
+  try {
+    await chatKnowledgeAssistant({
+      message,
+      conversation_id: activeConversationId.value,
+    })
+    chatMessage.value = ''
+    await openConversation({ id: activeConversationId.value })
+    await loadConversations()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    sending.value = false
+  }
+}
+
+async function removeConversation(row) {
+  try {
+    await ElMessageBox.confirm(`确认删除对话「${row.title || '未命名对话'}」？`, '删除对话确认', { type: 'warning' })
+  } catch (error) {
+    return
+  }
+  try {
+    await deleteKnowledgeConversation(row.id)
+    if (activeConversationId.value === row.id) {
+      activeConversationId.value = ''
+      chatMessages.value = []
+    }
+    ElMessage.success('对话已删除')
+    await loadConversations()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  }
+}
+
 async function refreshAll() {
   await Promise.all([
     loadStats(),
@@ -922,6 +1068,7 @@ function onTabChange() {
   if (activeTab.value === 'bases' && !bases.items.length) loadBases()
   if (activeTab.value === 'sources' && !sources.items.length) loadSources()
   if (activeTab.value === 'catalog' && !catalog.items.length) loadCatalog()
+  if (activeTab.value === 'assistant' && !conversations.items.length) loadConversations()
 }
 
 async function openDocument(row) {
@@ -1185,6 +1332,109 @@ onUnmounted(() => window.clearTimeout(reindexTimer))
 </script>
 
 <style scoped>
+.netops-chat-layout {
+  display: grid;
+  grid-template-columns: 250px minmax(0, 1fr);
+  gap: 16px;
+  min-height: 480px;
+}
+
+.netops-chat-list {
+  padding: 8px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 10px;
+  overflow: auto;
+}
+
+.netops-chat-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 6px 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.netops-chat-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 8px;
+  padding: 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.netops-chat-item:hover,
+.netops-chat-item.is-active {
+  background: var(--el-fill-color-light);
+}
+
+.netops-chat-item-title {
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.netops-chat-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 10px;
+}
+
+.netops-chat-messages {
+  flex: 1;
+  max-height: 440px;
+  padding: 16px;
+  overflow: auto;
+}
+
+.netops-chat-message {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.netops-chat-message.is-user {
+  align-items: flex-end;
+}
+
+.netops-chat-role {
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+}
+
+.netops-chat-content {
+  max-width: 86%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--el-fill-color-lighter);
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.netops-chat-message.is-user .netops-chat-content {
+  background: var(--el-color-primary-light-9);
+}
+
+.netops-chat-input {
+  padding: 12px;
+  border-top: 1px solid var(--el-border-color-lighter);
+}
+
+.netops-chat-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+}
+
 .netops-knowledge-job {
   margin-bottom: 12px;
 }

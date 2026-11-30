@@ -2,8 +2,10 @@
 from rest_framework.routers import DefaultRouter
 
 from .views import (
+    KnowledgeAssistantViewSet,
     KnowledgeBaseViewSet,
     KnowledgeCatalogViewSet,
+    KnowledgeConversationViewSet,
     KnowledgeDirectoryViewSet,
     KnowledgeDocumentViewSet,
     KnowledgeOverviewViewSet,
@@ -36,6 +38,14 @@ router.register(
 )
 router.register(
     'knowledge/catalog', KnowledgeCatalogViewSet, basename='netops-knowledge-catalog'
+)
+router.register(
+    'knowledge/conversations',
+    KnowledgeConversationViewSet,
+    basename='netops-knowledge-conversation',
+)
+router.register(
+    'knowledge/assistant', KnowledgeAssistantViewSet, basename='netops-knowledge-assistant'
 )
 
 urlpatterns = [*router.urls]
