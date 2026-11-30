@@ -6,7 +6,7 @@
 ``automation`` 在 Wave 5 开启（作业中心与巡检），``tickets`` 在 Wave 6 开启
 （故障工单、服务申请与 SLA），``pam`` 在 Wave 7 开启（会话审计与访问申请），
 ``reporting`` 在 Wave 8 开启（运行报表），``platforms`` 在 Wave 8 开启
-（平台注册与版本）。
+（平台注册与版本），``storage`` 在 Wave 8 开启（对象存储状态与 S3 浏览）。
 权限与菜单都按这里判定，未开启的模块既不显示菜单，也不授予权限。
 """
 from django.conf import settings
@@ -37,6 +37,7 @@ PERMISSION_MODULE_MAP = {
     'pam': 'pam',
     'report': 'reporting',
     'platform': 'platforms',
+    'storage': 'storage',
 }
 BASE_PERMISSION_SCOPES = {'view', 'operate', 'admin'}
 

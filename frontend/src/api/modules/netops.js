@@ -283,3 +283,8 @@ export const rejectPlatformRelease = (id, data = {}) => request.post(`/netops/pl
 export const publishPlatformRelease = (id) => request.post(`/netops/platforms/releases/${id}/publish/`)
 export const updatePlatformReleaseAction = (id, actionCode, data) => request.put(`/netops/platforms/releases/${id}/actions/${actionCode}/`, data)
 export const listPlatformConflicts = (params = {}) => request.get('/netops/platforms/identification-conflicts/', { params })
+
+// ── Wave 8 对象存储 ──
+export const getStorageStatus = () => request.get('/netops/storage/status/')
+export const listStorageObjects = (params = {}) => request.get('/netops/storage/objects/', { params })
+export const getStorageObjectContent = (params = {}) => request.get('/netops/storage/objects/content/', { params, responseType: 'text' })

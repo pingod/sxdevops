@@ -301,6 +301,7 @@ const menuItems = [
       { path: '/netops/pam', visibilityKey: 'netops.pam', title: '会话审计', icon: 'Lock', permission: 'netops.pam.view' },
       { path: '/netops/reports', visibilityKey: 'netops.reports', title: '运行报表', icon: 'DataAnalysis', permission: 'netops.report.view' },
       { path: '/netops/platforms', visibilityKey: 'netops.platforms', title: '平台注册', icon: 'Cpu', permission: 'netops.platform.view' },
+      { path: '/netops/storage', visibilityKey: 'netops.storage', title: '对象存储', icon: 'Coin', permission: 'netops.storage.view' },
     ],
   },
   {

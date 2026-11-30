@@ -614,6 +614,12 @@ const routes = [
         meta: { title: '平台注册', icon: 'Cpu', permission: 'netops.platform.view' },
       },
       {
+        path: 'netops/storage',
+        name: 'NetopsStorage',
+        component: () => import('@/views/netops/NetopsStorage.vue'),
+        meta: { title: '对象存储', icon: 'Coin', permission: 'netops.storage.view' },
+      },
+      {
         path: 'network/noc',
         name: 'NetworkNoc',
         component: () => import('@/views/NetworkNoc.vue'),
