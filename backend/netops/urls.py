@@ -14,4 +14,5 @@ urlpatterns = [
     path('', include('netops.platforms.urls')),
     path('', include('netops.storage.urls')),
     path('', include('netops.knowledge.urls')),
+    path('', include('netops.changeorders.urls')),
 ]

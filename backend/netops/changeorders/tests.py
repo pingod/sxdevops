@@ -1,0 +1,129 @@
+"""变更工单的单元测试（不访问 nexora 数据库）。"""
+import os
+from unittest import mock
+
+from django.apps import apps as django_apps
+from django.test import SimpleTestCase, override_settings
+from django.urls import reverse
+
+os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
+
+from netops import features
+from netops.changeorders import services
+from netops.changeorders.urls import router
+from netops.changeorders.views import ChangeOrderTemplateViewSet, ChangeOrderViewSet
+
+
+class ChangeOrderRouteTests(SimpleTestCase):
+    def test_routes_are_registered(self):
+        prefixes = {prefix for prefix, _viewset, _basename in router.registry}
+        self.assertEqual(prefixes, {'change-orders', 'change-order-templates'})
+
+    def test_app_is_installed(self):
+        config = django_apps.get_app_config('netops_changeorders')
+        self.assertEqual(config.name, 'netops.changeorders')
+
+    def test_routes_are_reversible(self):
+        self.assertEqual(reverse('netops-change-order-list'), '/api/netops/change-orders/')
+        self.assertEqual(
+            reverse('netops-change-order-summary'),
+            '/api/netops/change-orders/summary/',
+        )
+        self.assertEqual(
+            reverse('netops-change-order-transition', args=['o-1']),
+            '/api/netops/change-orders/o-1/transition/',
+        )
+        self.assertEqual(
+            reverse('netops-change-order-bookmark', args=['o-1']),
+            '/api/netops/change-orders/o-1/bookmark/',
+        )
+        self.assertEqual(
+            reverse('netops-change-order-template-list'),
+            '/api/netops/change-order-templates/',
+        )
+
+
+class ChangeOrderFeatureTests(SimpleTestCase):
+    @override_settings(NETOPS_MODULES=['core', 'changeorders'])
+    def test_permissions_follow_module_switch(self):
+        self.assertTrue(features.permission_enabled('netops.change.view'))
+        self.assertTrue(features.permission_enabled('netops.change.manage'))
+
+    @override_settings(NETOPS_MODULES=['core'])
+    def test_permissions_hidden_without_module(self):
+        self.assertFalse(features.permission_enabled('netops.change.view'))
+
+    def test_views_are_gated_by_module(self):
+        self.assertEqual(ChangeOrderViewSet.netops_module, 'changeorders')
+        self.assertEqual(ChangeOrderTemplateViewSet.netops_module, 'changeorders')
+
+    def test_permission_mapping(self):
+        self.assertEqual(
+            ChangeOrderViewSet.rbac_permissions['list'], 'netops.change.view'
+        )
+        self.assertEqual(
+            ChangeOrderViewSet.rbac_permissions['transition'],
+            'netops.change.manage',
+        )
+        self.assertEqual(
+            ChangeOrderTemplateViewSet.rbac_permissions['create'],
+            'netops.change.manage',
+        )
+
+
+class ChangeOrderPayloadTests(SimpleTestCase):
+    def test_title_is_required(self):
+        with self.assertRaisesMessage(ValueError, 'title 不能为空'):
+            services._payload({'description': 'x'})
+
+    def test_target_devices_must_be_collection(self):
+        with self.assertRaisesMessage(ValueError, 'target_devices'):
+            services._payload({'title': 'T', 'target_devices': 'd-1'})
+
+    def test_transition_rejects_unknown_status(self):
+        with self.assertRaisesMessage(ValueError, '不支持的工单状态'):
+            services.transition_order('o-1', {'status': 'done'}, {'username': 't'})
+
+    def test_transition_rejects_invalid_edge(self):
+        with mock.patch.object(
+            services, 'get_order', return_value={'id': 'o-1', 'status': 'draft'}
+        ):
+            with self.assertRaisesMessage(ValueError, '不允许的状态流转'):
+                services.transition_order(
+                    'o-1', {'status': 'approved'}, {'username': 't', 'role': 'Administrator'}
+                )
+
+    def test_transition_requires_initial_reviewer(self):
+        with mock.patch.object(
+            services, 'get_order', return_value={'id': 'o-1', 'status': 'draft'}
+        ):
+            with self.assertRaisesMessage(ValueError, '初审人'):
+                services.transition_order(
+                    'o-1', {'status': 'initial_review'}, {'username': 't'}
+                )
+
+    def test_final_approval_requires_administrator(self):
+        with mock.patch.object(
+            services,
+            'get_order',
+            return_value={'id': 'o-1', 'status': 'final_review', 'requester_id': 'u-1'},
+        ):
+            with self.assertRaisesMessage(ValueError, '管理员'):
+                services.transition_order(
+                    'o-1', {'status': 'approved'}, {'id': 'u-2', 'username': 't', 'role': 'Operator'}
+                )
+
+    def test_requester_cannot_approve_own_order(self):
+        with mock.patch.object(
+            services,
+            'get_order',
+            return_value={'id': 'o-1', 'status': 'final_review', 'requester_id': 'u-1'},
+        ):
+            with self.assertRaisesMessage(ValueError, '申请人不能审批'):
+                services.transition_order(
+                    'o-1', {'status': 'approved'}, {'id': 'u-1', 'username': 't', 'role': 'Administrator'}
+                )
+
+    def test_template_requires_name(self):
+        with self.assertRaisesMessage(ValueError, 'name 不能为空'):
+            services.create_template({}, {'username': 't'})

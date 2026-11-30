@@ -322,3 +322,13 @@ export const getKnowledgeConversation = (id) => request.get(`/netops/knowledge/c
 export const renameKnowledgeConversation = (id, data) => request.patch(`/netops/knowledge/conversations/${id}/`, data)
 export const deleteKnowledgeConversation = (id) => request.delete(`/netops/knowledge/conversations/${id}/`)
 export const chatKnowledgeAssistant = (data) => request.post('/netops/knowledge/assistant/chat/', data)
+
+// ── Wave 9 变更工单 ──
+export const listChangeOrders = (params = {}) => request.get('/netops/change-orders/', { params })
+export const getChangeOrderSummary = () => request.get('/netops/change-orders/summary/')
+export const createChangeOrder = (data) => request.post('/netops/change-orders/', data)
+export const getChangeOrder = (id) => request.get(`/netops/change-orders/${id}/`)
+export const updateChangeOrder = (id, data) => request.put(`/netops/change-orders/${id}/`, data)
+export const transitionChangeOrder = (id, data) => request.post(`/netops/change-orders/${id}/transition/`, data)
+export const deleteChangeOrder = (id) => request.delete(`/netops/change-orders/${id}/`)
+export const toggleChangeOrderBookmark = (id) => request.post(`/netops/change-orders/${id}/bookmark/`)

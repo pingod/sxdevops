@@ -148,6 +148,8 @@ PERMISSION_DEFINITIONS = [
     ('netops.storage.manage', '浏览对象存储', 'netops', '浏览 S3 对象并读取配置快照内容'),
     ('netops.knowledge.view', '查看知识库', 'netops', '查看知识库、目录、文档与分块内容'),
     ('netops.knowledge.manage', '管理知识库', 'netops', '维护知识库与目录，启用、禁用或删除文档'),
+    ('netops.change.view', '查看变更工单', 'netops', '查看网络变更工单、审批进度与模板'),
+    ('netops.change.manage', '管理变更工单', 'netops', '创建、更新、流转与删除网络变更工单'),
     ('sqlaudit.datasource.view', '查看 SQL 数据源', 'sqlaudit', '查看数据库数据源与库列表'),
     ('sqlaudit.datasource.manage', '管理 SQL 数据源', 'sqlaudit', '维护数据库数据源与测试连通性'),
     ('sqlaudit.order.view', '查看 SQL 工单', 'sqlaudit', '查看 SQL 工单与检查结果'),
@@ -254,6 +256,7 @@ BUILTIN_ROLES = [
             'netops.platform.view', 'netops.platform.manage', 'netops.platform.publish',
             'netops.storage.view', 'netops.storage.manage',
             'netops.knowledge.view', 'netops.knowledge.manage',
+            'netops.change.view', 'netops.change.manage',
         ],
     },
     {
@@ -300,6 +303,7 @@ BUILTIN_ROLES = [
             'netops.pam.view', 'netops.report.view', 'netops.platform.view',
             'netops.storage.view',
             'netops.knowledge.view',
+            'netops.change.view',
         ],
     },
     {
@@ -328,6 +332,7 @@ BUILTIN_ROLES = [
             'netops.pam.view', 'netops.report.view', 'netops.platform.view',
             'netops.storage.view',
             'netops.knowledge.view',
+            'netops.change.view',
         ],
     },
 ]

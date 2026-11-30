@@ -7,7 +7,7 @@
 （故障工单、服务申请与 SLA），``pam`` 在 Wave 7 开启（会话审计与访问申请），
 ``reporting`` 在 Wave 8 开启（运行报表），``platforms`` 在 Wave 8 开启
 （平台注册与版本），``storage`` 在 Wave 8 开启（对象存储状态与 S3 浏览），``knowledge`` 在 Wave 9
-开启（知识库、目录与文档治理）。
+开启（知识库、目录与文档治理），``changeorders`` 在 Wave 9 开启（变更工单与审批）。
 权限与菜单都按这里判定，未开启的模块既不显示菜单，也不授予权限。
 """
 from django.conf import settings
@@ -40,6 +40,7 @@ PERMISSION_MODULE_MAP = {
     'platform': 'platforms',
     'storage': 'storage',
     'knowledge': 'knowledge',
+    'change': 'changeorders',
 }
 BASE_PERMISSION_SCOPES = {'view', 'operate', 'admin'}
 

@@ -626,6 +626,12 @@ const routes = [
         meta: { title: '知识库', icon: 'Reading', permission: 'netops.knowledge.view' },
       },
       {
+        path: 'netops/change-orders',
+        name: 'NetopsChangeOrders',
+        component: () => import('@/views/netops/NetopsChangeOrders.vue'),
+        meta: { title: '变更工单', icon: 'DocumentChecked', permission: 'netops.change.view' },
+      },
+      {
         path: 'network/noc',
         name: 'NetworkNoc',
         component: () => import('@/views/NetworkNoc.vue'),

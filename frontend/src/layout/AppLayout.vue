@@ -303,6 +303,7 @@ const menuItems = [
       { path: '/netops/platforms', visibilityKey: 'netops.platforms', title: '平台注册', icon: 'Cpu', permission: 'netops.platform.view' },
       { path: '/netops/storage', visibilityKey: 'netops.storage', title: '对象存储', icon: 'Coin', permission: 'netops.storage.view' },
       { path: '/netops/knowledge', visibilityKey: 'netops.knowledge', title: '知识库', icon: 'Reading', permission: 'netops.knowledge.view' },
+      { path: '/netops/change-orders', visibilityKey: 'netops.changeorders', title: '变更工单', icon: 'DocumentChecked', permission: 'netops.change.view' },
     ],
   },
   {
