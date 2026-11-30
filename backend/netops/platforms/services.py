@@ -1,0 +1,248 @@
+"""平台注册与版本的领域服务。
+
+HTTP 层只做参数整形与权限判定，版本生命周期与设备绑定规则仍在
+vendored NEXORA ``platform_registry_service`` 中，避免绕过引擎的
+安全校验。引擎函数自行管理连接与事务，本层不重复提交。
+"""
+from __future__ import annotations
+
+import os
+import re
+
+PLATFORM_CODE_RE = re.compile(r'^[a-z][a-z0-9_]{2,63}$')
+ACTION_CODE_RE = re.compile(r'^[a-z][a-z0-9_]{2,63}$')
+
+PROFILE_FIELDS = (
+    'platform_code',
+    'name_zh',
+    'name_en',
+    'vendor',
+    'connection_driver',
+    'parser_platform',
+    'description',
+)
+CONFLICT_STATUSES = {'OPEN', 'RESOLVED', 'IGNORED'}
+RELEASE_EVENTS = {'submit', 'withdraw', 'approve', 'reject', 'publish'}
+
+
+def _registry():
+    from netops.engine.services import platform_registry_service
+
+    return platform_registry_service
+
+
+def _health():
+    from netops.engine.services import platform_registry_health_service
+
+    return platform_registry_health_service
+
+
+def _identification():
+    from netops.engine.services import platform_identification_service
+
+    return platform_identification_service
+
+
+def _text(value, field, *, max_length, required=False):
+    text = str(value or '').strip()
+    if not text:
+        if required:
+            raise ValueError(f'{field} 不能为空')
+        return ''
+    if len(text) > max_length:
+        raise ValueError(f'{field} 长度不能超过 {max_length}')
+    return text
+
+
+def profile_payload(data, *, partial=False):
+    """整形平台档案写入字段，并在触达引擎前完成基础校验。"""
+    data = data if isinstance(data, dict) else {}
+    payload = {}
+    if not partial or 'platform_code' in data:
+        code = _text(data.get('platform_code'), 'platform_code', max_length=64, required=True)
+        if not PLATFORM_CODE_RE.match(code):
+            raise ValueError('platform_code 必须以小写字母开头，仅含小写字母、数字与下划线，长度 3–64')
+        payload['platform_code'] = code
+    if not partial or 'connection_driver' in data:
+        payload['connection_driver'] = _text(
+            data.get('connection_driver'), 'connection_driver', max_length=64, required=True
+        )
+    if not partial or 'parser_platform' in data:
+        payload['parser_platform'] = _text(
+            data.get('parser_platform'), 'parser_platform', max_length=64, required=True
+        )
+    for field, limit in (
+        ('name_zh', 128),
+        ('name_en', 128),
+        ('vendor', 128),
+        ('description', 2000),
+    ):
+        if field in data:
+            payload[field] = _text(data.get(field), field, max_length=limit)
+    return payload
+
+
+def release_payload(data):
+    data = data if isinstance(data, dict) else {}
+    safety_policy = data.get('safety_policy')
+    if safety_policy is None:
+        return {'safety_policy': {'read_only': True}}
+    if not isinstance(safety_policy, dict):
+        raise ValueError('safety_policy 必须是对象')
+    return {'safety_policy': safety_policy}
+
+
+def action_payload(data):
+    data = data if isinstance(data, dict) else {}
+    command = _text(data.get('command'), 'command', max_length=512, required=True)
+    field_contract = data.get('field_contract')
+    if field_contract is None:
+        field_contract = {}
+    if not isinstance(field_contract, dict):
+        raise ValueError('field_contract 必须是对象')
+    return {'command': command, 'field_contract': field_contract}
+
+
+def reject_reason(data):
+    data = data if isinstance(data, dict) else {}
+    return _text(data.get('reason'), 'reason', max_length=2000)
+
+
+def transition_event(value):
+    event = str(value or '').strip().lower()
+    if event not in RELEASE_EVENTS:
+        raise ValueError('不支持的版本流转动作')
+    return event
+
+
+def conflict_status(value):
+    status = str(value or 'OPEN').strip().upper()
+    if status not in CONFLICT_STATUSES:
+        raise ValueError('冲突状态仅支持 OPEN / RESOLVED / IGNORED')
+    return status
+
+
+def range_hours(value):
+    try:
+        hours = int(value or 168)
+    except (TypeError, ValueError):
+        raise ValueError('range_hours 必须是整数') from None
+    if hours < 1 or hours > 720:
+        raise ValueError('range_hours 必须在 1–720 之间')
+    return hours
+
+
+def conflict_limit(value):
+    try:
+        limit = int(value or 100)
+    except (TypeError, ValueError):
+        raise ValueError('limit 必须是整数') from None
+    if limit < 1 or limit > 500:
+        raise ValueError('limit 必须在 1–500 之间')
+    return limit
+
+
+def preview_payload(data):
+    data = data if isinstance(data, dict) else {}
+    device_id = _text(data.get('device_id'), 'device_id', max_length=128, required=True)
+    action_code = _text(data.get('action_code'), 'action_code', max_length=64, required=True)
+    if not ACTION_CODE_RE.match(action_code):
+        raise ValueError('action_code 必须以小写字母开头，仅含小写字母、数字与下划线')
+    parameters = data.get('parameters')
+    if parameters is None:
+        parameters = {}
+    if not isinstance(parameters, dict):
+        raise ValueError('parameters 必须是对象')
+    return {'device_id': device_id, 'action_code': action_code, 'parameters': parameters}
+
+
+def capabilities():
+    service = _registry()
+    return {
+        'write_enabled': True,
+        'allowed_connection_drivers': sorted(service.ALLOWED_CONNECTION_DRIVERS),
+        'legacy_textfsm_fallback_enabled': os.environ.get(
+            'LEGACY_TEXTFSM_FILE_FALLBACK_ENABLED', '1'
+        ).strip().lower() in {'1', 'true', 'yes', 'on'},
+        'legacy_command_catalog_enabled': os.environ.get(
+            'LEGACY_COMMAND_CATALOG_ENABLED', '1'
+        ).strip().lower() in {'1', 'true', 'yes', 'on'},
+    }
+
+
+def list_profiles(user):
+    return _registry().list_profiles(user)
+
+
+def get_profile(profile_id, user):
+    return _registry().get_profile(profile_id, user)
+
+
+def create_profile(data, user):
+    return _registry().create_profile(profile_payload(data), user)
+
+
+def update_profile(profile_id, data, user):
+    return _registry().update_profile(
+        profile_id, profile_payload(data, partial=True), user
+    )
+
+
+def delete_profile(profile_id, user):
+    return _registry().delete_profile(profile_id, user)
+
+
+def list_release_actions(profile_id, user, release_id=None):
+    return _registry().list_release_actions(profile_id, user, release_id or None)
+
+
+def create_release(profile_id, data, user):
+    return _registry().create_release(profile_id, release_payload(data), user)
+
+
+def delete_release(release_id, user):
+    return _registry().delete_release(release_id, user)
+
+
+def update_release_action(release_id, action_code, data, user):
+    return _registry().update_release_action(
+        release_id, action_code, action_payload(data), user
+    )
+
+
+def validate_release(release_id, user):
+    return _registry().validate_release(release_id, user)
+
+
+def transition_release(release_id, event, user, reason=''):
+    return _registry().transition_release(
+        release_id, transition_event(event), user, reason=reject_reason({'reason': reason})
+    )
+
+
+def rollback_profile(profile_id, release_id, user):
+    return _registry().rollback_profile(profile_id, release_id or None, user)
+
+
+def preview_platform_migration(user):
+    return _registry().preview_platform_migration(user)
+
+
+def get_profile_health(profile_id, user, hours=168):
+    return _health().get_profile_health(profile_id, user, range_hours=hours)
+
+
+def list_identification_conflicts(user, status='OPEN', limit=100):
+    return _identification().list_identification_conflicts(
+        user, status=status, limit=limit
+    )
+
+
+def preview_platform_action(data, user):
+    payload = preview_payload(data)
+    return _registry().preview_platform_action(
+        payload['device_id'],
+        payload['action_code'],
+        user=user,
+        parameters=payload['parameters'],
+    )

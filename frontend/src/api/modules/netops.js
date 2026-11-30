@@ -262,3 +262,24 @@ export const listPamAssets = (params = {}) => request.get('/netops/pam/assets/',
 
 // ── Wave 8 运行报表 ──
 export const getReportsDashboard = (params = {}) => request.get('/netops/reports/dashboard/', { params })
+
+// ── Wave 8 平台注册与版本 ──
+export const listPlatformProfiles = () => request.get('/netops/platforms/profiles/')
+export const getPlatformProfile = (id) => request.get(`/netops/platforms/profiles/${id}/`)
+export const createPlatformProfile = (data) => request.post('/netops/platforms/profiles/', data)
+export const updatePlatformProfile = (id, data) => request.put(`/netops/platforms/profiles/${id}/`, data)
+export const deletePlatformProfile = (id) => request.delete(`/netops/platforms/profiles/${id}/`)
+export const getPlatformCapabilities = () => request.get('/netops/platforms/capabilities/')
+export const getPlatformProfileHealth = (id, params = {}) => request.get(`/netops/platforms/profiles/${id}/health/`, { params })
+export const listPlatformProfileActions = (id, params = {}) => request.get(`/netops/platforms/profiles/${id}/actions/`, { params })
+export const createPlatformRelease = (id, data = {}) => request.post(`/netops/platforms/profiles/${id}/releases/`, data)
+export const rollbackPlatformProfile = (id, data = {}) => request.post(`/netops/platforms/profiles/${id}/rollback/`, data)
+export const deletePlatformRelease = (id) => request.delete(`/netops/platforms/releases/${id}/`)
+export const validatePlatformRelease = (id) => request.post(`/netops/platforms/releases/${id}/validate/`)
+export const submitPlatformRelease = (id) => request.post(`/netops/platforms/releases/${id}/submit/`)
+export const withdrawPlatformRelease = (id) => request.post(`/netops/platforms/releases/${id}/withdraw/`)
+export const approvePlatformRelease = (id) => request.post(`/netops/platforms/releases/${id}/approve/`)
+export const rejectPlatformRelease = (id, data = {}) => request.post(`/netops/platforms/releases/${id}/reject/`, data)
+export const publishPlatformRelease = (id) => request.post(`/netops/platforms/releases/${id}/publish/`)
+export const updatePlatformReleaseAction = (id, actionCode, data) => request.put(`/netops/platforms/releases/${id}/actions/${actionCode}/`, data)
+export const listPlatformConflicts = (params = {}) => request.get('/netops/platforms/identification-conflicts/', { params })

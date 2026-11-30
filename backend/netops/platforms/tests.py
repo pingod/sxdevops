@@ -1,0 +1,151 @@
+"""平台注册与版本的单元测试（不访问 nexora 数据库）。"""
+import os
+
+from django.apps import apps as django_apps
+from django.test import SimpleTestCase, override_settings
+from django.urls import reverse
+
+# 引擎模块在导入期读取 DATABASE_URL；设置占位值不会建立连接。
+os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
+
+from netops import features
+from netops.platforms import services
+from netops.platforms.urls import router
+from netops.platforms.views import (
+    PlatformProfileViewSet,
+    PlatformRegistryViewSet,
+    PlatformReleaseViewSet,
+)
+
+
+class PlatformRouteTests(SimpleTestCase):
+    def test_wave8_platform_routes_are_registered(self):
+        prefixes = {prefix for prefix, _viewset, _basename in router.registry}
+        self.assertEqual(
+            prefixes, {'platforms', 'platforms/profiles', 'platforms/releases'}
+        )
+
+    def test_app_is_installed(self):
+        config = django_apps.get_app_config('netops_platforms')
+        self.assertEqual(config.name, 'netops.platforms')
+
+    def test_platform_routes_are_reversible(self):
+        self.assertEqual(
+            reverse('netops-platform-profile-list'),
+            '/api/netops/platforms/profiles/',
+        )
+        self.assertEqual(
+            reverse('netops-platform-profile-health', args=['p-1']),
+            '/api/netops/platforms/profiles/p-1/health/',
+        )
+        self.assertEqual(
+            reverse('netops-platform-profile-releases', args=['p-1']),
+            '/api/netops/platforms/profiles/p-1/releases/',
+        )
+        self.assertEqual(
+            reverse('netops-platform-release-publish', args=['r-1']),
+            '/api/netops/platforms/releases/r-1/publish/',
+        )
+        self.assertEqual(
+            reverse(
+                'netops-platform-release-update-action',
+                args=['r-1', 'get_cpu'],
+            ),
+            '/api/netops/platforms/releases/r-1/actions/get_cpu/',
+        )
+        self.assertEqual(
+            reverse('netops-platform-capabilities'),
+            '/api/netops/platforms/capabilities/',
+        )
+
+
+class PlatformFeatureTests(SimpleTestCase):
+    @override_settings(NETOPS_MODULES=['core', 'platforms'])
+    def test_wave8_platform_permissions_follow_module_switch(self):
+        self.assertTrue(features.permission_enabled('netops.platform.view'))
+        self.assertTrue(features.permission_enabled('netops.platform.publish'))
+
+    @override_settings(NETOPS_MODULES=['core'])
+    def test_wave8_platform_permissions_hidden_without_module(self):
+        self.assertFalse(features.permission_enabled('netops.platform.view'))
+
+    def test_views_are_gated_by_platforms_module(self):
+        for view_class in (
+            PlatformRegistryViewSet,
+            PlatformProfileViewSet,
+            PlatformReleaseViewSet,
+        ):
+            self.assertEqual(view_class.netops_module, 'platforms')
+
+    def test_release_workflow_requires_publish_permission(self):
+        self.assertEqual(
+            PlatformReleaseViewSet.rbac_permissions['publish'],
+            'netops.platform.publish',
+        )
+        self.assertEqual(
+            PlatformReleaseViewSet.rbac_permissions['submit'],
+            'netops.platform.manage',
+        )
+        self.assertEqual(
+            PlatformProfileViewSet.rbac_permissions['rollback'],
+            'netops.platform.publish',
+        )
+        self.assertEqual(
+            PlatformRegistryViewSet.rbac_permissions['action_preview'],
+            'netops.platform.manage',
+        )
+
+
+class PlatformPayloadTests(SimpleTestCase):
+    def test_profile_code_must_be_lower_snake_case(self):
+        with self.assertRaisesMessage(ValueError, 'platform_code'):
+            services.profile_payload({
+                'platform_code': 'Bad Code',
+                'connection_driver': 'ssh',
+                'parser_platform': 'ios',
+            })
+
+    def test_profile_create_requires_identity_fields(self):
+        with self.assertRaisesMessage(ValueError, 'connection_driver 不能为空'):
+            services.profile_payload({'platform_code': 'cisco_ios'})
+
+    def test_profile_partial_update_allows_single_field(self):
+        payload = services.profile_payload({'name_zh': '思科 IOS'}, partial=True)
+        self.assertEqual(payload, {'name_zh': '思科 IOS'})
+
+    def test_release_defaults_to_read_only_policy(self):
+        self.assertEqual(
+            services.release_payload({}), {'safety_policy': {'read_only': True}}
+        )
+
+    def test_release_rejects_non_object_policy(self):
+        with self.assertRaisesMessage(ValueError, 'safety_policy 必须是对象'):
+            services.release_payload({'safety_policy': ['read_only']})
+
+    def test_action_requires_command(self):
+        with self.assertRaisesMessage(ValueError, 'command 不能为空'):
+            services.action_payload({'field_contract': {}})
+
+    def test_transition_rejects_unknown_event(self):
+        with self.assertRaisesMessage(ValueError, '不支持的版本流转动作'):
+            services.transition_event('delete')
+
+    def test_conflict_status_is_normalized(self):
+        self.assertEqual(services.conflict_status('open'), 'OPEN')
+        with self.assertRaisesMessage(ValueError, '冲突状态'):
+            services.conflict_status('pending')
+
+    def test_health_and_conflict_limits_are_bounded(self):
+        self.assertEqual(services.range_hours(None), 168)
+        with self.assertRaisesMessage(ValueError, 'range_hours'):
+            services.range_hours('999')
+        self.assertEqual(services.conflict_limit(None), 100)
+        with self.assertRaisesMessage(ValueError, 'limit'):
+            services.conflict_limit('0')
+
+    def test_preview_requires_safe_action_code(self):
+        with self.assertRaisesMessage(ValueError, 'action_code'):
+            services.preview_payload({
+                'device_id': 'd-1',
+                'action_code': 'Get CPU',
+            })

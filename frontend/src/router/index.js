@@ -608,6 +608,12 @@ const routes = [
         meta: { title: '运行报表', icon: 'DataAnalysis', permission: 'netops.report.view' },
       },
       {
+        path: 'netops/platforms',
+        name: 'NetopsPlatforms',
+        component: () => import('@/views/netops/NetopsPlatforms.vue'),
+        meta: { title: '平台注册', icon: 'Cpu', permission: 'netops.platform.view' },
+      },
+      {
         path: 'network/noc',
         name: 'NetworkNoc',
         component: () => import('@/views/NetworkNoc.vue'),

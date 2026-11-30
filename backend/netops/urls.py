@@ -11,4 +11,5 @@ urlpatterns = [
     path('', include('netops.tickets.urls')),
     path('', include('netops.pam.urls')),
     path('', include('netops.reporting.urls')),
+    path('', include('netops.platforms.urls')),
 ]
