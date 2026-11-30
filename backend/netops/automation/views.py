@@ -1,4 +1,4 @@
-"""Wave 5 作业中心与巡检接口。"""
+"""Wave 5 作业中心、巡检与脚本库接口。"""
 from __future__ import annotations
 
 from rest_framework import status
@@ -11,7 +11,7 @@ from netops.core.audit import mirror_event
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 from rbac.permissions import build_rbac_permission
 
-from . import services
+from . import scripts, services
 
 
 def _run(function, *args, **kwargs):
@@ -313,5 +313,140 @@ class InspectionViewSet(NetopsServiceViewSet):
             resource_type='netops_inspection_item',
             resource_id=item_id,
             resource_name=str(payload.get('name') or ''),
+        )
+        return Response(payload)
+
+def _is_netops_admin(user):
+    from rbac.services import user_has_permissions
+
+    return bool(
+        getattr(user, 'is_superuser', False)
+        or user_has_permissions(user, ['netops.admin'])
+    )
+
+
+class ScriptViewSet(NetopsServiceViewSet):
+    """脚本库：草稿编辑、独立审批、发布与删除。"""
+
+    netops_module = 'automation'
+    rbac_permissions = {
+        'list': 'netops.script.view',
+        'retrieve': 'netops.script.view',
+        'summary': 'netops.script.view',
+        'validate': 'netops.script.manage',
+        'approvers': 'netops.script.manage',
+        'create': 'netops.script.manage',
+        'update': 'netops.script.manage',
+        'partial_update': 'netops.script.manage',
+        'destroy': 'netops.script.manage',
+        'review': 'netops.script.approve',
+    }
+
+    def list(self, request):
+        page, page_size = _paged(request)
+        payload = _run(
+            scripts.list_scripts,
+            q=request.query_params.get('q') or '',
+            platform=request.query_params.get('platform') or '',
+            category=request.query_params.get('category') or '',
+            script_type=request.query_params.get('script_type') or '',
+            status=request.query_params.get('status') or '',
+            domain=request.query_params.get('domain') or '',
+            page=page,
+            page_size=page_size,
+        )
+        return Response(payload)
+
+    def retrieve(self, request, pk=None):
+        return Response(_run(scripts.get_script, pk))
+
+    def create(self, request):
+        actor = self.netops_user()
+        payload = _run(scripts.create_script, request.data or {}, actor=actor)
+        mirror_event(
+            request=request,
+            action='script.create',
+            title=f'创建脚本 {payload.get("id")}',
+            summary=str((request.data or {}).get('name') or ''),
+            resource_type='netops_script',
+            resource_id=str(payload.get('id') or ''),
+            resource_name=str((request.data or {}).get('name') or ''),
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    def update(self, request, pk=None):
+        return self._write(request, pk, partial=False)
+
+    def partial_update(self, request, pk=None):
+        return self._write(request, pk, partial=True)
+
+    def _write(self, request, pk, *, partial):
+        actor = self.netops_user()
+        payload = _run(
+            scripts.update_script,
+            pk,
+            request.data or {},
+            actor=actor,
+            can_admin=_is_netops_admin(request.user),
+        )
+        mirror_event(
+            request=request,
+            action=f'script.{payload.get("action") or "update"}',
+            title=f'更新脚本 {pk}',
+            summary=str((request.data or {}).get('name') or ''),
+            resource_type='netops_script',
+            resource_id=str(pk),
+            resource_name=str((request.data or {}).get('name') or ''),
+        )
+        return Response(payload)
+
+    def destroy(self, request, pk=None):
+        payload = _run(
+            scripts.delete_script,
+            pk,
+            can_admin=_is_netops_admin(request.user),
+        )
+        mirror_event(
+            request=request,
+            action='script.delete',
+            title=f'删除脚本 {pk}',
+            resource_name=str(payload.get('name') or ''),
+            resource_type='netops_script',
+            resource_id=str(pk),
+            severity='warning',
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['get'])
+    def summary(self, request):
+        return Response(_run(scripts.summary))
+
+    @action(detail=False, methods=['post'])
+    def validate(self, request):
+        return Response(_run(scripts.validate_script, request.data or {}))
+
+    @action(detail=False, methods=['get'])
+    def approvers(self, request):
+        return Response(_run(scripts.list_approvers))
+
+    @action(detail=True, methods=['post'])
+    def review(self, request, pk=None):
+        actor = self.netops_user()
+        payload = _run(
+            scripts.review_script,
+            pk,
+            request.data or {},
+            actor=actor,
+            can_admin=_is_netops_admin(request.user),
+        )
+        action = payload.get('action') or 'review'
+        mirror_event(
+            request=request,
+            action=f'script.{action}',
+            title=f'{payload.get("status")} 脚本 {pk}',
+            summary=str((request.data or {}).get('reason') or ''),
+            resource_type='netops_script',
+            resource_id=str(pk),
+            severity='warning' if action == 'reject' else 'info',
         )
         return Response(payload)

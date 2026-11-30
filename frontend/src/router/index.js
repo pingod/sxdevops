@@ -578,6 +578,12 @@ const routes = [
         meta: { title: '巡检中心', icon: 'DocumentChecked', permission: 'netops.inspection.view' },
       },
       {
+        path: 'netops/scripts',
+        name: 'NetopsScripts',
+        component: () => import('@/views/netops/NetopsScripts.vue'),
+        meta: { title: '脚本库', icon: 'Document', permission: 'netops.script.view' },
+      },
+      {
         path: 'netops/tickets',
         name: 'NetopsTickets',
         component: () => import('@/views/netops/NetopsTickets.vue'),

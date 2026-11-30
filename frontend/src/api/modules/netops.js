@@ -215,6 +215,17 @@ export const createInspectionItem = (data) => request.post('/netops/automation/i
 export const updateInspectionItem = (id, data) => request.put(`/netops/automation/inspection/items/${id}/`, data)
 export const deleteInspectionItem = (id) => request.delete(`/netops/automation/inspection/items/${id}/`)
 
+// Wave 5：脚本库
+export const listAutomationScripts = (params = {}) => request.get('/netops/automation/scripts/', { params })
+export const getAutomationScriptSummary = () => request.get('/netops/automation/scripts/summary/')
+export const getAutomationScript = (id) => request.get(`/netops/automation/scripts/${id}/`)
+export const createAutomationScript = (data) => request.post('/netops/automation/scripts/', data)
+export const updateAutomationScript = (id, data) => request.put(`/netops/automation/scripts/${id}/`, data)
+export const deleteAutomationScript = (id) => request.delete(`/netops/automation/scripts/${id}/`)
+export const reviewAutomationScript = (id, data) => request.post(`/netops/automation/scripts/${id}/review/`, data)
+export const validateAutomationScript = (data) => request.post('/netops/automation/scripts/validate/', data)
+export const listAutomationScriptApprovers = () => request.get('/netops/automation/scripts/approvers/')
+
 // ── Wave 6 工单、服务申请与 SLA ──
 export const listUnifiedTickets = (params = {}) => request.get('/netops/tickets/', { params })
 export const getTicketSummary = (params = {}) => request.get('/netops/tickets/summary/', { params })

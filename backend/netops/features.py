@@ -3,7 +3,7 @@
 ``NETOPS_MODULES`` 控制哪些吸收波次对用户可见；``core`` 常开，
 ``inventory`` / ``config`` 在 Wave 1–2 开启，``monitoring`` 在 Wave 3 开启，
 ``cmdb`` / ``ipam`` 在 Wave 4 开启（对账与 IP 定位归入 ``ipam``），
-``automation`` 在 Wave 5 开启（作业中心与巡检），``tickets`` 在 Wave 6 开启
+``automation`` 在 Wave 5 开启（作业中心、巡检与脚本库），``tickets`` 在 Wave 6 开启
 （故障工单、服务申请与 SLA），``pam`` 在 Wave 7 开启（会话审计与访问申请），
 ``reporting`` 在 Wave 8 开启（运行报表），``platforms`` 在 Wave 8 开启
 （平台注册与版本），``storage`` 在 Wave 8 开启（对象存储状态与 S3 浏览），``knowledge`` 在 Wave 9
@@ -32,6 +32,7 @@ PERMISSION_MODULE_MAP = {
     'locate': 'ipam',
     'job': 'automation',
     'inspection': 'automation',
+    'script': 'automation',
     'ticket': 'tickets',
     'service': 'tickets',
     'sla': 'tickets',

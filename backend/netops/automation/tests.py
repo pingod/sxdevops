@@ -11,16 +11,18 @@ from rest_framework.test import APIRequestFactory
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
-from netops.automation import services
+from netops.automation import scripts, services
 from netops.automation.schedules import schedule_is_due
 from netops.automation.urls import router
-from netops.automation.views import InspectionViewSet, JobViewSet
+from netops.automation.views import InspectionViewSet, JobViewSet, ScriptViewSet
 
 
 class AutomationRouteTests(SimpleTestCase):
     def test_wave5_routes_are_registered(self):
         prefixes = {prefix for prefix, _viewset, _basename in router.registry}
-        self.assertEqual(prefixes, {'automation/jobs', 'automation/inspection'})
+        self.assertEqual(
+            prefixes, {'automation/jobs', 'automation/inspection', 'automation/scripts'}
+        )
 
     def test_app_is_installed(self):
         config = django_apps.get_app_config('netops_automation')
@@ -60,6 +62,27 @@ class AutomationRouteTests(SimpleTestCase):
             '/api/netops/automation/inspection/devices/device-1/history/',
         )
 
+    def test_script_routes_are_reversible(self):
+        self.assertEqual(
+            reverse('netops-script-list'), '/api/netops/automation/scripts/'
+        )
+        self.assertEqual(
+            reverse('netops-script-summary'),
+            '/api/netops/automation/scripts/summary/',
+        )
+        self.assertEqual(
+            reverse('netops-script-validate'),
+            '/api/netops/automation/scripts/validate/',
+        )
+        self.assertEqual(
+            reverse('netops-script-approvers'),
+            '/api/netops/automation/scripts/approvers/',
+        )
+        self.assertEqual(
+            reverse('netops-script-review', kwargs={'pk': 'script-1'}),
+            '/api/netops/automation/scripts/script-1/review/',
+        )
+
 
 class AutomationFeatureTests(SimpleTestCase):
     @override_settings(NETOPS_MODULES=['core', 'automation'])
@@ -68,11 +91,16 @@ class AutomationFeatureTests(SimpleTestCase):
         self.assertTrue(features.permission_enabled('netops.job.manage'))
         self.assertTrue(features.permission_enabled('netops.inspection.view'))
         self.assertTrue(features.permission_enabled('netops.inspection.manage'))
+        self.assertTrue(features.permission_enabled('netops.script.view'))
+        self.assertTrue(features.permission_enabled('netops.script.manage'))
+        self.assertTrue(features.permission_enabled('netops.script.approve'))
 
     @override_settings(NETOPS_MODULES=['core'])
     def test_wave5_permissions_hidden_without_module(self):
         self.assertFalse(features.permission_enabled('netops.job.view'))
         self.assertFalse(features.permission_enabled('netops.inspection.view'))
+        self.assertFalse(features.permission_enabled('netops.script.view'))
+        self.assertFalse(features.permission_enabled('netops.script.manage'))
         self.assertTrue(features.permission_enabled('netops.view'))
 
 
@@ -114,6 +142,28 @@ class AutomationPermissionTests(SimpleTestCase):
         self.assertEqual(
             self._codes(InspectionViewSet, 'schedule_detail', 'DELETE'),
             ('netops.inspection.manage',),
+        )
+
+    def test_script_permissions_follow_workflow_roles(self):
+        self.assertEqual(
+            self._codes(ScriptViewSet, 'list', 'GET'),
+            ('netops.script.view',),
+        )
+        self.assertEqual(
+            self._codes(ScriptViewSet, 'validate', 'POST'),
+            ('netops.script.manage',),
+        )
+        self.assertEqual(
+            self._codes(ScriptViewSet, 'create', 'POST'),
+            ('netops.script.manage',),
+        )
+        self.assertEqual(
+            self._codes(ScriptViewSet, 'destroy', 'DELETE'),
+            ('netops.script.manage',),
+        )
+        self.assertEqual(
+            self._codes(ScriptViewSet, 'review', 'POST'),
+            ('netops.script.approve',),
         )
 
     def test_inspection_item_write_requires_manage(self):
@@ -221,3 +271,76 @@ class ScheduleDueTests(SimpleTestCase):
         self.assertTrue(schedule_is_due(schedule, now))
         schedule['last_run_at'] = '2026-11-30T10:31:00+08:00'
         self.assertFalse(schedule_is_due(schedule, now))
+
+class ScriptValidationTests(SimpleTestCase):
+    def test_risk_scan_flags_high_risk_commands(self):
+        result = scripts.scan_risks('#!/bin/bash\nrm -rf /tmp/data\n')
+        self.assertEqual(result['risk_level'], 'high')
+        self.assertIn('强制递归删除文件 (rm -rf)', result['risk_findings'])
+
+    def test_risk_scan_ignores_comment_lines(self):
+        result = scripts.scan_risks('#!/bin/bash\n# rm -rf /tmp/data\necho ok\n')
+        self.assertEqual(result['risk_level'], 'low')
+        self.assertEqual(result['risk_findings'], [])
+
+    def test_risk_scan_flags_medium_risk_service_restart(self):
+        result = scripts.scan_risks('systemctl restart nginx\n')
+        self.assertEqual(result['risk_level'], 'medium')
+
+    def test_python_syntax_error_is_reported(self):
+        errors, _warnings = scripts.validate_syntax('def broken(:\n    pass\n', 'python')
+        self.assertTrue(errors)
+        self.assertIn('Python 语法错误', errors[0])
+
+    def test_shell_unclosed_if_is_reported(self):
+        errors, warnings = scripts.validate_syntax('if [ -f /tmp/x ]; then\n  echo ok\n', 'shell')
+        self.assertTrue(any('fi' in error for error in errors))
+        self.assertIn('建议在首行添加 Shebang', ' '.join(warnings))
+
+    def test_empty_cli_script_is_rejected(self):
+        errors, _warnings = scripts.validate_syntax('# only comment\n', 'cli')
+        self.assertEqual(errors, ['CLI 命令集至少需要包含一条可执行命令'])
+
+    def test_output_contract_validates_json_and_keywords(self):
+        result = scripts.validate_output(
+            '{"status": "ok"}',
+            {'format': 'json', 'must_contain': ['status']},
+        )
+        self.assertTrue(result['passed'])
+        failed = scripts.validate_output('not json', {'format': 'json'})
+        self.assertFalse(failed['passed'])
+
+    def test_validate_script_combines_syntax_and_risk(self):
+        payload = scripts.validate_script({
+            'content': '#!/bin/bash\necho ok\n',
+            'script_type': 'shell',
+        })
+        self.assertTrue(payload['valid'])
+        self.assertEqual(payload['risk_level'], 'low')
+        self.assertIsNone(payload['output_validation'])
+
+    def test_unknown_script_type_is_rejected(self):
+        with self.assertRaisesMessage(ValueError, '未知脚本类型'):
+            scripts.validate_script({'content': 'echo 1', 'script_type': 'ruby'})
+
+    def test_list_rejects_unknown_status_before_query(self):
+        with self.assertRaisesMessage(ValueError, '未知脚本状态'):
+            scripts.list_scripts(status='archived')
+
+    def test_create_requires_stable_identity(self):
+        with self.assertRaisesMessage(PermissionError, '稳定的用户身份'):
+            scripts.create_script({'id': 'demo', 'name': 'demo'}, actor={})
+
+    def test_create_rejects_invalid_identifier(self):
+        with self.assertRaisesMessage(ValueError, '仅支持英文、数字、下划线和短横线'):
+            scripts.create_script(
+                {'id': 'bad id!', 'name': 'demo'},
+                actor={'id': 'sx-tester', 'username': 'tester'},
+            )
+
+    def test_create_rejects_direct_release(self):
+        with self.assertRaisesMessage(ValueError, '必须先保存草稿或提交独立审批'):
+            scripts.create_script(
+                {'id': 'demo_script', 'name': 'demo', 'status': 'released'},
+                actor={'id': 'sx-tester', 'username': 'tester'},
+            )
