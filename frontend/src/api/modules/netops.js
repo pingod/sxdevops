@@ -288,6 +288,14 @@ export const listPlatformConflicts = (params = {}) => request.get('/netops/platf
 export const getStorageStatus = () => request.get('/netops/storage/status/')
 export const listStorageObjects = (params = {}) => request.get('/netops/storage/objects/', { params })
 export const getStorageObjectContent = (params = {}) => request.get('/netops/storage/objects/content/', { params, responseType: 'text' })
+export const listStorageProviders = () => request.get('/netops/storage/providers/')
+export const createStorageProvider = (data) => request.post('/netops/storage/providers/', data)
+export const updateStorageProvider = (id, data) => request.put(`/netops/storage/providers/${id}/`, data)
+export const deleteStorageProvider = (id) => request.delete(`/netops/storage/providers/${id}/`)
+export const testStorageProvider = (data) => request.post('/netops/storage/providers/test/', data)
+export const testSavedStorageProvider = (id) => request.post(`/netops/storage/providers/${id}/test/`)
+export const uploadStorageObject = (formData) => request.post('/netops/storage/upload/', formData, { headers: { 'Content-Type': 'multipart/form-data' } })
+export const deleteStorageObject = (data) => request.post('/netops/storage/objects/delete/', data)
 
 // ── Wave 9 知识库 ──
 export const getKnowledgeStats = () => request.get('/netops/knowledge/stats/')

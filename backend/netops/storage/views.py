@@ -32,6 +32,8 @@ class StorageViewSet(NetopsServiceViewSet):
         'status': 'netops.storage.view',
         'objects': 'netops.storage.manage',
         'content': 'netops.storage.manage',
+        'upload': 'netops.storage.manage',
+        'delete_object': 'netops.storage.manage',
     }
 
     @action(detail=False, methods=['get'])
@@ -70,3 +72,68 @@ class StorageViewSet(NetopsServiceViewSet):
                 f'attachment; filename="{payload["filename"]}"'
             )
         return response
+
+    @action(detail=False, methods=['post'])
+    def upload(self, request):
+        payload = _run(
+            services.upload_object,
+            request.data.get('provider_id') or None,
+            request.FILES.get('file'),
+            request.data.get('content_type') or '',
+            request.data.get('object_key') or '',
+        )
+        return Response(payload, status=http_status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=['post'], url_path='objects/delete')
+    def delete_object(self, request):
+        payload = _run(
+            services.delete_object,
+            request.data.get('provider_id') or None,
+            request.data.get('object_key') or '',
+        )
+        return Response(payload)
+
+
+class StorageProviderViewSet(NetopsServiceViewSet):
+    """数据库存储 Provider 的浏览与管理员维护。"""
+
+    netops_module = 'storage'
+    rbac_permissions = {
+        'list': 'netops.storage.view',
+        'retrieve': 'netops.storage.view',
+        'test_saved': 'netops.storage.manage',
+        'create': 'netops.storage.manage',
+        'update': 'netops.storage.manage',
+        'partial_update': 'netops.storage.manage',
+        'destroy': 'netops.storage.manage',
+        'test': 'netops.storage.manage',
+    }
+
+    def list(self, request):
+        return Response(_run(services.list_providers))
+
+    def retrieve(self, request, pk=None):
+        return Response(_run(services.get_provider, pk))
+
+    def create(self, request):
+        return Response(
+            _run(services.create_provider, request.data or {}),
+            status=http_status.HTTP_201_CREATED,
+        )
+
+    def update(self, request, pk=None):
+        return Response(_run(services.update_provider, pk, request.data or {}))
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    def destroy(self, request, pk=None):
+        return Response(_run(services.delete_provider, pk))
+
+    @action(detail=False, methods=['post'])
+    def test(self, request):
+        return Response(_run(services.test_provider, request.data or {}))
+
+    @action(detail=True, methods=['post'], url_path='test')
+    def test_saved(self, request, pk=None):
+        return Response(_run(services.test_saved_provider, pk))

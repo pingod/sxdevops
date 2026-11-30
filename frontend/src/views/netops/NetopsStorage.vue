@@ -74,6 +74,61 @@
       </div>
     </div>
 
+    <div v-if="canManage" class="workbench-card release-content-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
+          <span class="toolbar-title">Provider 配置</span>
+          <span class="toolbar-desc">S3 凭据加密保存，接口只返回掩码；被对象引用的 Provider 不能修改连接参数或删除。</span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-button :loading="providers.loading" @click="loadProviders">刷新</el-button>
+          <el-button type="primary" @click="openProviderDialog()">新建 Provider</el-button>
+        </div>
+      </div>
+      <el-table v-loading="providers.loading" :data="providers.items" size="small" empty-text="尚未配置数据库存储 Provider">
+        <el-table-column label="名称" min-width="180">
+          <template #default="{ row }">
+            <div class="netops-device-cell">
+              <span class="netops-device-name">
+                {{ row.name }}
+                <el-tag v-if="row.is_default" size="small" type="success">默认</el-tag>
+              </span>
+              <span class="netops-device-sub">{{ row.id === 'environment' ? '环境变量内置' : row.id }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="Endpoint / Bucket" min-width="240">
+          <template #default="{ row }">
+            <span>{{ row.endpoint_url }}</span>
+            <span class="netops-device-sub">{{ row.bucket }} · {{ row.region }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="凭据" width="160">
+          <template #default="{ row }">
+            <span>{{ row.access_key_id_masked || '未配置' }}</span>
+            <span class="netops-device-sub">{{ row.has_secret_key ? 'Secret 已保存' : '无 Secret' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="来源" width="100">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.source === 'environment' ? 'info' : 'primary'">
+              {{ row.source === 'environment' ? '环境' : '数据库' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="更新时间" min-width="160">
+          <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="190" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" :loading="providers.testingId === row.id" @click="testProvider(row)">测试</el-button>
+            <el-button v-if="row.source !== 'environment'" link type="primary" size="small" @click="openProviderDialog(row)">编辑</el-button>
+            <el-button v-if="row.source !== 'environment'" link type="danger" size="small" @click="removeProvider(row)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+
     <div v-if="canManage" class="workbench-card release-content-card netops-storage-browser">
       <div class="section-toolbar">
         <div class="toolbar-head">
@@ -93,8 +148,11 @@
       <template v-else>
         <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
           <div class="workbench-toolbar-left">
-            <el-input v-model="browser.prefix" clearable placeholder="对象前缀，如 configs/" style="width: 280px" @keyup.enter="resetBrowse" />
-            <el-select v-model="browser.pageSize" style="width: 120px">
+            <el-input v-model="browser.prefix" clearable placeholder="对象前缀，如 configs/" style="width: 240px" @keyup.enter="resetBrowse" />
+            <el-select v-model="browser.providerId" clearable placeholder="默认 Provider" style="width: 190px" @change="resetBrowse">
+              <el-option v-for="item in providers.items" :key="item.id" :label="item.name" :value="item.id" />
+            </el-select>
+            <el-select v-model="browser.pageSize" style="width: 110px">
               <el-option label="50 条" :value="50" />
               <el-option label="100 条" :value="100" />
               <el-option label="200 条" :value="200" />
@@ -102,6 +160,7 @@
             <el-button type="primary" :loading="browser.loading" @click="resetBrowse">浏览</el-button>
             <el-button :disabled="!browser.history.length" @click="prevPage">上一页</el-button>
             <el-button :disabled="!browser.nextToken" @click="nextPage">下一页</el-button>
+            <el-button @click="openUploadDialog">上传对象</el-button>
           </div>
         </div>
 
@@ -128,10 +187,11 @@
           <el-table-column label="更新时间" min-width="170">
             <template #default="{ row }">{{ formatTime(row.last_modified) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="150" fixed="right">
+          <el-table-column label="操作" width="190" fixed="right">
             <template #default="{ row }">
               <el-button link type="primary" size="small" @click="viewObject(row)">查看</el-button>
               <el-button link type="primary" size="small" @click="downloadObject(row)">下载</el-button>
+              <el-button link type="danger" size="small" @click="removeObject(row)">删除</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -139,6 +199,73 @@
         <div v-if="browser.truncated" class="netops-storage-more">当前页已截断，可继续翻页或缩小前缀。</div>
       </template>
     </div>
+
+    <el-dialog v-model="providerDialog.visible" :title="providerDialog.id ? '编辑存储 Provider' : '新建存储 Provider'" width="620px">
+      <el-form label-width="120px">
+        <el-form-item label="名称" required>
+          <el-input v-model="providerDialog.name" maxlength="128" placeholder="例如 prod-minio" />
+        </el-form-item>
+        <el-form-item label="Endpoint" required>
+          <el-input v-model="providerDialog.endpointUrl" maxlength="2048" placeholder="https://s3.example.com" />
+        </el-form-item>
+        <el-form-item label="Bucket" required>
+          <el-input v-model="providerDialog.bucket" maxlength="255" placeholder="netops-backup" />
+        </el-form-item>
+        <el-form-item label="Region">
+          <el-input v-model="providerDialog.region" maxlength="128" placeholder="us-east-1" />
+        </el-form-item>
+        <el-form-item label="Access Key">
+          <el-input v-model="providerDialog.accessKey" maxlength="512" autocomplete="off" :placeholder="providerDialog.id ? '留空保持原凭据' : '必填'" />
+        </el-form-item>
+        <el-form-item label="Secret Key">
+          <el-input v-model="providerDialog.secretKey" type="password" show-password autocomplete="new-password" :placeholder="providerDialog.id ? '留空保持原凭据' : '必填'" />
+        </el-form-item>
+        <el-form-item label="选项">
+          <el-checkbox v-model="providerDialog.forcePathStyle">Path-style 访问</el-checkbox>
+          <el-checkbox v-model="providerDialog.verifyTls">校验 TLS</el-checkbox>
+          <el-checkbox v-model="providerDialog.isDefault">设为默认</el-checkbox>
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="providerDialog.notes" type="textarea" :rows="2" maxlength="2000" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="providerDialog.visible = false">取消</el-button>
+        <el-button :loading="providerDialog.testing" @click="testProviderDraft">测试连接</el-button>
+        <el-button type="primary" :loading="providerDialog.saving" @click="saveProvider">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="uploadDialog.visible" title="上传对象" width="520px">
+      <el-form label-width="90px">
+        <el-form-item label="Provider">
+          <el-select v-model="uploadDialog.providerId" clearable placeholder="默认 Provider" style="width: 100%">
+            <el-option v-for="item in providers.items" :key="item.id" :label="item.name" :value="item.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="文件">
+          <el-upload
+            ref="uploadRef"
+            :auto-upload="false"
+            :limit="1"
+            :on-change="onUploadChange"
+            :on-remove="onUploadRemove"
+          >
+            <el-button>选择文件</el-button>
+            <template #tip>
+              <div class="el-upload__tip">对象键取文件名；同名对象会被覆盖，单文件不超过 100 MB。</div>
+            </template>
+          </el-upload>
+        </el-form-item>
+        <el-form-item label="前缀">
+          <el-input v-model="uploadDialog.prefix" clearable placeholder="可选；当前为浏览器前缀" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="uploadDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="uploadDialog.uploading" :disabled="!uploadDialog.file" @click="submitUpload">上传</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="contentDialog.visible" :title="contentDialog.title" width="72%">
       <div v-loading="contentDialog.loading">
@@ -154,13 +281,21 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive } from 'vue'
-import { ElMessage } from 'element-plus'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { Coin, RefreshRight } from '@element-plus/icons-vue'
 import {
+  createStorageProvider,
+  deleteStorageObject,
+  deleteStorageProvider,
   getStorageObjectContent,
   getStorageStatus,
   listStorageObjects,
+  listStorageProviders,
+  testSavedStorageProvider,
+  testStorageProvider,
+  updateStorageProvider,
+  uploadStorageObject,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
 
@@ -183,6 +318,7 @@ const status = reactive({
 })
 const browser = reactive({
   prefix: '',
+  providerId: '',
   pageSize: 100,
   items: [],
   folders: [],
@@ -191,6 +327,31 @@ const browser = reactive({
   truncated: false,
   loading: false,
 })
+const providers = reactive({ items: [], loading: false, testingId: '' })
+const providerDialog = reactive({
+  visible: false,
+  saving: false,
+  testing: false,
+  id: '',
+  name: '',
+  endpointUrl: '',
+  bucket: '',
+  region: 'us-east-1',
+  accessKey: '',
+  secretKey: '',
+  forcePathStyle: true,
+  verifyTls: true,
+  isDefault: false,
+  notes: '',
+})
+const uploadDialog = reactive({
+  visible: false,
+  uploading: false,
+  providerId: '',
+  prefix: '',
+  file: null,
+})
+const uploadRef = ref(null)
 const contentDialog = reactive({
   visible: false,
   loading: false,
@@ -211,6 +372,185 @@ function formatSize(value) {
   if (size >= 1024 * 1024) return `${(size / 1024 / 1024).toFixed(2)} MB`
   if (size >= 1024) return `${(size / 1024).toFixed(1)} KB`
   return `${size} B`
+}
+
+async function loadProviders() {
+  if (!canManage.value) return
+  providers.loading = true
+  try {
+    const data = await listStorageProviders()
+    providers.items = Array.isArray(data?.items) ? data.items : []
+  } catch (error) {
+    providers.items = []
+  } finally {
+    providers.loading = false
+  }
+}
+
+function providerPayload() {
+  const payload = {
+    name: providerDialog.name.trim(),
+    backend: 's3',
+    endpoint_url: providerDialog.endpointUrl.trim(),
+    bucket: providerDialog.bucket.trim(),
+    region: providerDialog.region.trim() || 'us-east-1',
+    force_path_style: providerDialog.forcePathStyle,
+    verify_tls: providerDialog.verifyTls,
+    is_default: providerDialog.isDefault,
+    notes: providerDialog.notes.trim(),
+  }
+  if (providerDialog.accessKey.trim()) payload.access_key_id = providerDialog.accessKey.trim()
+  if (providerDialog.secretKey.trim()) payload.secret_access_key = providerDialog.secretKey.trim()
+  return payload
+}
+
+function openProviderDialog(row = null) {
+  Object.assign(providerDialog, {
+    visible: true,
+    saving: false,
+    testing: false,
+    id: row?.id || '',
+    name: row?.name || '',
+    endpointUrl: row?.endpoint_url || '',
+    bucket: row?.bucket || '',
+    region: row?.region || 'us-east-1',
+    accessKey: '',
+    secretKey: '',
+    forcePathStyle: row ? Boolean(row.force_path_style) : true,
+    verifyTls: row ? Boolean(row.verify_tls) : true,
+    isDefault: row ? Boolean(row.is_default) : false,
+    notes: row?.notes || '',
+  })
+}
+
+async function testProviderDraft() {
+  const payload = providerPayload()
+  if (!payload.name || !payload.endpoint_url || !payload.bucket) {
+    ElMessage.warning('请先填写名称、Endpoint 与 Bucket')
+    return
+  }
+  providerDialog.testing = true
+  try {
+    const result = providerDialog.id && !payload.access_key_id && !payload.secret_access_key
+      ? await testSavedStorageProvider(providerDialog.id)
+      : await testStorageProvider(payload)
+    if (result?.ok) ElMessage.success(result.message || '连接正常')
+    else ElMessage.warning(result?.message || '连接不可用')
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    providerDialog.testing = false
+  }
+}
+
+async function saveProvider() {
+  const payload = providerPayload()
+  if (!payload.name || !payload.endpoint_url || !payload.bucket) {
+    ElMessage.warning('请填写名称、Endpoint 与 Bucket')
+    return
+  }
+  if (!providerDialog.id && (!payload.access_key_id || !payload.secret_access_key)) {
+    ElMessage.warning('新建 Provider 必须填写 Access Key 与 Secret Key')
+    return
+  }
+  providerDialog.saving = true
+  try {
+    if (providerDialog.id) await updateStorageProvider(providerDialog.id, payload)
+    else await createStorageProvider(payload)
+    providerDialog.visible = false
+    ElMessage.success('存储 Provider 已保存')
+    await Promise.all([loadProviders(), loadStatus()])
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    providerDialog.saving = false
+  }
+}
+
+async function testProvider(row) {
+  providers.testingId = row.id
+  try {
+    const result = await testSavedStorageProvider(row.id)
+    if (result?.ok) ElMessage.success(result.message || '连接正常')
+    else ElMessage.warning(result?.message || '连接不可用')
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    providers.testingId = ''
+  }
+}
+
+async function removeProvider(row) {
+  try {
+    await ElMessageBox.confirm(`确定删除存储 Provider「${row.name}」？`, '删除 Provider', { type: 'warning' })
+  } catch (error) {
+    return
+  }
+  try {
+    await deleteStorageProvider(row.id)
+    ElMessage.success('已删除')
+    await Promise.all([loadProviders(), loadStatus()])
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  }
+}
+
+function openUploadDialog() {
+  uploadDialog.visible = true
+  uploadDialog.uploading = false
+  uploadDialog.providerId = browser.providerId
+  uploadDialog.prefix = browser.prefix
+  uploadDialog.file = null
+  if (uploadRef.value) uploadRef.value.clearFiles()
+}
+
+function onUploadChange(file) {
+  uploadDialog.file = file?.raw || null
+}
+
+function onUploadRemove() {
+  uploadDialog.file = null
+}
+
+async function submitUpload() {
+  if (!uploadDialog.file) {
+    ElMessage.warning('请选择要上传的文件')
+    return
+  }
+  const form = new FormData()
+  form.append('file', uploadDialog.file)
+  if (uploadDialog.providerId) form.append('provider_id', uploadDialog.providerId)
+  const prefix = uploadDialog.prefix.trim().replace(/\/+$/, '')
+  if (prefix) form.append('object_key', `${prefix}/${uploadDialog.file.name}`)
+  uploadDialog.uploading = true
+  try {
+    const result = await uploadStorageObject(form)
+    ElMessage.success(result?.overwritten ? '上传完成，已覆盖同名对象' : '上传完成')
+    uploadDialog.visible = false
+    resetBrowse()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    uploadDialog.uploading = false
+  }
+}
+
+async function removeObject(row) {
+  try {
+    await ElMessageBox.confirm(`确定删除对象 ${row.object_key}？此操作不可恢复。`, '删除对象', { type: 'warning' })
+  } catch (error) {
+    return
+  }
+  try {
+    await deleteStorageObject({
+      provider_id: browser.providerId || undefined,
+      object_key: row.object_key,
+    })
+    ElMessage.success('对象已删除')
+    loadObjects('')
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  }
 }
 
 async function loadStatus() {
@@ -246,6 +586,7 @@ async function loadObjects(token) {
       delimiter: '/',
       page_size: browser.pageSize,
     }
+    if (browser.providerId) params.provider_id = browser.providerId
     if (token) params.continuation_token = token
     const data = await listStorageObjects(params)
     browser.items = Array.isArray(data?.items) ? data.items : []
@@ -283,7 +624,8 @@ function enterFolder(folder) {
 
 async function fetchContent(row) {
   const params = { object_key: row.object_key }
-  if (status.effective_default_id) params.provider_id = status.effective_default_id
+  const providerId = browser.providerId || status.effective_default_id
+  if (providerId) params.provider_id = providerId
   return getStorageObjectContent(params)
 }
 
@@ -333,7 +675,10 @@ async function copyContent() {
   }
 }
 
-onMounted(loadStatus)
+onMounted(async () => {
+  if (canManage.value) await loadProviders()
+  await loadStatus()
+})
 </script>
 
 <style scoped>

@@ -11,13 +11,13 @@ os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 from netops import features
 from netops.storage import services
 from netops.storage.urls import router
-from netops.storage.views import StorageViewSet
+from netops.storage.views import StorageProviderViewSet, StorageViewSet
 
 
 class StorageRouteTests(SimpleTestCase):
     def test_wave8_storage_routes_are_registered(self):
         prefixes = {prefix for prefix, _viewset, _basename in router.registry}
-        self.assertEqual(prefixes, {'storage'})
+        self.assertEqual(prefixes, {'storage', 'storage/providers'})
 
     def test_app_is_installed(self):
         config = django_apps.get_app_config('netops_storage')
@@ -33,6 +33,28 @@ class StorageRouteTests(SimpleTestCase):
         self.assertEqual(
             reverse('netops-storage-content'),
             '/api/netops/storage/objects/content/',
+        )
+        self.assertEqual(
+            reverse('netops-storage-upload'), '/api/netops/storage/upload/'
+        )
+        self.assertEqual(
+            reverse('netops-storage-delete-object'),
+            '/api/netops/storage/objects/delete/',
+        )
+        self.assertEqual(
+            reverse('netops-storage-provider-list'),
+            '/api/netops/storage/providers/',
+        )
+        self.assertEqual(
+            reverse('netops-storage-provider-test'),
+            '/api/netops/storage/providers/test/',
+        )
+        self.assertEqual(
+            reverse(
+                'netops-storage-provider-test-saved',
+                kwargs={'pk': 'provider-1'},
+            ),
+            '/api/netops/storage/providers/provider-1/test/',
         )
 
 
@@ -57,6 +79,29 @@ class StorageFeatureTests(SimpleTestCase):
         self.assertEqual(
             StorageViewSet.rbac_permissions['content'], 'netops.storage.manage'
         )
+        self.assertEqual(
+            StorageViewSet.rbac_permissions['upload'], 'netops.storage.manage'
+        )
+        self.assertEqual(
+            StorageViewSet.rbac_permissions['delete_object'], 'netops.storage.manage'
+        )
+
+    def test_provider_view_is_gated_by_storage_module(self):
+        self.assertEqual(StorageProviderViewSet.netops_module, 'storage')
+        self.assertEqual(
+            StorageProviderViewSet.rbac_permissions['list'], 'netops.storage.view'
+        )
+        self.assertEqual(
+            StorageProviderViewSet.rbac_permissions['retrieve'],
+            'netops.storage.view',
+        )
+        for action in (
+            'create', 'update', 'partial_update', 'destroy', 'test', 'test_saved'
+        ):
+            self.assertEqual(
+                StorageProviderViewSet.rbac_permissions[action],
+                'netops.storage.manage',
+            )
 
 
 class StoragePayloadTests(SimpleTestCase):
@@ -82,3 +127,87 @@ class StoragePayloadTests(SimpleTestCase):
             'Router_A.cfg',
         )
         self.assertEqual(services._download_filename('x'), 'x.cfg')
+
+
+class StorageProviderPayloadTests(SimpleTestCase):
+    def _payload(self, **overrides):
+        payload = {
+            'name': 'prod-s3',
+            'backend': 's3',
+            'endpoint_url': 'https://s3.example.com',
+            'bucket': 'netops-backup',
+            'region': 'us-east-1',
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_valid_payload_gets_safe_defaults(self):
+        values = services._validate_provider(self._payload())
+        self.assertEqual(values['backend'], 's3')
+        self.assertTrue(values['force_path_style'])
+        self.assertTrue(values['verify_tls'])
+        self.assertFalse(values['is_default'])
+
+    def test_endpoint_with_credentials_is_rejected(self):
+        with self.assertRaisesMessage(ValueError, 'endpoint_url'):
+            services._validate_provider(
+                self._payload(endpoint_url='https://demo:demo@shost.example.com')
+            )
+
+    def test_non_http_endpoint_is_rejected(self):
+        with self.assertRaisesMessage(ValueError, 'endpoint_url'):
+            services._validate_provider(self._payload(endpoint_url='ftp://s3.example.com'))
+
+    def test_invalid_bucket_is_rejected(self):
+        with self.assertRaisesMessage(ValueError, 'bucket'):
+            services._validate_provider(self._payload(bucket='a'))
+
+    def test_non_s3_backend_is_rejected(self):
+        with self.assertRaisesMessage(ValueError, 's3'):
+            services._validate_provider(self._payload(backend='local'))
+
+    def test_boolean_fields_accept_string_forms(self):
+        values = services._validate_provider(
+            self._payload(force_path_style='false', verify_tls='true')
+        )
+        self.assertFalse(values['force_path_style'])
+        self.assertTrue(values['verify_tls'])
+        with self.assertRaisesMessage(ValueError, 'force_path_style'):
+            services._validate_provider(self._payload(force_path_style='maybe'))
+
+    def test_unsaved_provider_test_requires_credentials(self):
+        with self.assertRaisesMessage(ValueError, 'Access Key'):
+            services.test_provider(self._payload())
+
+    def test_upload_requires_a_file(self):
+        with self.assertRaisesMessage(ValueError, '请选择要上传的文件'):
+            services.upload_object(None, None)
+
+    def test_upload_rejects_empty_and_oversized_files(self):
+        class FakeUpload:
+            name = 'x.bin'
+
+            def __init__(self, size):
+                self.size = size
+
+        with self.assertRaisesMessage(ValueError, '文件为空'):
+            services.upload_object(None, FakeUpload(0))
+        with self.assertRaisesMessage(ValueError, '100 MB'):
+            services.upload_object(None, FakeUpload(services.UPLOAD_MAX_BYTES + 1))
+
+    def test_delete_object_requires_a_key(self):
+        with self.assertRaisesMessage(ValueError, 'object_key'):
+            services.delete_object(None, '')
+
+    def test_builtin_provider_cannot_be_mutated(self):
+        with self.assertRaisesMessage(ValueError, '内置'):
+            services.update_provider('environment', {})
+        with self.assertRaisesMessage(ValueError, '内置'):
+            services.delete_provider('environment')
+
+    def test_access_key_is_masked(self):
+        self.assertEqual(services._mask_access_key(''), '')
+        self.assertEqual(services._mask_access_key('short'), '••••••••')
+        masked = services._mask_access_key('AKIAABCDEF0123456789')
+        self.assertTrue(masked.startswith('AKIA'))
+        self.assertNotIn('12345678', masked)
