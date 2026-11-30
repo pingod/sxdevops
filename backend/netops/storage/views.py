@@ -94,6 +94,31 @@ class StorageViewSet(NetopsServiceViewSet):
         return Response(payload)
 
 
+class StorageUsageViewSet(NetopsServiceViewSet):
+    """存储用途路由（配置备份、PAM 录像）。"""
+
+    netops_module = 'storage'
+    rbac_permissions = {
+        'list': 'netops.storage.view',
+        'update': 'netops.storage.manage',
+        'partial_update': 'netops.storage.manage',
+        'test': 'netops.storage.manage',
+    }
+
+    def list(self, request):
+        return Response(_run(services.list_usages))
+
+    def update(self, request, pk=None):
+        return Response(_run(services.save_usage, pk, request.data or {}))
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    @action(detail=True, methods=['post'])
+    def test(self, request, pk=None):
+        return Response(_run(services.test_usage, pk, request.data or {}))
+
+
 class StorageProviderViewSet(NetopsServiceViewSet):
     """数据库存储 Provider 的浏览与管理员维护。"""
 

@@ -11,13 +11,17 @@ os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 from netops import features
 from netops.storage import services
 from netops.storage.urls import router
-from netops.storage.views import StorageProviderViewSet, StorageViewSet
+from netops.storage.views import (
+    StorageProviderViewSet,
+    StorageUsageViewSet,
+    StorageViewSet,
+)
 
 
 class StorageRouteTests(SimpleTestCase):
     def test_wave8_storage_routes_are_registered(self):
         prefixes = {prefix for prefix, _viewset, _basename in router.registry}
-        self.assertEqual(prefixes, {'storage', 'storage/providers'})
+        self.assertEqual(prefixes, {'storage', 'storage/providers', 'storage/usages'})
 
     def test_app_is_installed(self):
         config = django_apps.get_app_config('netops_storage')
@@ -48,6 +52,14 @@ class StorageRouteTests(SimpleTestCase):
         self.assertEqual(
             reverse('netops-storage-provider-test'),
             '/api/netops/storage/providers/test/',
+        )
+        self.assertEqual(
+            reverse('netops-storage-usage-list'),
+            '/api/netops/storage/usages/',
+        )
+        self.assertEqual(
+            reverse('netops-storage-usage-test', kwargs={'pk': 'config_backup'}),
+            '/api/netops/storage/usages/config_backup/test/',
         )
         self.assertEqual(
             reverse(
@@ -211,3 +223,49 @@ class StorageProviderPayloadTests(SimpleTestCase):
         masked = services._mask_access_key('AKIAABCDEF0123456789')
         self.assertTrue(masked.startswith('AKIA'))
         self.assertNotIn('12345678', masked)
+
+
+
+class StorageUsageTests(SimpleTestCase):
+    def test_usage_rejects_unknown_purpose(self):
+        with self.assertRaisesMessage(LookupError, '不支持的存储用途'):
+            services.save_usage('unknown', {'provider_mode': 'default'})
+
+    def test_usage_rejects_unknown_mode(self):
+        with self.assertRaisesMessage(ValueError, 'provider_mode'):
+            services.save_usage('config_backup', {'provider_mode': 'somewhere'})
+
+    def test_usage_profile_mode_requires_provider(self):
+        with self.assertRaisesMessage(ValueError, 'profile'):
+            services.save_usage('config_backup', {'provider_mode': 'profile'})
+        with self.assertRaisesMessage(ValueError, 'profile'):
+            services.save_usage(
+                'config_backup',
+                {'provider_mode': 'profile', 'provider_id': 'environment'},
+            )
+
+    def test_usage_rejects_invalid_bucket_and_prefix(self):
+        with self.assertRaisesMessage(ValueError, 'bucket_override'):
+            services.save_usage(
+                'config_backup',
+                {'provider_mode': 'default', 'bucket_override': 'a'},
+            )
+        with self.assertRaisesMessage(ValueError, 'key_prefix'):
+            services.save_usage(
+                'config_backup',
+                {'provider_mode': 'default', 'key_prefix': '../etc'},
+            )
+
+    def test_usage_permissions(self):
+        self.assertEqual(StorageUsageViewSet.netops_module, 'storage')
+        self.assertEqual(
+            StorageUsageViewSet.rbac_permissions['list'], 'netops.storage.view'
+        )
+        self.assertEqual(
+            StorageUsageViewSet.rbac_permissions['update'],
+            'netops.storage.manage',
+        )
+        self.assertEqual(
+            StorageUsageViewSet.rbac_permissions['test'],
+            'netops.storage.manage',
+        )

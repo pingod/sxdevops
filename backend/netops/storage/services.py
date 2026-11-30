@@ -545,6 +545,136 @@ def _provider_health(module, profile):
     return {'ok': bool(ok), 'success': bool(ok), 'message': str(message or '')}
 
 
+# ── 用途路由绑定 ──
+
+USAGE_LABELS = {
+    'config_backup': '配置备份',
+    'pam_recording': 'PAM 录像',
+}
+
+
+def _usage_item(module, purpose):
+    binding, profile = module.resolve_storage_usage(purpose)
+    return {
+        'purpose': binding.purpose,
+        'label': USAGE_LABELS.get(binding.purpose, binding.purpose),
+        'provider_mode': binding.provider_mode,
+        'provider_id': binding.provider_id,
+        'bucket_override': binding.bucket_override,
+        'key_prefix': binding.key_prefix,
+        'effective_provider_id': profile.id or (
+            BUILTIN_PROVIDER_ID if profile.source == 'environment' else None
+        ),
+        'effective_provider_name': profile.name,
+        'effective_source': profile.source,
+        'effective_bucket': binding.bucket_override or profile.bucket,
+        'effective_endpoint_url': profile.endpoint_url,
+    }
+
+
+def list_usages():
+    module = _storage()
+    try:
+        bindings = module.list_storage_usage_bindings()
+        return {'items': [_usage_item(module, binding.purpose) for binding in bindings]}
+    except module.StorageError as exc:
+        raise StorageUnavailable('存储用途配置不可用') from exc
+
+
+def _usage_values(module, purpose, data):
+    purpose = str(purpose or '').strip()
+    if purpose not in module.USAGE_PURPOSES:
+        raise LookupError('不支持的存储用途')
+    data = data if isinstance(data, dict) else {}
+    mode = str(data.get('provider_mode') or 'default').strip().lower()
+    if mode not in {'default', 'environment', 'profile'}:
+        raise ValueError('provider_mode 只能是 default/environment/profile')
+    provider_id = str(data.get('provider_id') or '').strip() or None
+    if mode == 'profile':
+        if not provider_id or provider_id == BUILTIN_PROVIDER_ID:
+            raise ValueError('profile 模式必须选择数据库 Provider')
+        try:
+            module.get_storage_provider_config(provider_id)
+        except module.StorageError as exc:
+            raise ValueError('存储 Provider 不存在或不可用') from exc
+    else:
+        provider_id = None
+    bucket = str(data.get('bucket_override') or '').strip() or None
+    if bucket and not PROVIDER_BUCKET_RE.fullmatch(bucket):
+        raise ValueError('bucket_override 名称不合法')
+    try:
+        key_prefix = module.normalize_relative_prefix(data.get('key_prefix'))
+    except ValueError as exc:
+        raise ValueError('key_prefix 必须是安全的相对前缀') from exc
+    return purpose, {
+        'provider_mode': mode,
+        'provider_id': provider_id,
+        'bucket_override': bucket,
+        'key_prefix': key_prefix,
+    }
+
+
+def _usage_profile(module, mode, provider_id):
+    if mode == 'profile':
+        return module.get_storage_provider_config(provider_id)
+    if mode == 'environment':
+        return module.get_storage_provider_config(BUILTIN_PROVIDER_ID)
+    return module.effective_storage_provider()
+
+
+def save_usage(purpose, data):
+    module = _storage()
+    purpose, values = _usage_values(module, purpose, data)
+    with engine_connection() as conn:
+        result = conn.execute(
+            """UPDATE storage_usage_bindings
+                  SET provider_mode = ?, provider_id = ?, bucket_override = ?,
+                      key_prefix = ?, updated_at = ?
+                WHERE purpose = ?""",
+            (
+                values['provider_mode'], values['provider_id'],
+                values['bucket_override'], values['key_prefix'], _now_iso(), purpose,
+            ),
+        )
+        if result.rowcount == 0:
+            conn.rollback()
+            raise LookupError('存储用途不存在')
+        try:
+            conn.commit()
+        except Exception as exc:  # noqa: BLE001 - 外键或约束失败
+            conn.rollback()
+            raise ValueError('存储用途配置保存失败') from exc
+    try:
+        return _usage_item(module, purpose)
+    except module.StorageError as exc:
+        raise StorageUnavailable('存储用途配置不可用') from exc
+
+
+def test_usage(purpose, data):
+    module = _storage()
+    purpose, values = _usage_values(module, purpose, data)
+    try:
+        profile = _usage_profile(module, values['provider_mode'], values['provider_id'])
+        service = module._service_for_profile(
+            profile,
+            bucket=values['bucket_override'],
+            key_prefix=values['key_prefix'],
+            purpose=purpose,
+        )
+        ok, message = service.health_check()
+    except Exception as exc:  # noqa: BLE001 - 只返回安全摘要
+        return {
+            'ok': False,
+            'success': False,
+            'message': f'存储用途检查失败：{type(exc).__name__}',
+        }
+    return {
+        'ok': bool(ok),
+        'success': bool(ok),
+        'message': str(message or '') if ok else '存储用途健康检查未通过',
+    }
+
+
 # ── 对象上传与删除 ──
 
 def _object_key(provider_id, upload, object_key=''):

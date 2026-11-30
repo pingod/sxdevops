@@ -129,6 +129,48 @@
       </el-table>
     </div>
 
+    <div v-if="canManage" class="workbench-card release-content-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
+          <span class="toolbar-title">用途路由</span>
+          <span class="toolbar-desc">配置备份与 PAM 录像分别选择默认、环境或指定 Provider；前缀必须是安全的相对路径。</span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-button :loading="usages.loading" @click="loadUsages">刷新</el-button>
+        </div>
+      </div>
+      <el-table v-loading="usages.loading" :data="usages.items" size="small" empty-text="没有可用的用途绑定">
+        <el-table-column label="用途" width="150">
+          <template #default="{ row }">{{ row.label || row.purpose }}</template>
+        </el-table-column>
+        <el-table-column label="路由" width="130">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.provider_mode === 'profile' ? 'primary' : 'info'">
+              {{ modeLabel(row.provider_mode) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="生效 Provider" min-width="200">
+          <template #default="{ row }">
+            <span>{{ row.effective_provider_name || '-' }}</span>
+            <span class="netops-device-sub">{{ row.effective_endpoint_url || '-' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="Bucket / 前缀" min-width="200">
+          <template #default="{ row }">
+            <span>{{ row.effective_bucket || '-' }}</span>
+            <span class="netops-device-sub">{{ row.key_prefix || '（根目录）' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="140" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="openUsageDialog(row)">编辑</el-button>
+            <el-button link type="primary" size="small" :loading="usages.testingPurpose === row.purpose" @click="testUsage(row)">测试</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+
     <div v-if="canManage" class="workbench-card release-content-card netops-storage-browser">
       <div class="section-toolbar">
         <div class="toolbar-head">
@@ -199,6 +241,39 @@
         <div v-if="browser.truncated" class="netops-storage-more">当前页已截断，可继续翻页或缩小前缀。</div>
       </template>
     </div>
+
+    <el-dialog v-model="usageDialog.visible" :title="`用途路由 · ${usageDialog.label || usageDialog.purpose}`" width="520px">
+      <el-form label-width="120px">
+        <el-form-item label="路由模式">
+          <el-radio-group v-model="usageDialog.providerMode">
+            <el-radio value="default">跟随默认 Provider</el-radio>
+            <el-radio value="environment">环境变量 Provider</el-radio>
+            <el-radio value="profile">指定 Provider</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="usageDialog.providerMode === 'profile'" label="Provider" required>
+          <el-select v-model="usageDialog.providerId" style="width: 100%" placeholder="选择数据库 Provider">
+            <el-option
+              v-for="item in databaseProviders"
+              :key="item.id"
+              :label="item.name"
+              :value="item.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="Bucket 覆盖">
+          <el-input v-model="usageDialog.bucketOverride" maxlength="255" placeholder="可选；留空使用 Provider 的 Bucket" />
+        </el-form-item>
+        <el-form-item label="对象前缀">
+          <el-input v-model="usageDialog.keyPrefix" maxlength="512" placeholder="可选，如 configs/prod" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="usageDialog.visible = false">取消</el-button>
+        <el-button :loading="usageDialog.testing" @click="testUsageDraft">测试</el-button>
+        <el-button type="primary" :loading="usageDialog.saving" @click="saveUsage">保存</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="providerDialog.visible" :title="providerDialog.id ? '编辑存储 Provider' : '新建存储 Provider'" width="620px">
       <el-form label-width="120px">
@@ -292,9 +367,12 @@ import {
   getStorageStatus,
   listStorageObjects,
   listStorageProviders,
+  listStorageUsages,
   testSavedStorageProvider,
   testStorageProvider,
+  testStorageUsage,
   updateStorageProvider,
+  updateStorageUsage,
   uploadStorageObject,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
@@ -351,6 +429,19 @@ const uploadDialog = reactive({
   prefix: '',
   file: null,
 })
+const usages = reactive({ items: [], loading: false, testingPurpose: '' })
+const usageDialog = reactive({
+  visible: false,
+  saving: false,
+  testing: false,
+  purpose: '',
+  label: '',
+  providerMode: 'default',
+  providerId: '',
+  bucketOverride: '',
+  keyPrefix: '',
+})
+const databaseProviders = computed(() => providers.items.filter((item) => item.source !== 'environment'))
 const uploadRef = ref(null)
 const contentDialog = reactive({
   visible: false,
@@ -384,6 +475,97 @@ async function loadProviders() {
     providers.items = []
   } finally {
     providers.loading = false
+  }
+}
+
+function modeLabel(value) {
+  return { default: '跟随默认', environment: '环境变量', profile: '指定 Provider' }[value] || value || '-'
+}
+
+async function loadUsages() {
+  if (!canManage.value) return
+  usages.loading = true
+  try {
+    const data = await listStorageUsages()
+    usages.items = Array.isArray(data?.items) ? data.items : []
+  } catch (error) {
+    usages.items = []
+  } finally {
+    usages.loading = false
+  }
+}
+
+function openUsageDialog(row) {
+  Object.assign(usageDialog, {
+    visible: true,
+    saving: false,
+    testing: false,
+    purpose: row.purpose,
+    label: row.label || row.purpose,
+    providerMode: row.provider_mode || 'default',
+    providerId: row.provider_id || '',
+    bucketOverride: row.bucket_override || '',
+    keyPrefix: row.key_prefix || '',
+  })
+  loadProviders()
+}
+
+function usagePayload() {
+  return {
+    provider_mode: usageDialog.providerMode,
+    provider_id: usageDialog.providerMode === 'profile' ? usageDialog.providerId : undefined,
+    bucket_override: usageDialog.bucketOverride.trim() || undefined,
+    key_prefix: usageDialog.keyPrefix.trim(),
+  }
+}
+
+async function testUsageDraft() {
+  usageDialog.testing = true
+  try {
+    const result = await testStorageUsage(usageDialog.purpose, usagePayload())
+    if (result?.ok) ElMessage.success(result.message || '存储检查通过')
+    else ElMessage.warning(result?.message || '存储检查未通过')
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    usageDialog.testing = false
+  }
+}
+
+async function testUsage(row) {
+  usages.testingPurpose = row.purpose
+  try {
+    const result = await testStorageUsage(row.purpose, {
+      provider_mode: row.provider_mode,
+      provider_id: row.provider_id || undefined,
+      bucket_override: row.bucket_override || undefined,
+      key_prefix: row.key_prefix || '',
+    })
+    if (result?.ok) ElMessage.success(result.message || '存储检查通过')
+    else ElMessage.warning(result?.message || '存储检查未通过')
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    usages.testingPurpose = ''
+  }
+}
+
+async function saveUsage() {
+  if (usageDialog.providerMode === 'profile' && !usageDialog.providerId) {
+    ElMessage.warning('请选择 Provider')
+    return
+  }
+  usageDialog.saving = true
+  try {
+    await updateStorageUsage(usageDialog.purpose, usagePayload())
+    usageDialog.visible = false
+    ElMessage.success('用途路由已保存')
+    await loadUsages()
+    await loadStatus()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    usageDialog.saving = false
   }
 }
 
@@ -676,7 +858,7 @@ async function copyContent() {
 }
 
 onMounted(async () => {
-  if (canManage.value) await loadProviders()
+  if (canManage.value) await Promise.all([loadProviders(), loadUsages()])
   await loadStatus()
 })
 </script>
