@@ -45,6 +45,10 @@
             <el-icon><Download /></el-icon>
             导出当前筛选
           </el-button>
+          <el-button v-if="canManage && activeTab === 'documents'" :loading="importing" @click="triggerImport">
+            <el-icon><Upload /></el-icon>
+            导入 ZIP
+          </el-button>
           <el-button
             v-if="canManage && activeTab === 'documents'"
             type="danger"
@@ -71,6 +75,20 @@
               <el-button type="primary" :loading="loading.documents" @click="resetDocuments">查询</el-button>
             </div>
           </div>
+
+          <el-alert
+            v-if="reindexJob.id"
+            class="netops-knowledge-job"
+            :type="reindexJobType"
+            :closable="false"
+            show-icon
+          >
+            <template #title>
+              重建任务 {{ reindexJob.id }}：{{ reindexJobStatusLabel(reindexJob.status) }}，
+              {{ reindexJob.processed || 0 }} / {{ reindexJob.total || 0 }}，进度 {{ reindexJob.progress_percent ?? 0 }}%
+              <span v-if="reindexJob.errors?.length">，错误 {{ reindexJob.errors.length }} 条</span>
+            </template>
+          </el-alert>
 
           <el-table
             v-loading="loading.documents"
@@ -122,6 +140,7 @@
                   size="small"
                   @click.stop="documentAction(row, row.status === 'active' ? 'disable' : 'enable')"
                 >{{ row.status === 'active' ? '停用' : '启用' }}</el-button>
+                <el-button v-if="canManage" link type="primary" size="small" @click.stop="openReindexDialog(row)">索引</el-button>
                 <el-button v-if="canManage" link type="danger" size="small" @click.stop="documentAction(row, 'delete')">删除</el-button>
               </template>
             </el-table-column>
@@ -309,13 +328,43 @@
         <el-button type="primary" :loading="baseDialog.saving" @click="submitBase">创建</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="reindexDialog.visible" title="重建索引" width="480px">
+      <el-form label-width="100px">
+        <el-form-item label="文档">
+          <span>{{ reindexDialog.documentName || reindexDialog.documentId }}</span>
+        </el-form-item>
+        <el-form-item label="操作">
+          <el-radio-group v-model="reindexDialog.operation">
+            <el-radio value="reparse">重新解析</el-radio>
+            <el-radio value="rechunk">重新分块</el-radio>
+            <el-radio value="reindex">全量重建</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="仅预演">
+          <el-switch v-model="reindexDialog.dryRun" />
+        </el-form-item>
+      </el-form>
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        title="重新解析只更新元数据；重新分块与全量重建会调用向量化，未配置外部模型时使用本地降级向量。"
+      />
+      <template #footer>
+        <el-button @click="reindexDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="reindexDialog.saving" @click="submitReindex">开始</el-button>
+      </template>
+    </el-dialog>
+
+    <input ref="fileInputRef" type="file" accept=".zip,application/zip" hidden @change="onImportFile" />
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Download, Reading, RefreshRight } from '@element-plus/icons-vue'
+import { Download, Reading, RefreshRight, Upload } from '@element-plus/icons-vue'
 import {
   batchDeleteKnowledgeDocuments,
   createKnowledgeBase,
@@ -323,17 +372,27 @@ import {
   deleteKnowledgeDirectory,
   exportKnowledgeDocuments,
   getKnowledgeDocument,
+  getKnowledgeReindexJob,
   getKnowledgeStats,
+  importKnowledgeBundle,
   listKnowledgeBases,
   listKnowledgeDirectories,
   listKnowledgeDocuments,
   performKnowledgeDocumentAction,
+  reindexKnowledgeDocument,
   renameKnowledgeDirectory,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
 const canManage = computed(() => authStore.hasPermission('netops.knowledge.manage'))
+const reindexJobType = computed(() => {
+  const status = String(reindexJob.status || '').toLowerCase()
+  if (status === 'completed') return reindexJob.errors?.length ? 'warning' : 'success'
+  if (status === 'failed' || status === 'cancelled') return 'error'
+  if (status === 'retry_wait') return 'warning'
+  return 'info'
+})
 
 const statusOptions = [
   { value: 'active', label: '启用' },
@@ -347,7 +406,11 @@ const statusOptions = [
 
 const activeTab = ref('documents')
 const exporting = ref(false)
+const importing = ref(false)
+const fileInputRef = ref(null)
 const loading = reactive({ stats: false, documents: false, directories: false, bases: false })
+const reindexJob = reactive({ id: '', status: '', operation: '', processed: 0, total: 0, progress_percent: 0, errors: [] })
+let reindexTimer = null
 
 const stats = reactive({ total_documents: 0, total_chunks: 0, total_vendors: 0, ready_indexes: 0 })
 const filters = reactive({ search: '', vendor: '', sourceType: '', status: 'active' })
@@ -368,6 +431,14 @@ const directoryDialog = reactive({
   name: '',
 })
 const baseDialog = reactive({ visible: false, saving: false, name: '', description: '' })
+const reindexDialog = reactive({
+  visible: false,
+  saving: false,
+  documentId: '',
+  documentName: '',
+  operation: 'reparse',
+  dryRun: false,
+})
 
 function formatTime(value) {
   if (!value) return '-'
@@ -552,6 +623,97 @@ async function batchDeleteDocuments() {
   }
 }
 
+function reindexJobStatusLabel(value) {
+  const map = {
+    queued: '排队中',
+    running: '执行中',
+    completed: '已完成',
+    failed: '失败',
+    cancelled: '已取消',
+    retry_wait: '等待重试',
+  }
+  return map[String(value || '').toLowerCase()] || value || '-'
+}
+
+function applyReindexJob(data) {
+  Object.assign(reindexJob, {
+    id: data?.id || reindexJob.id,
+    status: data?.status || '',
+    operation: data?.operation || '',
+    processed: Number(data?.processed || 0),
+    total: Number(data?.total || 0),
+    progress_percent: Number(data?.progress_percent || 0),
+    errors: Array.isArray(data?.errors) ? data.errors : [],
+  })
+}
+
+async function pollReindexJob(id) {
+  window.clearTimeout(reindexTimer)
+  try {
+    const data = await getKnowledgeReindexJob(id)
+    applyReindexJob(data)
+    const status = String(data?.status || '').toLowerCase()
+    if (['completed', 'failed', 'cancelled'].includes(status)) {
+      if (status === 'completed') await Promise.all([loadStats(), loadDocuments()])
+      return
+    }
+  } catch (error) {
+    return
+  }
+  reindexTimer = window.setTimeout(() => pollReindexJob(id), 2500)
+}
+
+function triggerImport() {
+  fileInputRef.value?.click()
+}
+
+async function onImportFile(event) {
+  const file = event.target.files?.[0]
+  event.target.value = ''
+  if (!file) return
+  importing.value = true
+  try {
+    const form = new FormData()
+    form.append('file', file)
+    const result = await importKnowledgeBundle(form)
+    ElMessage.success(`已导入 ${result?.document_count ?? 0} 个文档`)
+    await Promise.all([loadStats(), loadDocuments()])
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    importing.value = false
+  }
+}
+
+function openReindexDialog(row) {
+  Object.assign(reindexDialog, {
+    visible: true,
+    saving: false,
+    documentId: row.id,
+    documentName: row.name || row.document_id || row.id,
+    operation: 'reparse',
+    dryRun: false,
+  })
+}
+
+async function submitReindex() {
+  reindexDialog.saving = true
+  try {
+    const data = await reindexKnowledgeDocument(reindexDialog.documentId, {
+      operation: reindexDialog.operation,
+      dry_run: reindexDialog.dryRun,
+    })
+    applyReindexJob(data)
+    reindexDialog.visible = false
+    ElMessage.success('重建任务已启动')
+    if (data?.id) pollReindexJob(data.id)
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    reindexDialog.saving = false
+  }
+}
+
 async function exportDocuments() {
   exporting.value = true
   try {
@@ -667,9 +829,14 @@ async function submitBase() {
 }
 
 onMounted(refreshAll)
+onUnmounted(() => window.clearTimeout(reindexTimer))
 </script>
 
 <style scoped>
+.netops-knowledge-job {
+  margin-bottom: 12px;
+}
+
 .netops-knowledge-pager {
   display: flex;
   justify-content: flex-end;

@@ -6,6 +6,7 @@ from .views import (
     KnowledgeDirectoryViewSet,
     KnowledgeDocumentViewSet,
     KnowledgeOverviewViewSet,
+    KnowledgeReindexJobViewSet,
 )
 
 router = DefaultRouter()
@@ -22,6 +23,11 @@ router.register(
     'knowledge/documents',
     KnowledgeDocumentViewSet,
     basename='netops-knowledge-document',
+)
+router.register(
+    'knowledge/reindex-jobs',
+    KnowledgeReindexJobViewSet,
+    basename='netops-knowledge-reindex-job',
 )
 
 urlpatterns = [*router.urls]

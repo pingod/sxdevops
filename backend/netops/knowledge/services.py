@@ -23,7 +23,9 @@ DOCUMENT_STATUSES = {
 }
 DOCUMENT_SORT_FIELDS = {'created_at', 'name', 'vendor', 'platform', 'status', 'chunk_count'}
 KNOWLEDGE_SCOPES = {'all', 'official', 'enterprise'}
+REINDEX_OPERATIONS = {'reparse', 'rechunk', 'reindex'}
 MAX_BATCH_DELETE = 100
+MAX_IMPORT_BYTES = 64 * 1024 * 1024
 EXPORT_TEXT_FIELDS = (
     ('source_type', 64),
     ('directory_path', 500),
@@ -247,6 +249,22 @@ def _export_service():
     return knowledge_export_service
 
 
+def _reindex_service():
+    from netops.engine.ai.services.knowledge_reindex_service import (
+        knowledge_reindex_service,
+    )
+
+    return knowledge_reindex_service
+
+
+def _bundle_importer():
+    from netops.engine.ai.services.knowledge_bundle_import_service import (
+        import_knowledge_bundle,
+    )
+
+    return import_knowledge_bundle
+
+
 def _export_params(params):
     params = params if isinstance(params, dict) else {}
     scope = _text(params.get('knowledge_scope'), 'knowledge_scope', 32).lower()
@@ -270,6 +288,47 @@ def export_documents(params):
     return _export_service().build_export(
         tenant_id=None, **_export_params(params)
     )
+
+
+def import_bundle(upload, user, knowledge_base_id=None):
+    """导入导出的知识库 ZIP；整包校验通过后在一个事务内写入。"""
+    if upload is None:
+        raise ValueError('请选择要导入的 ZIP 文件')
+    size = int(getattr(upload, 'size', 0) or 0)
+    if size <= 0:
+        raise ValueError('导入文件不能为空')
+    if size > MAX_IMPORT_BYTES:
+        raise ValueError(f'导入文件不能超过 {MAX_IMPORT_BYTES // (1024 * 1024)} MB')
+    payload = upload.read()
+    if not payload:
+        raise ValueError('导入文件不能为空')
+    base_id = _text(knowledge_base_id, 'knowledge_base_id', 256) or None
+    return _bundle_importer()(
+        payload,
+        tenant_id=_tenant_for(user),
+        knowledge_base_id=base_id,
+    )
+
+
+def create_reindex_job(doc_id, data, user):
+    data = data if isinstance(data, dict) else {}
+    operation = _text(data.get('operation'), 'operation', 32, required=True).lower()
+    if operation not in REINDEX_OPERATIONS:
+        raise ValueError('operation 仅支持 reparse / rechunk / reindex')
+    return _reindex_service().create_job(
+        tenant_id=_tenant_for(user),
+        scope={'document_id': doc_id},
+        dry_run=_flag(data.get('dry_run')),
+        run_async=True,
+        operation=operation,
+    )
+
+
+def get_reindex_job(job_id):
+    job = _reindex_service().get_status(job_id)
+    if not job:
+        raise LookupError('重建任务不存在')
+    return job
 
 
 def batch_delete(data, user):

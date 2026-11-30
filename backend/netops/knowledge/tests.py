@@ -17,6 +17,7 @@ from netops.knowledge.views import (
     KnowledgeDirectoryViewSet,
     KnowledgeDocumentViewSet,
     KnowledgeOverviewViewSet,
+    KnowledgeReindexJobViewSet,
 )
 
 
@@ -30,6 +31,7 @@ class KnowledgeRouteTests(SimpleTestCase):
                 'knowledge/bases',
                 'knowledge/directories',
                 'knowledge/documents',
+                'knowledge/reindex-jobs',
             },
         )
 
@@ -69,6 +71,18 @@ class KnowledgeRouteTests(SimpleTestCase):
             reverse('netops-knowledge-document-export'),
             '/api/netops/knowledge/documents/export/',
         )
+        self.assertEqual(
+            reverse('netops-knowledge-document-import'),
+            '/api/netops/knowledge/documents/import/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-document-reindex', args=['d-1']),
+            '/api/netops/knowledge/documents/d-1/reindex/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-reindex-job-detail', args=['job-1']),
+            '/api/netops/knowledge/reindex-jobs/job-1/',
+        )
 
 
 class KnowledgeFeatureTests(SimpleTestCase):
@@ -87,6 +101,7 @@ class KnowledgeFeatureTests(SimpleTestCase):
             KnowledgeBaseViewSet,
             KnowledgeDirectoryViewSet,
             KnowledgeDocumentViewSet,
+            KnowledgeReindexJobViewSet,
         ):
             self.assertEqual(view_class.netops_module, 'knowledge')
 
@@ -106,6 +121,18 @@ class KnowledgeFeatureTests(SimpleTestCase):
         self.assertEqual(
             KnowledgeDocumentViewSet.rbac_permissions['export'],
             'netops.knowledge.manage',
+        )
+        self.assertEqual(
+            KnowledgeDocumentViewSet.rbac_permissions['import_bundle'],
+            'netops.knowledge.manage',
+        )
+        self.assertEqual(
+            KnowledgeDocumentViewSet.rbac_permissions['reindex'],
+            'netops.knowledge.manage',
+        )
+        self.assertEqual(
+            KnowledgeReindexJobViewSet.rbac_permissions['retrieve'],
+            'netops.knowledge.view',
         )
 
 
@@ -187,6 +214,63 @@ class KnowledgePayloadTests(SimpleTestCase):
         self.assertEqual(kwargs['vendor'], 'Acme')
         self.assertEqual(kwargs['status'], 'all')
         self.assertEqual(result['document_count'], 2)
+
+    def test_import_bundle_validates_file_and_passes_tenant(self):
+        called = {}
+
+        def fake_import(payload, **kwargs):
+            called['payload'] = payload
+            called.update(kwargs)
+            return {'success': True, 'document_count': 1}
+
+        class Upload:
+            size = 4
+
+            def read(self):
+                return b'PK\x03\x04'
+
+        with mock.patch.object(services, '_bundle_importer', return_value=fake_import):
+            result = services.import_bundle(
+                Upload(), {'username': 'tester'}, ' kb-1 '
+            )
+        self.assertEqual(result['document_count'], 1)
+        self.assertEqual(called['payload'], b'PK\x03\x04')
+        self.assertEqual(called['knowledge_base_id'], 'kb-1')
+        self.assertTrue(called['tenant_id'])
+
+        with self.assertRaisesMessage(ValueError, '请选择'):
+            services.import_bundle(None, {'username': 'tester'})
+        with self.assertRaisesMessage(ValueError, '不能超过'):
+            services.import_bundle(
+                type('Big', (), {'size': services.MAX_IMPORT_BYTES + 1})(),
+                {'username': 'tester'},
+            )
+
+    def test_reindex_job_validates_operation_and_scope(self):
+        fake = mock.Mock()
+        fake.create_job.return_value = {'id': 'job-1', 'status': 'queued'}
+        with mock.patch.object(services, '_reindex_service', return_value=fake):
+            job = services.create_reindex_job(
+                'd-1', {'operation': 'reparse', 'dry_run': True}, {'username': 't'}
+            )
+        self.assertEqual(job['id'], 'job-1')
+        kwargs = fake.create_job.call_args.kwargs
+        self.assertEqual(kwargs['scope'], {'document_id': 'd-1'})
+        self.assertEqual(kwargs['operation'], 'reparse')
+        self.assertTrue(kwargs['dry_run'])
+        self.assertTrue(kwargs['run_async'])
+
+        with self.assertRaisesMessage(ValueError, 'operation'):
+            services.create_reindex_job(
+                'd-1', {'operation': 'drop'}, {'username': 't'}
+            )
+
+    def test_reindex_job_status_missing_is_not_found(self):
+        fake = mock.Mock()
+        fake.get_status.return_value = None
+        with mock.patch.object(services, '_reindex_service', return_value=fake):
+            with self.assertRaisesMessage(LookupError, '重建任务不存在'):
+                services.get_reindex_job('job-x')
 
     def test_flag_accepts_common_truthy_values(self):
         for value in ('1', 'true', 'yes', 'on', True):

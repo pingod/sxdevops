@@ -120,6 +120,14 @@ class KnowledgeDirectoryViewSet(NetopsServiceViewSet):
         return Response(payload)
 
 
+class KnowledgeReindexJobViewSet(NetopsServiceViewSet):
+    netops_module = 'knowledge'
+    rbac_permissions = {'retrieve': 'netops.knowledge.view'}
+
+    def retrieve(self, request, pk=None):
+        return Response(_run(services.get_reindex_job, pk))
+
+
 class KnowledgeDocumentViewSet(NetopsServiceViewSet):
     netops_module = 'knowledge'
     rbac_permissions = {
@@ -129,6 +137,8 @@ class KnowledgeDocumentViewSet(NetopsServiceViewSet):
         'actions': 'netops.knowledge.manage',
         'batch_delete': 'netops.knowledge.manage',
         'export': 'netops.knowledge.manage',
+        'import_bundle': 'netops.knowledge.manage',
+        'reindex': 'netops.knowledge.manage',
     }
 
     def list(self, request):
@@ -136,6 +146,38 @@ class KnowledgeDocumentViewSet(NetopsServiceViewSet):
 
     def retrieve(self, request, pk=None):
         return Response(_run(services.get_document, pk))
+
+    @action(detail=False, methods=['post'], url_path='import', url_name='import')
+    def import_bundle(self, request):
+        payload = _run(
+            services.import_bundle,
+            request.FILES.get('file'),
+            self.netops_user(),
+            request.data.get('knowledge_base_id'),
+        )
+        mirror_event(
+            request=request,
+            action='knowledge.document.import',
+            title=f'导入知识文档 {payload.get("document_count", 0)} 个',
+            summary=f'来源 {payload.get("schema_version", "-")}，官方声明已降级为用户文档',
+            resource_type='netops_knowledge_document',
+        )
+        return Response(payload, status=201)
+
+    @action(detail=True, methods=['post'], url_path='reindex')
+    def reindex(self, request, pk=None):
+        payload = _run(
+            services.create_reindex_job, pk, request.data or {}, self.netops_user()
+        )
+        mirror_event(
+            request=request,
+            action='knowledge.document.reindex',
+            title=f'知识文档 {pk} 启动 {payload.get("operation") or "reindex"}',
+            summary=f'任务 {payload.get("id") or ""}，共 {payload.get("total", 0)} 篇',
+            resource_type='netops_knowledge_document',
+            resource_id=pk,
+        )
+        return Response(payload, status=202)
 
     @action(detail=False, methods=['get'], url_path='export')
     def export(self, request):
