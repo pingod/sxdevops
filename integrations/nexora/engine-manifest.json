@@ -21,7 +21,8 @@
   "vendored_modules": [
     "playbook_scenarios.py",
     "builtin_scenarios.py",
-    "celery_app.py"
+    "celery_app.py",
+    "config_backup_runner.py"
   ],
   "excluded": [
     "api/",
@@ -45,8 +46,8 @@
     "models": 2,
     "ai": 115
   },
-  "python_files": 434,
-  "import_lines_rewritten": 1454,
+  "python_files": 435,
+  "import_lines_rewritten": 1477,
   "patches": [
     "imports -> netops.engine.*",
     "api.playbooks.scenarios -> netops.engine.playbook_scenarios",

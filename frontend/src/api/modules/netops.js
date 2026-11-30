@@ -21,3 +21,22 @@ export const setDeviceTags = (id, tagIds) => request.put(`/netops/devices/${id}/
 
 export const listTagDefinitions = (params = {}) => request.get('/netops/tags/', { params })
 export const listTagCategories = () => request.get('/netops/tags/categories/')
+
+export const listSnapshots = (params = {}) => request.get('/netops/snapshots/', { params })
+export const getSnapshot = (id) => request.get(`/netops/snapshots/${id}/`)
+export const getSnapshotContent = (id) => request.get(`/netops/snapshots/${id}/content/`)
+export const deleteSnapshot = (id) => request.delete(`/netops/snapshots/${id}/`)
+export const downloadSnapshot = (id) => request.get(`/netops/snapshots/${id}/download/`, { responseType: 'blob' })
+
+export const listBackupRuns = (params = {}) => request.get('/netops/backup-runs/', { params })
+export const getBackupRun = (id) => request.get(`/netops/backup-runs/${id}/`)
+export const runBackupNow = (policyId = '') => request.post('/netops/run-now/', policyId ? { policy_id: policyId } : {})
+
+export const listBackupPolicies = (params = {}) => request.get('/netops/backup-policies/', { params })
+export const getBackupPolicy = (id) => request.get(`/netops/backup-policies/${id}/`)
+export const createBackupPolicy = (data) => request.post('/netops/backup-policies/', data)
+export const updateBackupPolicy = (id, data) => request.put(`/netops/backup-policies/${id}/`, data)
+export const deleteBackupPolicy = (id) => request.delete(`/netops/backup-policies/${id}/`)
+export const previewBackupPolicy = (id, params = {}) => request.get(`/netops/backup-policies/${id}/preview/`, { params })
+export const previewBackupDraft = (data, params = {}) => request.post('/netops/backup-policies/preview-draft/', data, { params })
+export const runBackupPolicy = (id) => request.post(`/netops/backup-policies/${id}/run/`)

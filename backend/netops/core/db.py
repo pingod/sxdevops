@@ -39,15 +39,21 @@ def engine_database_url():
     return str(getattr(settings, 'NETOPS_DATABASE_URL', '') or build_database_url())
 
 
-@contextmanager
-def engine_connection():
-    """打开一条引擎连接；调用方负责在 with 块内提交。"""
+def ensure_engine_environment():
+    """在首次导入引擎模块前写入 ``DATABASE_URL``；引擎在导入期读取它。"""
     url = engine_database_url()
     if not url:
         raise RuntimeError(
             'NETOPS 数据库未配置：请设置 NETOPS_DB_NAME 或 NETOPS_DATABASE_URL。'
         )
     os.environ.setdefault('DATABASE_URL', url)
+    return url
+
+
+@contextmanager
+def engine_connection():
+    """打开一条引擎连接；调用方负责在 with 块内提交。"""
+    ensure_engine_environment()
     from netops.engine.database.core import get_db_connection
 
     conn = get_db_connection()

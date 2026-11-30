@@ -167,6 +167,15 @@ class NetopsAPIView(APIView):
     """非 ViewSet 场景的最小基类。"""
 
     required_permissions = ()
+    netops_module = None
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if self.netops_module:
+            from netops import features
+
+            if not (settings.NETOPS_ENABLED and features.module_enabled(self.netops_module)):
+                raise NotFound(f'网络运维模块未启用: {self.netops_module}')
 
     def get_permissions(self):
         return [

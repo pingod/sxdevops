@@ -75,6 +75,9 @@ EXTRA_MODULE_COPIES = [
     ('api/playbooks/scenarios.py', 'playbook_scenarios.py'),
     ('api/playbooks/builtin_scenarios.py', 'builtin_scenarios.py'),
     ('celery_app.py', 'celery_app.py'),
+    # 配置备份执行器（run_scheduled_backup 及其存储/运行记录辅助函数）仍留在
+    # FastAPI 模块里；原样 vendored 后由 DRF 视图与 worker 直接调用。
+    ('api/configs.py', 'config_backup_runner.py'),
 ]
 # (相对 backend/netops/engine 的路径, 原文, 替换)；锚点缺失时直接失败。
 TEXT_PATCHES = [

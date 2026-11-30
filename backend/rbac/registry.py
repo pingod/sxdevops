@@ -107,6 +107,9 @@ PERMISSION_DEFINITIONS = [
     ('netops.device.manage', '管理网络设备', 'netops', '新增、修改、删除网络设备并绑定凭据'),
     ('netops.tag.view', '查看设备标签', 'netops', '查看设备标签分类与标签定义'),
     ('netops.tag.manage', '管理设备标签', 'netops', '维护设备标签并给设备分配标签'),
+    ('netops.config.view', '查看配置备份', 'netops', '查看配置快照、备份运行记录与备份策略'),
+    ('netops.config.backup', '触发配置备份', 'netops', '手动触发策略或全量配置备份'),
+    ('netops.config.manage', '管理配置备份', 'netops', '维护备份策略与删除配置快照'),
     ('sqlaudit.datasource.view', '查看 SQL 数据源', 'sqlaudit', '查看数据库数据源与库列表'),
     ('sqlaudit.datasource.manage', '管理 SQL 数据源', 'sqlaudit', '维护数据库数据源与测试连通性'),
     ('sqlaudit.order.view', '查看 SQL 工单', 'sqlaudit', '查看 SQL 工单与检查结果'),
@@ -195,6 +198,7 @@ BUILTIN_ROLES = [
             'netops.credential.view', 'netops.credential.manage',
             'netops.device.view', 'netops.device.manage',
             'netops.tag.view', 'netops.tag.manage',
+            'netops.config.view', 'netops.config.backup', 'netops.config.manage',
         ],
     },
     {
@@ -232,7 +236,7 @@ BUILTIN_ROLES = [
             'datacenter.rack.view',
             'datacenter.twin.view',
             'network.device.view', 'network.monitor.view', 'network.alert.view',
-            'netops.view', 'netops.credential.view', 'netops.device.view', 'netops.tag.view',
+            'netops.view', 'netops.credential.view', 'netops.device.view', 'netops.tag.view', 'netops.config.view',
         ],
     },
     {
@@ -252,7 +256,7 @@ BUILTIN_ROLES = [
             'datacenter.rack.view',
             'datacenter.twin.view',
             'network.device.view', 'network.monitor.view', 'network.alert.view',
-            'netops.view', 'netops.credential.view', 'netops.device.view', 'netops.tag.view',
+            'netops.view', 'netops.credential.view', 'netops.device.view', 'netops.tag.view', 'netops.config.view',
         ],
     },
 ]

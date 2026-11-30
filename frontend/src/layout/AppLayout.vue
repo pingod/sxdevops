@@ -275,6 +275,8 @@ const menuItems = [
       { path: '/netops/overview', visibilityKey: 'netops.overview', title: '工作台概览', icon: 'Promotion', permission: 'netops.view' },
       { path: '/netops/credentials', visibilityKey: 'netops.credentials', title: '网络凭据', icon: 'Key', permission: 'netops.credential.view' },
       { path: '/netops/devices', visibilityKey: 'netops.devices', title: '网络设备', icon: 'Monitor', permission: 'netops.device.view' },
+      { path: '/netops/config/backup', visibilityKey: 'netops.backup', title: '配置备份', icon: 'DocumentCopy', permission: 'netops.config.view' },
+      { path: '/netops/config/policies', visibilityKey: 'netops.policies', title: '备份策略', icon: 'AlarmClock', permission: 'netops.config.view' },
     ],
   },
   {

@@ -1,0 +1,325 @@
+"""配置快照、备份运行与备份策略的 DRF 接口（Wave 1）。"""
+from __future__ import annotations
+
+import re
+
+from django.http import HttpResponse
+from rest_framework import status
+from rest_framework.decorators import action
+from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.response import Response
+
+from netops.core.audit import mirror_event
+from netops.core.db import engine_connection
+from netops.core.views import NetopsAPIView, NetopsServiceViewSet, translate_engine_exception
+
+from . import service
+from .runner import new_run_id, start_backup_thread
+
+POLICY_FIELDS = (
+    'name', 'description', 'enabled', 'cron_expr', 'timezone', 'priority',
+    'scope', 'config_types', 'change_only', 'retention_days',
+    'max_versions_per_device', 'concurrency', 'retry_count', 'timeout_seconds',
+    'collect_startup_config',
+)
+
+
+def _policy_payload(data):
+    return {key: data[key] for key in POLICY_FIELDS if key in data}
+
+
+def _policy_service():
+    from netops.engine.services import config_backup_policy_service
+
+    return config_backup_policy_service
+
+
+def _safe_filename(hostname, timestamp, config_type='running'):
+    base = str(hostname or 'device').strip() or 'device'
+    base = re.sub(r'[^A-Za-z0-9._-]+', '_', base)
+    stamp = re.sub(r'[^0-9A-Za-z]+', '', str(timestamp or '')) or 'snapshot'
+    return f'{base}_{stamp}_{config_type or "running"}.cfg'
+
+
+class ConfigSnapshotViewSet(NetopsServiceViewSet):
+    netops_module = 'config'
+    rbac_permissions = {
+        'list': 'netops.config.view',
+        'retrieve': 'netops.config.view',
+        'content': 'netops.config.view',
+        'download': 'netops.config.view',
+        'destroy': 'netops.config.manage',
+    }
+
+    def list(self, request):
+        pagination = self.get_pagination(default_page_size=20)
+        with engine_connection() as conn:
+            items, total = service.list_snapshots(
+                conn, request.query_params, pagination.limit, pagination.offset,
+            )
+        return pagination.response(items, total)
+
+    def retrieve(self, request, pk=None):
+        with engine_connection() as conn:
+            snapshot = service.get_snapshot(conn, pk)
+        if not snapshot:
+            raise NotFound('配置快照不存在。')
+        snapshot.pop('content', None)
+        return Response(snapshot)
+
+    def _content(self, pk):
+        with engine_connection() as conn:
+            snapshot = service.get_snapshot(conn, pk)
+            if not snapshot:
+                raise NotFound('配置快照不存在。')
+            try:
+                content = service.snapshot_content(snapshot)
+            except Exception as exc:  # noqa: BLE001
+                raise translate_engine_exception(exc) from exc
+        return snapshot, content
+
+    @action(detail=True, methods=['get'])
+    def content(self, request, pk=None):
+        snapshot, content = self._content(pk)
+        return Response({
+            'id': snapshot['id'],
+            'hostname': snapshot.get('hostname') or '',
+            'config_type': snapshot.get('config_type') or 'running',
+            'timestamp': snapshot.get('timestamp') or '',
+            'content': content,
+        })
+
+    @action(detail=True, methods=['get'])
+    def download(self, request, pk=None):
+        snapshot, content = self._content(pk)
+        response = HttpResponse(
+            content, content_type='text/plain; charset=utf-8',
+        )
+        filename = _safe_filename(
+            snapshot.get('hostname'), snapshot.get('timestamp'),
+            snapshot.get('config_type'),
+        )
+        response['Content-Disposition'] = f'attachment; filename="{filename}"'
+        return response
+
+    def destroy(self, request, pk=None):
+        with engine_connection() as conn:
+            deleted = service.delete_snapshot(conn, pk)
+        if not deleted:
+            raise NotFound('配置快照不存在。')
+        mirror_event(
+            request,
+            action='netops.config.snapshot.delete',
+            title=f'删除配置快照 {pk}',
+            resource_type='netops.config.snapshot',
+            resource_id=pk,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ConfigBackupRunViewSet(NetopsServiceViewSet):
+    netops_module = 'config'
+    rbac_permissions = {
+        'list': 'netops.config.view',
+        'retrieve': 'netops.config.view',
+    }
+
+    def list(self, request):
+        pagination = self.get_pagination(default_page_size=20)
+        with engine_connection() as conn:
+            items, total = service.list_runs(
+                conn, request.query_params, pagination.limit, pagination.offset,
+            )
+        return pagination.response(items, total)
+
+    def retrieve(self, request, pk=None):
+        with engine_connection() as conn:
+            run = service.get_run(conn, pk)
+        if not run:
+            raise NotFound('备份运行记录不存在。')
+        return Response(run)
+
+
+class ConfigBackupPolicyViewSet(NetopsServiceViewSet):
+    netops_module = 'config'
+    rbac_permissions = {
+        'list': 'netops.config.view',
+        'retrieve': 'netops.config.view',
+        'preview': 'netops.config.view',
+        'preview_draft': 'netops.config.view',
+        'create': 'netops.config.manage',
+        'update': 'netops.config.manage',
+        'partial_update': 'netops.config.manage',
+        'destroy': 'netops.config.manage',
+        'run': 'netops.config.backup',
+    }
+
+    def list(self, request):
+        pagination = self.get_pagination(default_page_size=20)
+        with engine_connection() as conn:
+            try:
+                data = _policy_service().list_policies(
+                    conn,
+                    search=str(request.query_params.get('search') or ''),
+                    page=pagination.page,
+                    page_size=pagination.page_size,
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise translate_engine_exception(exc) from exc
+        return Response(data)
+
+    def retrieve(self, request, pk=None):
+        with engine_connection() as conn:
+            policy = _policy_service().get_policy(conn, pk)
+        if not policy:
+            raise NotFound('备份策略不存在。')
+        return Response(policy)
+
+    def create(self, request):
+        payload = _policy_payload(request.data)
+        if not str(payload.get('name') or '').strip():
+            raise ValidationError('策略名称不能为空。')
+        with engine_connection() as conn:
+            try:
+                policy = _policy_service().create_policy(
+                    conn, payload, actor=request.user.username,
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise translate_engine_exception(exc) from exc
+        mirror_event(
+            request,
+            action='netops.config.policy.create',
+            title=f'新增备份策略 {policy.get("name")}',
+            resource_type='netops.config.policy',
+            resource_id=policy.get('id', ''),
+            resource_name=policy.get('name', ''),
+        )
+        return Response(policy, status=status.HTTP_201_CREATED)
+
+    def _update(self, request, pk):
+        payload = _policy_payload(request.data)
+        with engine_connection() as conn:
+            try:
+                policy = _policy_service().update_policy(
+                    conn, pk, payload, actor=request.user.username,
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise translate_engine_exception(exc) from exc
+        if not policy:
+            raise NotFound('备份策略不存在。')
+        mirror_event(
+            request,
+            action='netops.config.policy.update',
+            title=f'更新备份策略 {policy.get("name")}',
+            resource_type='netops.config.policy',
+            resource_id=pk,
+            resource_name=policy.get('name', ''),
+        )
+        return Response(policy)
+
+    def update(self, request, pk=None):
+        return self._update(request, pk)
+
+    def partial_update(self, request, pk=None):
+        return self._update(request, pk)
+
+    def destroy(self, request, pk=None):
+        if pk == 'backup-policy-default':
+            raise ValidationError('默认备份策略不能删除，可停用或修改调度。')
+        with engine_connection() as conn:
+            try:
+                deleted = _policy_service().delete_policy(conn, pk)
+            except Exception as exc:  # noqa: BLE001
+                raise translate_engine_exception(exc) from exc
+        if not deleted:
+            raise NotFound('备份策略不存在。')
+        mirror_event(
+            request,
+            action='netops.config.policy.delete',
+            title=f'删除备份策略 {pk}',
+            resource_type='netops.config.policy',
+            resource_id=pk,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    def _preview(self, policy, request):
+        pagination = self.get_pagination(default_page_size=20)
+        with engine_connection() as conn:
+            try:
+                data = _policy_service().preview_policy(
+                    conn,
+                    policy,
+                    search=str(request.query_params.get('search') or ''),
+                    page=pagination.page,
+                    page_size=pagination.page_size,
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise translate_engine_exception(exc) from exc
+        return Response(data)
+
+    @action(detail=True, methods=['get'])
+    def preview(self, request, pk=None):
+        with engine_connection() as conn:
+            policy = _policy_service().get_policy(conn, pk)
+        if not policy:
+            raise NotFound('备份策略不存在。')
+        return self._preview(policy, request)
+
+    @action(detail=False, methods=['post'], url_path='preview-draft')
+    def preview_draft(self, request):
+        payload = _policy_payload(request.data)
+        payload.setdefault('name', 'draft')
+        return self._preview({**payload, 'scope': payload.get('scope') or {}}, request)
+
+    @action(detail=True, methods=['post'])
+    def run(self, request, pk=None):
+        with engine_connection() as conn:
+            policy = _policy_service().get_policy(conn, pk)
+        if not policy:
+            raise NotFound('备份策略不存在。')
+        run_id = new_run_id()
+        start_backup_thread(run_id, policy_id=pk, author=request.user.username)
+        mirror_event(
+            request,
+            action='netops.config.backup.run',
+            title=f'手动触发备份策略 {policy.get("name")}',
+            resource_type='netops.config.policy',
+            resource_id=pk,
+            resource_name=policy.get('name', ''),
+            metadata={'run_id': run_id},
+        )
+        return Response(
+            {'status': 'started', 'run_id': run_id, 'policy_id': pk},
+            status=status.HTTP_202_ACCEPTED,
+        )
+
+
+class ConfigRunNowView(NetopsAPIView):
+    """不依赖策略的一次性备份触发；不带 policy_id 时备份全部在线设备。"""
+
+    required_permissions = ('netops.config.backup',)
+    netops_module = 'config'
+
+    def post(self, request):
+        policy_id = str(
+            request.data.get('policy_id') or request.query_params.get('policy_id') or ''
+        ).strip() or None
+        if policy_id:
+            with engine_connection() as conn:
+                policy = _policy_service().get_policy(conn, policy_id)
+            if not policy:
+                raise NotFound('备份策略不存在。')
+        run_id = new_run_id()
+        start_backup_thread(run_id, policy_id=policy_id, author=request.user.username)
+        mirror_event(
+            request,
+            action='netops.config.backup.run_now',
+            title='手动触发配置备份',
+            resource_type='netops.config.run',
+            resource_id=run_id,
+            metadata={'policy_id': policy_id or ''},
+        )
+        return Response(
+            {'status': 'started', 'run_id': run_id, 'policy_id': policy_id or ''},
+            status=status.HTTP_202_ACCEPTED,
+        )

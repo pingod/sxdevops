@@ -458,6 +458,18 @@ const routes = [
         meta: { title: '网络设备', icon: 'Monitor', permission: 'netops.device.view' },
       },
       {
+        path: 'netops/config/backup',
+        name: 'NetopsConfigBackup',
+        component: () => import('@/views/netops/NetopsConfigBackup.vue'),
+        meta: { title: '配置备份', icon: 'DocumentCopy', permission: 'netops.config.view' },
+      },
+      {
+        path: 'netops/config/policies',
+        name: 'NetopsConfigPolicies',
+        component: () => import('@/views/netops/NetopsConfigPolicies.vue'),
+        meta: { title: '备份策略', icon: 'AlarmClock', permission: 'netops.config.view' },
+      },
+      {
         path: 'network/noc',
         name: 'NetworkNoc',
         component: () => import('@/views/NetworkNoc.vue'),

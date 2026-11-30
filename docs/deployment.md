@@ -131,7 +131,7 @@ docker compose up -d --force-recreate sxdevops cmdb-sync-scheduler aiops-chat-wo
 2. web 启动时执行 `manage.py netops_bootstrap`：创建 `nexora` 库；只有存在 `backend/netops/schema/nexora_schema.sql` 时才执行基线迁移。快照缺失只告警，不影响主平台启动。
 3. 新增 `netops-worker` 与 `netops-scheduler` 两个服务，均使用同一镜像并挂载 `netops_data` 卷；升级命令需一并重建。
 4. 首次启用网络凭据前配置 `NETOPS_CREDENTIAL_ENCRYPTION_KEY`；该密钥与 CMDB 密钥独立，丢失会导致已存网络凭据无法解密。
-5. 只想隐藏入口时设置 `NETOPS_ENABLED=0` 或 `NETOPS_MODULES=core`（凭据与设备页在 `inventory` 模块下）；彻底回退需删除 `nexora` 库与 `netops_data` 卷，`sxdevops` 库不受影响。
+5. 只想隐藏入口时设置 `NETOPS_ENABLED=0` 或 `NETOPS_MODULES=core`（凭据与设备页在 `inventory`，配置备份与策略在 `config`）；定时备份依赖 `netops-worker` 正常运行，回退或停用 worker 前先确认没有正在执行的备份。彻底回退需删除 `nexora` 库与 `netops_data` 卷，`sxdevops` 库不受影响。
 6. 详细架构与排障见[网络运维平台集成](网络运维平台集成.md)。
 
 ## 上线检查
