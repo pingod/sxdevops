@@ -1,0 +1,328 @@
+"""Wave 6 工单、服务申请与 SLA 的单元测试（不访问 nexora 数据库）。"""
+import os
+from datetime import date
+
+from django.apps import apps as django_apps
+from django.test import SimpleTestCase, override_settings
+from django.urls import reverse
+from rest_framework.parsers import JSONParser
+from rest_framework.request import Request
+from rest_framework.test import APIRequestFactory
+
+# 引擎模块在导入期读取 DATABASE_URL；设置占位值不会建立连接。
+os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
+
+from netops import features
+from netops.tickets import services
+from netops.tickets.urls import router
+from netops.tickets.views import (
+    AssignmentGroupViewSet,
+    IncidentTicketViewSet,
+    ServiceCatalogViewSet,
+    ServiceRequestViewSet,
+    SlaConfigViewSet,
+    TicketOverviewViewSet,
+)
+
+
+class TicketRouteTests(SimpleTestCase):
+    def test_wave6_routes_are_registered(self):
+        prefixes = {prefix for prefix, _viewset, _basename in router.registry}
+        self.assertEqual(
+            prefixes,
+            {
+                'tickets',
+                'ticket-incidents',
+                'ticket-assignment-groups',
+                'service-catalog',
+                'service-requests',
+                'ticket-sla',
+            },
+        )
+
+    def test_app_is_installed(self):
+        config = django_apps.get_app_config('netops_tickets')
+        self.assertEqual(config.name, 'netops.tickets')
+
+    def test_ticket_routes_are_reversible(self):
+        self.assertEqual(reverse('netops-ticket-list'), '/api/netops/tickets/')
+        self.assertEqual(reverse('netops-ticket-summary'), '/api/netops/tickets/summary/')
+        self.assertEqual(
+            reverse('netops-ticket-incident-list'), '/api/netops/ticket-incidents/'
+        )
+        self.assertEqual(
+            reverse('netops-ticket-incident-actions', kwargs={'ticket_id': 't1'}),
+            '/api/netops/ticket-incidents/t1/actions/',
+        )
+        self.assertEqual(
+            reverse(
+                'netops-ticket-incident-from-incident',
+                kwargs={'incident_id': 'inc-1'},
+            ),
+            '/api/netops/ticket-incidents/from-incident/inc-1/',
+        )
+
+    def test_group_and_service_routes_are_reversible(self):
+        self.assertEqual(
+            reverse('netops-ticket-group-list'),
+            '/api/netops/ticket-assignment-groups/',
+        )
+        self.assertEqual(
+            reverse('netops-ticket-group-members', kwargs={'pk': 'g1'}),
+            '/api/netops/ticket-assignment-groups/g1/members/',
+        )
+        self.assertEqual(
+            reverse(
+                'netops-ticket-group-member-detail',
+                kwargs={'pk': 'g1', 'user_id': 'u1'},
+            ),
+            '/api/netops/ticket-assignment-groups/g1/members/u1/',
+        )
+        self.assertEqual(
+            reverse('netops-service-catalog-versions', kwargs={'item_id': 'c1'}),
+            '/api/netops/service-catalog/c1/versions/',
+        )
+        self.assertEqual(
+            reverse('netops-service-request-actions', kwargs={'request_id': 'r1'}),
+            '/api/netops/service-requests/r1/actions/',
+        )
+        self.assertEqual(
+            reverse(
+                'netops-service-request-change-orders',
+                kwargs={'request_id': 'r1'},
+            ),
+            '/api/netops/service-requests/r1/change-orders/',
+        )
+        self.assertEqual(
+            reverse('netops-ticket-sla-work-calendars'),
+            '/api/netops/ticket-sla/work-calendars/',
+        )
+        self.assertEqual(
+            reverse('netops-ticket-sla-policies'),
+            '/api/netops/ticket-sla/policies/',
+        )
+
+
+class TicketFeatureTests(SimpleTestCase):
+    @override_settings(NETOPS_MODULES=['core', 'tickets'])
+    def test_wave6_permissions_follow_module_switch(self):
+        for code in (
+            'netops.ticket.view',
+            'netops.ticket.manage',
+            'netops.service.view',
+            'netops.service.request',
+            'netops.service.manage',
+            'netops.sla.view',
+            'netops.sla.manage',
+        ):
+            self.assertTrue(features.permission_enabled(code), code)
+
+    @override_settings(NETOPS_MODULES=['core'])
+    def test_wave6_permissions_hidden_without_module(self):
+        for code in (
+            'netops.ticket.view',
+            'netops.service.view',
+            'netops.sla.view',
+        ):
+            self.assertFalse(features.permission_enabled(code), code)
+        self.assertTrue(features.permission_enabled('netops.view'))
+
+    def test_views_are_gated_by_tickets_module(self):
+        for view_class in (
+            TicketOverviewViewSet,
+            IncidentTicketViewSet,
+            AssignmentGroupViewSet,
+            ServiceCatalogViewSet,
+            ServiceRequestViewSet,
+            SlaConfigViewSet,
+        ):
+            self.assertEqual(view_class.netops_module, 'tickets', view_class.__name__)
+
+
+class TicketPermissionTests(SimpleTestCase):
+    def _codes(self, view_class, action, method, data=None, path='/'):
+        factory = APIRequestFactory()
+        if data is None:
+            django_request = factory.generic(method, path)
+        elif method == 'POST':
+            django_request = factory.post(path, data, format='json')
+        else:
+            django_request = factory.generic(method, path, data=data, format='json')
+        view = view_class()
+        view.action = action
+        view.request = Request(django_request, parsers=[JSONParser()])
+        permissions = view.get_permissions()
+        return permissions[-1].required_permissions
+
+    def test_ticket_reads_require_view(self):
+        self.assertEqual(
+            self._codes(TicketOverviewViewSet, 'list', 'GET'),
+            ('netops.ticket.view',),
+        )
+        self.assertEqual(
+            self._codes(IncidentTicketViewSet, 'retrieve', 'GET'),
+            ('netops.ticket.view',),
+        )
+        self.assertEqual(
+            self._codes(AssignmentGroupViewSet, 'retrieve', 'GET'),
+            ('netops.ticket.manage',),
+        )
+
+    def test_ticket_actions_require_manage(self):
+        self.assertEqual(
+            self._codes(IncidentTicketViewSet, 'actions', 'POST'),
+            ('netops.ticket.manage',),
+        )
+        self.assertEqual(
+            self._codes(IncidentTicketViewSet, 'from_incident', 'POST'),
+            ('netops.ticket.manage',),
+        )
+        self.assertEqual(
+            self._codes(AssignmentGroupViewSet, 'members', 'POST'),
+            ('netops.ticket.manage',),
+        )
+        self.assertEqual(
+            self._codes(AssignmentGroupViewSet, 'destroy', 'DELETE'),
+            ('netops.ticket.manage',),
+        )
+
+    def test_catalog_read_is_view_and_publish_is_manage(self):
+        self.assertEqual(
+            self._codes(ServiceCatalogViewSet, 'list', 'GET'),
+            ('netops.service.view',),
+        )
+        self.assertEqual(
+            self._codes(ServiceCatalogViewSet, 'versions', 'POST'),
+            ('netops.service.manage',),
+        )
+
+    def test_service_request_create_requires_request(self):
+        self.assertEqual(
+            self._codes(ServiceRequestViewSet, 'create', 'POST'),
+            ('netops.service.request',),
+        )
+        self.assertEqual(
+            self._codes(ServiceRequestViewSet, 'list', 'GET'),
+            ('netops.service.view',),
+        )
+
+    def test_service_request_requester_actions_use_request_permission(self):
+        for action_name in ('confirm_complete', 'return', 'cancel', 'link_change_order'):
+            self.assertEqual(
+                self._codes(
+                    ServiceRequestViewSet,
+                    'actions',
+                    'POST',
+                    data={'action': action_name},
+                ),
+                ('netops.service.request',),
+                action_name,
+            )
+        self.assertEqual(
+            self._codes(
+                ServiceRequestViewSet,
+                'actions',
+                'POST',
+                data={'action': 'approve'},
+            ),
+            ('netops.service.manage',),
+        )
+
+    def test_sla_read_is_view_and_write_is_manage(self):
+        self.assertEqual(
+            self._codes(SlaConfigViewSet, 'work_calendars', 'GET'),
+            ('netops.sla.view',),
+        )
+        self.assertEqual(
+            self._codes(SlaConfigViewSet, 'work_calendars', 'POST'),
+            ('netops.sla.manage',),
+        )
+        self.assertEqual(
+            self._codes(SlaConfigViewSet, 'policies', 'POST'),
+            ('netops.sla.manage',),
+        )
+
+
+class TicketPayloadTests(SimpleTestCase):
+    def test_unknown_incident_action_is_rejected_before_query(self):
+        with self.assertRaisesMessage(ValueError, '不支持的故障工单操作'):
+            services.perform_incident_action('t1', {}, {'action': 'explode'})
+
+    def test_unknown_service_request_action_is_rejected_before_query(self):
+        with self.assertRaisesMessage(ValueError, '不支持的服务申请操作'):
+            services.perform_service_request_action('r1', {}, {'action': 'explode'})
+
+    def test_unified_ticket_source_type_is_validated(self):
+        with self.assertRaisesMessage(ValueError, '工单类型无效'):
+            services.list_unified_tickets({}, source_type='weird')
+
+    def test_summary_dates_are_validated(self):
+        with self.assertRaisesMessage(ValueError, '日期须使用 YYYY-MM-DD 格式'):
+            services.get_ticket_summary({}, from_date='2026/01/01')
+        with self.assertRaisesMessage(ValueError, '开始日期不能晚于结束日期'):
+            services.get_ticket_summary({}, from_date='2026-02-01', to_date='2026-01-01')
+
+    def test_date_value_defaults(self):
+        self.assertEqual(
+            services._date_value('', date(2026, 1, 2)), date(2026, 1, 2)
+        )
+        self.assertEqual(
+            services._date_value('2026-03-04', date(2026, 1, 2)), date(2026, 3, 4)
+        )
+
+    def test_catalog_version_requires_approval_group(self):
+        with self.assertRaisesMessage(ValueError, '启用审批时必须指定审批责任组'):
+            services.publish_catalog_version(
+                'c1', {}, {'requires_approval': True, 'approval_group_id': ''}
+            )
+
+    def test_catalog_request_schema_must_be_object(self):
+        with self.assertRaisesMessage(ValueError, '申请字段须使用'):
+            services.publish_catalog_version('c1', {}, {'request_schema': ['a']})
+
+    def test_service_request_requires_catalog_and_title(self):
+        with self.assertRaisesMessage(ValueError, '请选择服务目录项'):
+            services.create_service_request({}, {'title': 'x'})
+        with self.assertRaisesMessage(ValueError, '申请标题不能为空'):
+            services.create_service_request({}, {'catalog_item_id': 'c1'})
+
+    def test_calendar_schedule_must_be_object(self):
+        with self.assertRaisesMessage(ValueError, '工作时间须按 monday 至 sunday 设置'):
+            services.create_or_version_work_calendar(
+                {}, {'name': '标准', 'schedule': ['09:00-18:00']}
+            )
+
+    def test_sla_policy_validates_source_priority_and_targets(self):
+        base = {
+            'name': 'P1 响应',
+            'source_type': 'incident',
+            'priority': 'P1',
+            'calendar_version_id': 'cv1',
+            'response_target_minutes': 15,
+        }
+        with self.assertRaisesMessage(ValueError, 'SLA 来源类型无效'):
+            services.create_or_version_sla_policy({}, {**base, 'source_type': 'x'})
+        with self.assertRaisesMessage(ValueError, 'SLA 优先级无效'):
+            services.create_or_version_sla_policy({}, {**base, 'priority': 'P9'})
+        with self.assertRaisesMessage(ValueError, '请选择工作日历版本'):
+            services.create_or_version_sla_policy({}, {**base, 'calendar_version_id': ''})
+        with self.assertRaisesMessage(ValueError, '至少设置一项正数服务时限'):
+            services.create_or_version_sla_policy(
+                {}, {**base, 'response_target_minutes': None}
+            )
+
+    def test_member_addition_requires_user_id(self):
+        with self.assertRaisesMessage(ValueError, '请选择成员'):
+            services.add_assignment_group_member('g1', {}, '')
+
+    def test_link_change_order_requires_number(self):
+        with self.assertRaisesMessage(ValueError, '请填写变更单编号'):
+            services.link_change_order('r1', {}, '')
+
+    def test_paged_payload_adds_total_pages(self):
+        payload = services._paged({'items': [], 'total': 21, 'page': 2, 'page_size': 10})
+        self.assertEqual(payload['total_pages'], 3)
+        self.assertEqual(payload['page'], 2)
+        self.assertEqual(
+            services._paged({'items': [], 'total': 0})['total_pages'], 1
+        )

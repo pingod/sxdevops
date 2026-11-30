@@ -295,6 +295,9 @@ const menuItems = [
       { path: '/netops/locator', visibilityKey: 'netops.locator', title: 'IP 定位', icon: 'Guide', permission: 'netops.locate.view' },
       { path: '/netops/jobs', visibilityKey: 'netops.jobs', title: '作业中心', icon: 'SetUp', permission: 'netops.job.view' },
       { path: '/netops/inspection', visibilityKey: 'netops.inspection', title: '巡检中心', icon: 'DocumentChecked', permission: 'netops.inspection.view' },
+      { path: '/netops/tickets', visibilityKey: 'netops.tickets', title: '网络工单', icon: 'Tickets', permission: 'netops.ticket.view' },
+      { path: '/netops/service-catalog', visibilityKey: 'netops.service', title: '服务目录', icon: 'Files', permission: 'netops.service.view' },
+      { path: '/netops/sla', visibilityKey: 'netops.sla', title: 'SLA 配置', icon: 'Timer', permission: 'netops.sla.view' },
     ],
   },
   {

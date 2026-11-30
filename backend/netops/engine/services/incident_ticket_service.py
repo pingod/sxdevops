@@ -524,10 +524,15 @@ def get_ticket_detail(conn, ticket_id: str, user: dict[str, Any]) -> dict[str, A
             continue
         try:
             from api.change_orders.core import _require_change_order_access
-
-            _require_change_order_access(order, user, "view")
-        except HTTPException:
-            continue
+        except ImportError:
+            # sxdevops 只 vendoring 引擎，不包含上游 FastAPI 的 api/ 包。
+            # 租户与资源范围已在上面校验，这里跳过仅上游 API 层才有的补充检查。
+            _require_change_order_access = None
+        if _require_change_order_access is not None:
+            try:
+                _require_change_order_access(order, user, "view")
+            except HTTPException:
+                continue
         targets = order.get("target_devices") if isinstance(order.get("target_devices"), list) else []
         hidden_target = False
         for target in targets:

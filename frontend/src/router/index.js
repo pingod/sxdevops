@@ -578,6 +578,24 @@ const routes = [
         meta: { title: '巡检中心', icon: 'DocumentChecked', permission: 'netops.inspection.view' },
       },
       {
+        path: 'netops/tickets',
+        name: 'NetopsTickets',
+        component: () => import('@/views/netops/NetopsTickets.vue'),
+        meta: { title: '网络工单', icon: 'Tickets', permission: 'netops.ticket.view' },
+      },
+      {
+        path: 'netops/service-catalog',
+        name: 'NetopsServiceCatalog',
+        component: () => import('@/views/netops/NetopsServiceCatalog.vue'),
+        meta: { title: '服务目录', icon: 'Files', permission: 'netops.service.view' },
+      },
+      {
+        path: 'netops/sla',
+        name: 'NetopsSla',
+        component: () => import('@/views/netops/NetopsSla.vue'),
+        meta: { title: 'SLA 配置', icon: 'Timer', permission: 'netops.sla.view' },
+      },
+      {
         path: 'network/noc',
         name: 'NetworkNoc',
         component: () => import('@/views/NetworkNoc.vue'),

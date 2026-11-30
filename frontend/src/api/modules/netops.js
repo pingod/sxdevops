@@ -214,3 +214,36 @@ export const listInspectionItems = (params = {}) => request.get('/netops/automat
 export const createInspectionItem = (data) => request.post('/netops/automation/inspection/items/', data)
 export const updateInspectionItem = (id, data) => request.put(`/netops/automation/inspection/items/${id}/`, data)
 export const deleteInspectionItem = (id) => request.delete(`/netops/automation/inspection/items/${id}/`)
+
+// ── Wave 6 工单、服务申请与 SLA ──
+export const listUnifiedTickets = (params = {}) => request.get('/netops/tickets/', { params })
+export const getTicketSummary = (params = {}) => request.get('/netops/tickets/summary/', { params })
+
+export const listIncidentTickets = (params = {}) => request.get('/netops/ticket-incidents/', { params })
+export const getIncidentTicket = (id) => request.get(`/netops/ticket-incidents/${id}/`)
+export const performIncidentTicketAction = (id, data) => request.post(`/netops/ticket-incidents/${id}/actions/`, data)
+export const createTicketFromIncident = (incidentId) => request.post(`/netops/ticket-incidents/from-incident/${incidentId}/`)
+
+export const listTicketAssignmentGroups = () => request.get('/netops/ticket-assignment-groups/')
+export const createTicketAssignmentGroup = (data) => request.post('/netops/ticket-assignment-groups/', data)
+export const updateTicketAssignmentGroup = (id, data) => request.put(`/netops/ticket-assignment-groups/${id}/`, data)
+export const deleteTicketAssignmentGroup = (id) => request.delete(`/netops/ticket-assignment-groups/${id}/`)
+export const listTicketGroupMembers = (id) => request.get(`/netops/ticket-assignment-groups/${id}/members/`)
+export const addTicketGroupMember = (id, data) => request.post(`/netops/ticket-assignment-groups/${id}/members/`, data)
+export const removeTicketGroupMember = (id, userId) => request.delete(`/netops/ticket-assignment-groups/${id}/members/${userId}/`)
+
+export const listServiceCatalog = (params = {}) => request.get('/netops/service-catalog/', { params })
+export const getServiceCatalogItem = (id) => request.get(`/netops/service-catalog/${id}/`)
+export const createServiceCatalogItem = (data) => request.post('/netops/service-catalog/', data)
+export const publishServiceCatalogVersion = (id, data) => request.post(`/netops/service-catalog/${id}/versions/`, data)
+
+export const listServiceRequests = (params = {}) => request.get('/netops/service-requests/', { params })
+export const getServiceRequest = (id) => request.get(`/netops/service-requests/${id}/`)
+export const createServiceRequest = (data) => request.post('/netops/service-requests/', data)
+export const performServiceRequestAction = (id, data) => request.post(`/netops/service-requests/${id}/actions/`, data)
+export const linkServiceRequestChangeOrder = (id, data) => request.post(`/netops/service-requests/${id}/change-orders/`, data)
+
+export const listTicketWorkCalendars = () => request.get('/netops/ticket-sla/work-calendars/')
+export const saveTicketWorkCalendar = (data) => request.post('/netops/ticket-sla/work-calendars/', data)
+export const listTicketSlaPolicies = () => request.get('/netops/ticket-sla/policies/')
+export const saveTicketSlaPolicy = (data) => request.post('/netops/ticket-sla/policies/', data)

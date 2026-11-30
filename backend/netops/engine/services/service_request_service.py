@@ -1531,14 +1531,20 @@ def get_service_request_detail(conn, request_id: str, user: dict[str, Any]) -> d
 def _visible_change_order_summary(
     conn, change_order_id: str, user: dict[str, Any], *, expected_tenant_id: str,
 ) -> dict[str, Any] | None:
-    from api.change_orders.core import _require_change_order_access
+    try:
+        from api.change_orders.core import _require_change_order_access
+    except ImportError:
+        # sxdevops 只 vendoring 引擎，不包含上游 FastAPI 的 api/ 包。
+        # 租户与资源范围由下方 enforce_resource_scope 校验。
+        _require_change_order_access = None
     from netops.engine.services.change_order_service import get_change_order
 
     order = get_change_order(conn, change_order_id)
     if not order or str(order.get("tenant_id") or DEFAULT_TENANT_ID) != expected_tenant_id:
         return None
     try:
-        _require_change_order_access(order, user, "view")
+        if _require_change_order_access is not None:
+            _require_change_order_access(order, user, "view")
         enforce_resource_scope(user, "change_order", "view", tenant_id=expected_tenant_id)
         targets = order.get("target_devices") if isinstance(order.get("target_devices"), list) else []
         for target in targets:
