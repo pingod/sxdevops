@@ -161,6 +161,104 @@
             </el-table-column>
           </el-table>
         </el-tab-pane>
+
+        <el-tab-pane label="动作执行" name="actions">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-select
+                v-model="actionForm.device_id"
+                filterable
+                remote
+                reserve-keyword
+                :remote-method="searchActionDevices"
+                :loading="actionDevices.loading"
+                placeholder="搜索设备（主机名 / IP）"
+                style="width: 300px"
+                @change="onActionDeviceChange"
+              >
+                <el-option
+                  v-for="item in actionDevices.items"
+                  :key="item.id"
+                  :label="`${item.hostname || item.id}（${item.ip_address || item.id}）`"
+                  :value="item.id"
+                />
+              </el-select>
+              <el-select v-model="actionForm.action_code" filterable placeholder="选择动作" style="width: 230px">
+                <el-option
+                  v-for="item in actionOptions"
+                  :key="item.action_code"
+                  :label="`${item.name_zh || item.action_code}（${item.action_code}）`"
+                  :value="item.action_code"
+                />
+              </el-select>
+              <el-input v-model="actionForm.parametersText" placeholder="参数 JSON（可选）" style="width: 220px" />
+              <el-button v-if="canManage" type="primary" :loading="actionForm.running" @click="runAction">执行动作</el-button>
+              <el-button :loading="actionRuns.loading" @click="loadActionRuns">执行记录</el-button>
+            </div>
+          </div>
+
+          <el-alert
+            v-if="actionForm.deviceMissingProfile"
+            type="warning"
+            :closable="false"
+            show-icon
+            title="该设备尚未绑定平台档案"
+            description="先在「识别冲突」中识别并绑定平台档案，动作执行会使用该档案当前发布的版本。"
+          />
+
+          <el-descriptions v-if="actionResult" :column="4" border size="small" style="margin-top: 12px">
+            <el-descriptions-item label="结果">
+              <el-tag size="small" :type="actionResult.success ? 'success' : 'danger'">
+                {{ actionResult.success ? '成功' : '失败' }}
+              </el-tag>
+            </el-descriptions-item>
+            <el-descriptions-item label="记录数">{{ actionResult.records?.length || 0 }}</el-descriptions-item>
+            <el-descriptions-item label="解析状态">{{ actionResult.parse_status || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="解析器">{{ actionResult.parser || '-' }}</el-descriptions-item>
+            <el-descriptions-item v-if="actionResult.error" label="错误" :span="4">{{ actionResult.error }}</el-descriptions-item>
+          </el-descriptions>
+
+          <el-table
+            v-if="actionRecords.length"
+            :data="actionRecords"
+            size="small"
+            stripe
+            style="margin-top: 10px"
+          >
+            <el-table-column
+              v-for="key in actionColumns"
+              :key="key"
+              :prop="key"
+              :label="key"
+              min-width="140"
+              show-overflow-tooltip
+            />
+          </el-table>
+          <div v-if="actionRecords.length" class="netops-device-sub" style="margin-top: 6px">
+            共 {{ actionResult.records.length }} 条记录，表格展示前 {{ actionRecords.length }} 条。
+          </div>
+
+          <div class="netops-drawer-section-title" style="margin-top: 18px">最近执行记录</div>
+          <el-table v-loading="actionRuns.loading" :data="actionRuns.items" size="small" stripe>
+            <el-table-column label="时间" min-width="170">
+              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+            </el-table-column>
+            <el-table-column prop="action_code" label="动作" min-width="160" />
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.status === 'SUCCESS' ? 'success' : 'danger'">{{ row.status }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="record_count" label="记录数" width="90" />
+            <el-table-column label="耗时" width="100">
+              <template #default="{ row }">{{ row.duration_ms }} ms</template>
+            </el-table-column>
+            <el-table-column label="错误" min-width="180">
+              <template #default="{ row }">{{ row.error_code || row.failure_stage || '-' }}</template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无执行记录" :image-size="60" /></template>
+          </el-table>
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -432,11 +530,14 @@ import {
   createPlatformRelease,
   deletePlatformProfile,
   deletePlatformRelease,
+  executePlatformAction,
   getPlatformCapabilities,
   getPlatformProfile,
   getPlatformProfileHealth,
   bindDevicePlatform,
   identifyDevicePlatform,
+  listDeviceActionRuns,
+  listDevices,
   listPlatformConflicts,
   listPlatformProfileActions,
   listPlatformProfiles,
@@ -493,6 +594,23 @@ const bindDialog = reactive({
   profileId: '',
   allowVersionMismatch: false,
   force: false,
+})
+
+const actionDevices = reactive({ items: [], loading: false, loaded: false })
+const actionForm = reactive({
+  device_id: '',
+  action_code: '',
+  parametersText: '',
+  running: false,
+  deviceMissingProfile: false,
+})
+const actionOptions = ref([])
+const actionResult = ref(null)
+const actionRuns = reactive({ items: [], loading: false })
+const actionRecords = computed(() => (actionResult.value?.records || []).slice(0, 50))
+const actionColumns = computed(() => {
+  const first = actionRecords.value[0]
+  return first ? Object.keys(first).slice(0, 10) : []
 })
 
 const filteredProfiles = computed(() => {
@@ -632,6 +750,100 @@ function reloadActive() {
 }
 function onTabChange() {
   if (activeTab.value === 'conflicts') loadConflicts()
+  if (activeTab.value === 'actions' && !actionDevices.loaded) searchActionDevices('')
+}
+
+async function searchActionDevices(keyword) {
+  actionDevices.loading = true
+  try {
+    const data = await listDevices({ keyword: keyword || '', page_size: 20 })
+    actionDevices.items = Array.isArray(data?.items) ? data.items : []
+    actionDevices.loaded = true
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    actionDevices.loading = false
+  }
+}
+
+async function onActionDeviceChange(deviceId) {
+  actionForm.action_code = ''
+  actionResult.value = null
+  actionRuns.items = []
+  const device = actionDevices.items.find((item) => item.id === deviceId)
+  actionForm.deviceMissingProfile = !device?.platform_profile_id
+  if (!device?.platform_profile_id) {
+    actionOptions.value = []
+    return
+  }
+  try {
+    const data = await listPlatformProfileActions(device.platform_profile_id)
+    actionOptions.value = Array.isArray(data?.items) ? data.items : []
+  } catch (error) {
+    actionOptions.value = []
+  }
+}
+
+function parseActionParameters() {
+  const text = actionForm.parametersText.trim()
+  if (!text) return {}
+  const parsed = JSON.parse(text)
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('参数必须是 JSON 对象')
+  }
+  return parsed
+}
+
+async function runAction() {
+  if (!actionForm.device_id) {
+    ElMessage.warning('请先选择设备')
+    return
+  }
+  if (!actionForm.action_code) {
+    ElMessage.warning('请选择动作')
+    return
+  }
+  let parameters
+  try {
+    parameters = parseActionParameters()
+  } catch (error) {
+    ElMessage.error(error.message || '参数 JSON 无效')
+    return
+  }
+  actionForm.running = true
+  try {
+    actionResult.value = await executePlatformAction({
+      device_id: actionForm.device_id,
+      action_code: actionForm.action_code,
+      parameters,
+    })
+    if (actionResult.value?.success) {
+      ElMessage.success(`动作执行完成，解析 ${actionResult.value.records?.length || 0} 条记录`)
+    } else {
+      ElMessage.warning(actionResult.value?.error || '动作执行失败')
+    }
+    await loadActionRuns()
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '动作执行失败')
+  } finally {
+    actionForm.running = false
+  }
+}
+
+async function loadActionRuns() {
+  if (!actionForm.device_id) {
+    ElMessage.warning('请先选择设备')
+    return
+  }
+  actionRuns.loading = true
+  try {
+    const data = await listDeviceActionRuns(actionForm.device_id, { limit: 20 })
+    actionRuns.items = Array.isArray(data?.items) ? data.items : []
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '加载执行记录失败')
+  } finally {
+    actionRuns.loading = false
+  }
 }
 
 async function openDetail(row) {

@@ -11,6 +11,7 @@ class Device(models.Model):
     hostname = models.CharField(max_length=255, blank=True, default='')
     ip_address = models.CharField(max_length=64, blank=True, default='')
     platform = models.CharField(max_length=64, blank=True, default='')
+    platform_profile_id = models.CharField(max_length=64, null=True, blank=True)
     vendor = models.CharField(max_length=64, blank=True, default='')
     model = models.CharField(max_length=128, blank=True, default='')
     sn = models.CharField(max_length=128, blank=True, default='')

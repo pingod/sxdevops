@@ -43,7 +43,7 @@ class DevicePayloadTests(SimpleTestCase):
     def _device(self, **overrides):
         values = {
             'id': 'dev-1', 'hostname': 'sw1', 'ip_address': '10.0.0.1',
-            'platform': 'cisco_ios', 'vendor': 'cisco', 'model': 'C9300',
+            'platform': 'cisco_ios', 'platform_profile_id': '', 'vendor': 'cisco', 'model': 'C9300',
             'sn': 'SN1', 'serial_number': '', 'status': 'online', 'role': 'core',
             'site': 'A', 'site_id': '', 'rack_id': '', 'device_type_id': '',
             'device_category': 'network', 'function': '', 'zone': 'Unknown',
@@ -63,6 +63,7 @@ class DevicePayloadTests(SimpleTestCase):
         self.assertNotIn('password', payload)
         self.assertNotIn('current_config', payload)
         self.assertTrue(payload['monitoring_enabled'])
+        self.assertEqual(payload['platform_profile_id'], '')
 
     def test_device_payload_normalizes_flags_to_boolean(self):
         payload = _device_payload(self._device(monitoring_enabled=0))

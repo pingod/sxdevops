@@ -342,6 +342,9 @@ export const rejectPlatformRelease = (id, data = {}) => request.post(`/netops/pl
 export const publishPlatformRelease = (id) => request.post(`/netops/platforms/releases/${id}/publish/`)
 export const updatePlatformReleaseAction = (id, actionCode, data) => request.put(`/netops/platforms/releases/${id}/actions/${actionCode}/`, data)
 export const listPlatformConflicts = (params = {}) => request.get('/netops/platforms/identification-conflicts/', { params })
+export const previewPlatformAction = (data) => request.post('/netops/platforms/actions/preview/', data)
+export const executePlatformAction = (data) => request.post('/netops/platforms/actions/execute/', data)
+export const listDeviceActionRuns = (deviceId, params = {}) => request.get(`/netops/platforms/devices/${deviceId}/action-runs/`, { params })
 
 // ── Wave 8 对象存储 ──
 export const listLibrenmsInstances = () => request.get('/netops/platforms/librenms/instances/')

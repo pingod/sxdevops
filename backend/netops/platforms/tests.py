@@ -102,6 +102,14 @@ class PlatformRouteTests(SimpleTestCase):
             reverse('netops-platform-device-bind', args=['d-1']),
             '/api/netops/platforms/devices/d-1/bind/',
         )
+        self.assertEqual(
+            reverse('netops-platform-action-execute'),
+            '/api/netops/platforms/actions/execute/',
+        )
+        self.assertEqual(
+            reverse('netops-platform-device-action-runs', args=['d-1']),
+            '/api/netops/platforms/devices/d-1/action-runs/',
+        )
 
 
 class PlatformFeatureTests(SimpleTestCase):
@@ -146,6 +154,14 @@ class PlatformFeatureTests(SimpleTestCase):
         self.assertEqual(
             PlatformRegistryViewSet.rbac_permissions['device_bind'],
             'netops.platform.manage',
+        )
+        self.assertEqual(
+            PlatformRegistryViewSet.rbac_permissions['action_execute'],
+            'netops.platform.manage',
+        )
+        self.assertEqual(
+            PlatformRegistryViewSet.rbac_permissions['device_action_runs'],
+            'netops.platform.view',
         )
 
 
@@ -202,6 +218,31 @@ class PlatformPayloadTests(SimpleTestCase):
                 'device_id': 'd-1',
                 'action_code': 'Get CPU',
             })
+
+    def test_execute_payload_reuses_preview_contract(self):
+        with self.assertRaisesMessage(ValueError, 'device_id 不能为空'):
+            services.execute_payload({'action_code': 'get_cpu'})
+        with self.assertRaisesMessage(ValueError, 'parameters 必须是对象'):
+            services.execute_payload({
+                'device_id': 'd-1',
+                'action_code': 'get_cpu',
+                'parameters': ['bad'],
+            })
+        self.assertEqual(
+            services.execute_payload({
+                'device_id': 'd-1',
+                'action_code': 'get_cpu',
+            }),
+            {'device_id': 'd-1', 'action_code': 'get_cpu', 'parameters': {}},
+        )
+
+    def test_action_run_limit_is_bounded(self):
+        with self.assertRaisesMessage(ValueError, 'limit'):
+            services.action_runs('d-1', {}, limit=0)
+        with self.assertRaisesMessage(ValueError, 'limit'):
+            services.action_runs('d-1', {}, limit=101)
+        with self.assertRaisesMessage(ValueError, 'device_id'):
+            services.action_runs('', {})
 
 class LibreNMSPayloadTests(SimpleTestCase):
     def test_instance_create_requires_name_url_and_token(self):

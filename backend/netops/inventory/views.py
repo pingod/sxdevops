@@ -69,6 +69,7 @@ def _device_payload(device, include_tags=False):
         'hostname': device.hostname,
         'ip_address': device.ip_address,
         'platform': device.platform,
+        'platform_profile_id': device.platform_profile_id or '',
         'vendor': device.vendor,
         'model': device.model,
         'sn': device.sn,

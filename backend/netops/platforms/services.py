@@ -156,6 +156,68 @@ def preview_payload(data):
     return {'device_id': device_id, 'action_code': action_code, 'parameters': parameters}
 
 
+def execute_payload(data):
+    """执行动作与预览使用同一份参数契约；原始输出一律不返回给调用方。"""
+    return preview_payload(data)
+
+
+def execute_action(data, user):
+    payload = execute_payload(data)
+    return _registry().execute_platform_action(
+        payload['device_id'],
+        payload['action_code'],
+        user=user,
+        parameters=payload['parameters'],
+        include_raw_output=False,
+    )
+
+
+def action_runs(device_id, user, *, limit=20):
+    """返回设备最近的平台动作执行记录（不含原始输出）。"""
+    from netops.core.db import engine_connection
+    from netops.engine.core.rbac import authorize_resource, is_global_administrator
+    from netops.engine.core.tenant_policy import TENANT_ISOLATION_ENABLED
+
+    device_id = _text(device_id, 'device_id', max_length=128, required=True)
+    try:
+        limit = int(20 if limit in (None, '') else limit)
+    except (TypeError, ValueError):
+        raise ValueError('limit 必须是整数') from None
+    if limit < 1 or limit > 100:
+        raise ValueError('limit 必须在 1–100 之间')
+    with engine_connection() as conn:
+        row = conn.execute(
+            'SELECT id, tenant_id, site_id, device_group_id FROM devices WHERE id = ?',
+            (device_id,),
+        ).fetchone()
+        if not row:
+            raise LookupError('设备不存在')
+        device = dict(row)
+        user_tenant = str(user.get('tenant_id') or '').strip()
+        device_tenant = str(device.get('tenant_id') or '').strip()
+        if TENANT_ISOLATION_ENABLED and not is_global_administrator(user) and (
+            not user_tenant or not device_tenant or user_tenant != device_tenant
+        ):
+            raise PermissionError('设备不在当前租户范围内')
+        if not authorize_resource(
+            user,
+            'command',
+            'execute',
+            tenant_id=device_tenant or None,
+            site_id=device.get('site_id'),
+            device_group_id=device.get('device_group_id'),
+        ):
+            raise PermissionError('没有查看该设备动作执行记录的权限')
+        rows = conn.execute(
+            """SELECT id, action_code, status, failure_stage, error_code,
+                      record_count, duration_ms, output_bytes, created_at
+                 FROM platform_action_runs WHERE device_id = ?
+                ORDER BY created_at DESC, id DESC LIMIT ?""",
+            (device_id, limit),
+        ).fetchall()
+    return {'items': [dict(item) for item in rows]}
+
+
 def capabilities():
     service = _registry()
     return {

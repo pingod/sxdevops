@@ -7,7 +7,7 @@ from rest_framework.exceptions import APIException, ValidationError
 from rest_framework.response import Response
 
 from netops.core.audit import mirror_event
-from netops.core.views import NetopsServiceViewSet, translate_engine_exception
+from netops.core.views import NetopsConflict, NetopsServiceViewSet, translate_engine_exception
 
 from . import librenms, services
 
@@ -23,6 +23,8 @@ def _run(function, *args, **kwargs):
     except librenms.LibreNMSUnavailable as exc:
         raise LibreNMSUnavailableAPI(str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+        if getattr(exc, 'status_code', None) == 409:
+            raise NetopsConflict(str(exc)) from exc
         raise translate_engine_exception(exc) from exc
 
 
@@ -44,6 +46,8 @@ class PlatformRegistryViewSet(NetopsServiceViewSet):
         'migration_preview': 'netops.platform.view',
         'identification_conflicts': 'netops.platform.view',
         'action_preview': 'netops.platform.manage',
+        'action_execute': 'netops.platform.manage',
+        'device_action_runs': 'netops.platform.view',
         'identify': 'netops.platform.view',
         'device_identify': 'netops.platform.view',
         'device_bind': 'netops.platform.manage',
@@ -77,6 +81,42 @@ class PlatformRegistryViewSet(NetopsServiceViewSet):
             services.preview_platform_action, request.data or {}, self.netops_user()
         )
         return Response(payload)
+
+    @action(detail=False, methods=['post'], url_path='actions/execute')
+    def action_execute(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        payload = _run(services.execute_action, data, self.netops_user())
+        mirror_event(
+            request=request,
+            action='platform.action.execute',
+            title=f'执行平台动作 {data.get("action_code") or ""}',
+            summary='成功' if payload.get('success') else str(payload.get('error') or '失败'),
+            resource_type='netops_device',
+            resource_id=str(data.get('device_id') or ''),
+            severity='warning',
+            metadata={
+                'action_code': data.get('action_code'),
+                'record_count': len(payload.get('records') or []),
+                'parse_status': payload.get('parse_status'),
+            },
+        )
+        return Response(payload)
+
+    @action(
+        detail=False,
+        methods=['get'],
+        url_path=r'devices/(?P<device_id>[^/.]+)/action-runs',
+    )
+    def device_action_runs(self, request, device_id=None):
+        limit = request.query_params.get('limit') or 20
+        return Response(
+            _run(
+                services.action_runs,
+                device_id,
+                self.netops_user(),
+                limit=limit,
+            )
+        )
 
     @action(detail=False, methods=['post'])
     def identify(self, request):
