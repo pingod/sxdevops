@@ -1,18 +1,27 @@
 """平台注册与版本接口。"""
 from __future__ import annotations
 
+from rest_framework import status as http_status
 from rest_framework.decorators import action
+from rest_framework.exceptions import APIException, ValidationError
 from rest_framework.response import Response
 
 from netops.core.audit import mirror_event
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
-from . import services
+from . import librenms, services
+
+
+class LibreNMSUnavailableAPI(APIException):
+    status_code = http_status.HTTP_502_BAD_GATEWAY
+    default_detail = 'LibreNMS 实例不可用。'
 
 
 def _run(function, *args, **kwargs):
     try:
         return function(*args, **kwargs)
+    except librenms.LibreNMSUnavailable as exc:
+        raise LibreNMSUnavailableAPI(str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
         raise translate_engine_exception(exc) from exc
 
@@ -286,5 +295,120 @@ class PlatformReleaseViewSet(NetopsServiceViewSet):
             resource_type='netops_platform_release',
             resource_id=pk,
             resource_name=action_code,
+        )
+        return Response(payload)
+
+class LibreNMSInstanceViewSet(NetopsServiceViewSet):
+    """LibreNMS 原生实例管理。"""
+
+    netops_module = 'platforms'
+    rbac_permissions = {
+        'list': 'netops.platform.view',
+        'retrieve': 'netops.platform.view',
+        'devices': 'netops.platform.view',
+        'health': 'netops.platform.manage',
+        'create': 'netops.platform.manage',
+        'update': 'netops.platform.manage',
+        'partial_update': 'netops.platform.manage',
+    }
+
+    def list(self, request):
+        return Response(_run(librenms.list_instances))
+
+    def retrieve(self, request, pk=None):
+        return Response(_run(librenms.get_instance, pk))
+
+    def create(self, request):
+        payload = _run(librenms.create_instance, request.data or {})
+        mirror_event(
+            request=request,
+            action='librenms.instance.create',
+            title=f'创建 LibreNMS 实例 {_summary_text(payload, "display_name", "id")}',
+            resource_type='netops_librenms_instance',
+            resource_id=str(payload.get('id') or ''),
+            resource_name=_summary_text(payload, 'display_name'),
+        )
+        return Response(payload, status=201)
+
+    def update(self, request, pk=None):
+        payload = _run(librenms.update_instance, pk, request.data or {})
+        mirror_event(
+            request=request,
+            action='librenms.instance.update',
+            title=f'更新 LibreNMS 实例 {_summary_text(payload, "display_name", "id")}',
+            resource_type='netops_librenms_instance',
+            resource_id=str(payload.get('id') or pk or ''),
+            resource_name=_summary_text(payload, 'display_name'),
+        )
+        return Response(payload)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    @action(detail=True, methods=['post'], url_path='health')
+    def health(self, request, pk=None):
+        payload = _run(librenms.check_instance_health, pk)
+        instance = payload.get('instance') or {}
+        mirror_event(
+            request=request,
+            action='librenms.instance.health_check',
+            title=f'LibreNMS 健康检查 {_summary_text(instance, "display_name")}',
+            summary=str(payload.get('state') or ''),
+            resource_type='netops_librenms_instance',
+            resource_id=str(instance.get('id') or pk or ''),
+            resource_name=_summary_text(instance, 'display_name'),
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['get'])
+    def devices(self, request, pk=None):
+        return Response(
+            _run(librenms.list_native_devices, pk, request.query_params)
+        )
+
+
+class LibreNMSBindingViewSet(NetopsServiceViewSet):
+    """LibreNMS 设备绑定。"""
+
+    netops_module = 'platforms'
+    rbac_permissions = {
+        'list': 'netops.platform.view',
+        'upsert': 'netops.platform.manage',
+        'disable': 'netops.platform.manage',
+    }
+
+    def list(self, request):
+        return Response(_run(librenms.list_bindings, request.query_params))
+
+    @action(detail=False, methods=['post'])
+    def upsert(self, request):
+        data = request.data or {}
+        device_id = str(data.get('device_id') or '').strip()
+        if not device_id:
+            raise ValidationError('device_id 必填')
+        payload = _run(librenms.upsert_binding, device_id, data)
+        mirror_event(
+            request=request,
+            action='librenms.binding.upsert',
+            title=f'绑定 LibreNMS 设备 {device_id}',
+            summary=str(payload.get('librenms_device_id') or ''),
+            resource_type='netops_librenms_binding',
+            resource_id=str(payload.get('id') or ''),
+            resource_name=str(payload.get('librenms_hostname') or ''),
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['post'])
+    def disable(self, request):
+        device_id = str((request.data or {}).get('device_id') or '').strip()
+        if not device_id:
+            raise ValidationError('device_id 必填')
+        payload = _run(librenms.disable_binding, device_id)
+        mirror_event(
+            request=request,
+            action='librenms.binding.disable',
+            title=f'停用 LibreNMS 绑定 {device_id}',
+            resource_type='netops_librenms_binding',
+            resource_id=device_id,
         )
         return Response(payload)

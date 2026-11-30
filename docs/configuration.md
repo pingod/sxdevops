@@ -66,6 +66,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `NETOPS_CREDENTIAL_ENCRYPTION_KEY` | 网络设备与配置凭据的 PBKDF2 主密钥，与 `CMDB_PASSWORD_ENCRYPTION_KEY` 相互独立。保存任何网络凭据前配置并单独备份；留空时加密/解密直接报错，不会退化为明文 |
 | `NETOPS_STORAGE_ROOT` | 配置快照存储目录，默认 `backend/netops/data/storage`；Compose 挂载 `netops_data` 卷 |
 | `NETOPS_SPOOL_ROOT` | 上传与导出临时目录，默认 `backend/netops/data/spool` |
+| `NETOPS_LIBRENMS_ALLOWED_HOSTS` | LibreNMS 实例 Base URL 允许的主机白名单（逗号分隔，可带端口），默认沿用引擎的 `librenms,localhost,127.0.0.1`；为空时不覆盖引擎默认值 |
 
 `NETOPS_MODULES` 只控制菜单与权限可见性，不会创建或删除表；schema 由 `netops.core.migrations.0001_nexora_schema` 的基线快照建立。关闭模块比回退数据库更容易，删库会丢失全部网络运维数据。
 

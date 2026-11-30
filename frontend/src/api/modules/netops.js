@@ -285,6 +285,15 @@ export const updatePlatformReleaseAction = (id, actionCode, data) => request.put
 export const listPlatformConflicts = (params = {}) => request.get('/netops/platforms/identification-conflicts/', { params })
 
 // ── Wave 8 对象存储 ──
+export const listLibrenmsInstances = () => request.get('/netops/platforms/librenms/instances/')
+export const createLibrenmsInstance = (data) => request.post('/netops/platforms/librenms/instances/', data)
+export const updateLibrenmsInstance = (id, data) => request.patch(`/netops/platforms/librenms/instances/${id}/`, data)
+export const checkLibrenmsHealth = (id) => request.post(`/netops/platforms/librenms/instances/${id}/health/`)
+export const listLibrenmsNativeDevices = (id, params = {}) => request.get(`/netops/platforms/librenms/instances/${id}/devices/`, { params })
+export const listLibrenmsBindings = (params = {}) => request.get('/netops/platforms/librenms/bindings/', { params })
+export const upsertLibrenmsBinding = (data) => request.post('/netops/platforms/librenms/bindings/upsert/', data)
+export const disableLibrenmsBinding = (data) => request.post('/netops/platforms/librenms/bindings/disable/', data)
+
 export const getStorageStatus = () => request.get('/netops/storage/status/')
 export const listStorageObjects = (params = {}) => request.get('/netops/storage/objects/', { params })
 export const getStorageObjectContent = (params = {}) => request.get('/netops/storage/objects/content/', { params, responseType: 'text' })

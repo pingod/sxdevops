@@ -44,6 +44,7 @@ services:
       NETOPS_MODULES: ${NETOPS_MODULES:-core,inventory,config,monitoring,cmdb,ipam,automation,tickets,pam,reporting,platforms,storage,knowledge,changeorders}
       NETOPS_DB_NAME: ${NETOPS_DB_NAME:-nexora}
       NETOPS_CREDENTIAL_ENCRYPTION_KEY: ${NETOPS_CREDENTIAL_ENCRYPTION_KEY:-}
+      NETOPS_LIBRENMS_ALLOWED_HOSTS: ${NETOPS_LIBRENMS_ALLOWED_HOSTS:-}
       SXDEVOPS_NETOPS_BOOTSTRAP: "1"
     volumes:
       - aiops_runtime:/app/backend/runtime
@@ -339,6 +340,7 @@ services:
       NETOPS_MODULES: ${NETOPS_MODULES:-core,inventory,config,monitoring,cmdb,ipam,automation,tickets,pam,reporting,platforms,storage,knowledge,changeorders}
       NETOPS_DB_NAME: ${NETOPS_DB_NAME:-nexora}
       NETOPS_CREDENTIAL_ENCRYPTION_KEY: ${NETOPS_CREDENTIAL_ENCRYPTION_KEY:-}
+      NETOPS_LIBRENMS_ALLOWED_HOSTS: ${NETOPS_LIBRENMS_ALLOWED_HOSTS:-}
     volumes:
       - netops_data:/app/backend/netops/data
     command: ["python", "manage.py", "netops_worker", "--interval", "5"]
@@ -375,6 +377,7 @@ services:
       NETOPS_MODULES: ${NETOPS_MODULES:-core,inventory,config,monitoring,cmdb,ipam,automation,tickets,pam,reporting,platforms,storage,knowledge,changeorders}
       NETOPS_DB_NAME: ${NETOPS_DB_NAME:-nexora}
       NETOPS_CREDENTIAL_ENCRYPTION_KEY: ${NETOPS_CREDENTIAL_ENCRYPTION_KEY:-}
+      NETOPS_LIBRENMS_ALLOWED_HOSTS: ${NETOPS_LIBRENMS_ALLOWED_HOSTS:-}
     command: ["python", "manage.py", "netops_scheduler", "--refresh-seconds", "60"]
 
   postgres:

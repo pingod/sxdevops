@@ -614,6 +614,12 @@ const routes = [
         meta: { title: '平台注册', icon: 'Cpu', permission: 'netops.platform.view' },
       },
       {
+        path: 'netops/librenms',
+        name: 'NetopsLibrenms',
+        component: () => import('@/views/netops/NetopsLibrenms.vue'),
+        meta: { title: 'LibreNMS 兼容', icon: 'Connection', permission: 'netops.platform.view' },
+      },
+      {
         path: 'netops/storage',
         name: 'NetopsStorage',
         component: () => import('@/views/netops/NetopsStorage.vue'),

@@ -575,6 +575,9 @@ os.environ.setdefault(
     'STORAGE_SPOOL_ROOT',
     os.getenv('NETOPS_SPOOL_ROOT', str(BASE_DIR / 'netops' / 'data' / 'spool')),
 )
+_netops_librenms_hosts = os.getenv('NETOPS_LIBRENMS_ALLOWED_HOSTS', '').strip()
+if _netops_librenms_hosts:
+    os.environ.setdefault('LIBRENMS_ALLOWED_HOSTS', _netops_librenms_hosts)
 
 # 测试结束后清理后台线程残留的 PostgreSQL 会话，避免删除测试库失败。
 TEST_RUNNER = 'sxdevops.test_runner.SxDevOpsTestRunner'

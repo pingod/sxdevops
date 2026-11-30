@@ -9,9 +9,11 @@ from django.urls import reverse
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
-from netops.platforms import services
+from netops.platforms import librenms, services
 from netops.platforms.urls import router
 from netops.platforms.views import (
+    LibreNMSBindingViewSet,
+    LibreNMSInstanceViewSet,
     PlatformProfileViewSet,
     PlatformRegistryViewSet,
     PlatformReleaseViewSet,
@@ -22,7 +24,14 @@ class PlatformRouteTests(SimpleTestCase):
     def test_wave8_platform_routes_are_registered(self):
         prefixes = {prefix for prefix, _viewset, _basename in router.registry}
         self.assertEqual(
-            prefixes, {'platforms', 'platforms/profiles', 'platforms/releases'}
+            prefixes,
+            {
+                'platforms',
+                'platforms/profiles',
+                'platforms/releases',
+                'platforms/librenms/instances',
+                'platforms/librenms/bindings',
+            },
         )
 
     def test_app_is_installed(self):
@@ -56,6 +65,30 @@ class PlatformRouteTests(SimpleTestCase):
         self.assertEqual(
             reverse('netops-platform-capabilities'),
             '/api/netops/platforms/capabilities/',
+        )
+        self.assertEqual(
+            reverse('netops-librenms-instance-list'),
+            '/api/netops/platforms/librenms/instances/',
+        )
+        self.assertEqual(
+            reverse('netops-librenms-instance-health', args=['lnms-1']),
+            '/api/netops/platforms/librenms/instances/lnms-1/health/',
+        )
+        self.assertEqual(
+            reverse('netops-librenms-instance-devices', args=['lnms-1']),
+            '/api/netops/platforms/librenms/instances/lnms-1/devices/',
+        )
+        self.assertEqual(
+            reverse('netops-librenms-binding-list'),
+            '/api/netops/platforms/librenms/bindings/',
+        )
+        self.assertEqual(
+            reverse('netops-librenms-binding-upsert'),
+            '/api/netops/platforms/librenms/bindings/upsert/',
+        )
+        self.assertEqual(
+            reverse('netops-librenms-binding-disable'),
+            '/api/netops/platforms/librenms/bindings/disable/',
         )
 
 
@@ -149,3 +182,82 @@ class PlatformPayloadTests(SimpleTestCase):
                 'device_id': 'd-1',
                 'action_code': 'Get CPU',
             })
+
+class LibreNMSPayloadTests(SimpleTestCase):
+    def test_instance_create_requires_name_url_and_token(self):
+        with self.assertRaisesMessage(ValueError, 'display_name 必填'):
+            librenms.create_instance({})
+        with self.assertRaisesMessage(ValueError, 'LibreNMS 地址'):
+            librenms.create_instance({
+                'display_name': 'lab',
+                'base_url': 'https://librenms.example.com',
+                'token_credential_id': 'cred-1',
+            })
+        with self.assertRaisesMessage(ValueError, 'token_credential_id 必填'):
+            librenms.create_instance({
+                'display_name': 'lab',
+                'base_url': 'http://localhost:8000',
+            })
+
+    def test_instance_cannot_be_created_enabled(self):
+        with self.assertRaisesMessage(ValueError, '健康检查'):
+            librenms.create_instance({
+                'display_name': 'lab',
+                'base_url': 'http://localhost:8000',
+                'token_credential_id': 'cred-1',
+                'enabled': True,
+            })
+
+    def test_instance_update_requires_fields(self):
+        with self.assertRaisesMessage(ValueError, '没有可更新的字段'):
+            librenms.update_instance('lnms-1', {})
+
+    def test_boolean_fields_accept_string_forms(self):
+        self.assertTrue(librenms._bool('true', 'enabled'))
+        self.assertFalse(librenms._bool('off', 'enabled'))
+        with self.assertRaisesMessage(ValueError, 'enabled'):
+            librenms._bool('maybe', 'enabled')
+
+    def test_safe_instance_hides_token(self):
+        item = librenms._safe_instance({
+            'id': 'lnms-1',
+            'display_name': 'lab',
+            'base_url': 'http://localhost:8000',
+            'token_credential_id': 'cred-1',
+            'has_token': True,
+            'enabled': False,
+        })
+        self.assertEqual(item['id'], 'lnms-1')
+        self.assertTrue(item['has_token'])
+        self.assertNotIn('encrypted_password', item)
+
+    def test_binding_desired_state_is_validated(self):
+        with self.assertRaisesMessage(ValueError, 'desired_state'):
+            librenms.upsert_binding('d-1', {
+                'instance_id': 'lnms-1',
+                'native_device_id': '1',
+                'desired_state': 'paused',
+            })
+
+    def test_binding_list_rejects_unknown_state(self):
+        with self.assertRaisesMessage(ValueError, 'desired_state'):
+            librenms.list_bindings({'desired_state': 'paused'})
+
+    def test_librenms_permissions_follow_platform_codes(self):
+        self.assertEqual(LibreNMSInstanceViewSet.netops_module, 'platforms')
+        self.assertEqual(
+            LibreNMSInstanceViewSet.rbac_permissions['list'],
+            'netops.platform.view',
+        )
+        self.assertEqual(
+            LibreNMSInstanceViewSet.rbac_permissions['health'],
+            'netops.platform.manage',
+        )
+        self.assertEqual(
+            LibreNMSBindingViewSet.rbac_permissions['upsert'],
+            'netops.platform.manage',
+        )
+        self.assertEqual(
+            LibreNMSBindingViewSet.rbac_permissions['list'],
+            'netops.platform.view',
+        )
