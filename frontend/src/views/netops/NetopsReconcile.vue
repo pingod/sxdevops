@@ -227,7 +227,7 @@ function summarize(value) {
 async function loadRuns() {
   loading.runs = true
   try {
-    const { data } = await listReconciliationRuns({ ...runFilters })
+    const data = await listReconciliationRuns({ ...runFilters })
     runs.value = data?.items || []
     runTotal.value = data?.total || 0
     openRunCount.value = runs.value.filter((row) => row.status === 'open').length
@@ -250,7 +250,7 @@ async function loadFindings() {
     if (!params.status) delete params.status
     if (!params.risk_level) delete params.risk_level
     if (selectedRun.value) params.run_id = selectedRun.value.id
-    const { data } = await listReconciliationFindings(params)
+    const data = await listReconciliationFindings(params)
     findings.value = data?.items || []
     findingTotal.value = data?.total || 0
   } catch (error) {
@@ -268,7 +268,7 @@ function suggestedActionType(row) {
 
 async function applyAction(row, actionType) {
   try {
-    const { data } = await requestReconciliationAction(row.id, { action_type: actionType })
+    const data = await requestReconciliationAction(row.id, { action_type: actionType })
     ElMessage.success('处理动作已提交')
     if (data?.id) {
       try {
@@ -301,7 +301,7 @@ function ignoreFinding(row) {
 async function materialize() {
   materializing.value = true
   try {
-    const { data } = await materializeReconciliation()
+    const data = await materializeReconciliation()
     ElMessage.success(`已生成 ${data?.total_findings ?? 0} 条差异发现`)
     selectedRun.value = null
     await Promise.all([loadRuns(), loadFindings()])

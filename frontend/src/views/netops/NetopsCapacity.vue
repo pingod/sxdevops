@@ -249,7 +249,7 @@ async function openTrend(row) {
   trendLoading.value = true
   activeInterface.value = ''
   try {
-    const { data } = await getCapacityDeviceTrend(row.device_id, { days: 30, top_n: 5 })
+    const data = await getCapacityDeviceTrend(row.device_id, { days: 30, top_n: 5 })
     trend.value = data || { interfaces: [] }
     activeInterface.value = data?.interfaces?.[0]?.interface_name || ''
     await nextTick()

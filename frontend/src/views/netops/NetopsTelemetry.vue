@@ -273,7 +273,7 @@ function formatTime(value) {
 }
 
 async function loadSubscriptions() {
-  const { data } = await listTelemetrySubscriptions({
+  const data = await listTelemetrySubscriptions({
     page: subscriptionPage.value,
     page_size: 20,
   })
@@ -290,13 +290,13 @@ async function loadAll() {
     listTelemetryProfiles(),
   ])
   if (results[1].status === 'fulfilled') {
-    templates.value = results[1].value.data?.items || []
+    templates.value = results[1].value?.items || []
   }
   if (results[2].status === 'fulfilled') {
-    collectors.value = results[2].value.data?.items || []
+    collectors.value = results[2].value?.items || []
   }
   if (results[3].status === 'fulfilled') {
-    profiles.value = results[3].value.data?.items || []
+    profiles.value = results[3].value?.items || []
   }
   const failed = results.filter(item => item.status === 'rejected')
   if (failed.length) {
@@ -311,7 +311,7 @@ async function openSubscription(row) {
   activeSubscription.value = row
   runtime.value = row.runtime || {}
   try {
-    const { data } = await getTelemetrySubscription(row.id)
+    const data = await getTelemetrySubscription(row.id)
     activeSubscription.value = data?.subscription || row
     runtime.value = data?.runtime || row.runtime || {}
   } finally {
@@ -323,7 +323,7 @@ async function openCapacity(row) {
   capacity.value = null
   capacityVisible.value = true
   try {
-    const { data } = await getTelemetryCollectorCapacity(row.id)
+    const data = await getTelemetryCollectorCapacity(row.id)
     capacity.value = data || {}
   } catch (error) {
     ElMessage.error(error?.response?.data?.detail || '读取采集器容量失败')

@@ -338,7 +338,7 @@ async function loadSubnets() {
     if (!params.site) delete params.site
     if (!params.status) delete params.status
     if (!params.family) delete params.family
-    const { data } = await listIpamSubnets(params)
+    const data = await listIpamSubnets(params)
     subnets.value = data?.items || []
     subnetTotal.value = data?.total || 0
   } catch (error) {
@@ -354,9 +354,9 @@ async function loadOptions() {
     listCmdbSites({ page: 1, page_size: 200 }),
     listCmdbVrfs({ page: 1, page_size: 200 }),
   ])
-  if (results[0].status === 'fulfilled') spaces.value = results[0].value.data?.items || []
-  if (results[1].status === 'fulfilled') sites.value = results[1].value.data?.items || []
-  if (results[2].status === 'fulfilled') vrfs.value = results[2].value.data?.items || []
+  if (results[0].status === 'fulfilled') spaces.value = results[0].value?.items || []
+  if (results[1].status === 'fulfilled') sites.value = results[1].value?.items || []
+  if (results[2].status === 'fulfilled') vrfs.value = results[2].value?.items || []
 }
 
 function applyFilters() {
@@ -381,7 +381,7 @@ async function loadAddresses() {
   try {
     const params = { ...addressFilters }
     if (!params.status) delete params.status
-    const { data } = await listSubnetAddresses(subnetDrawer.subnet.id, params)
+    const data = await listSubnetAddresses(subnetDrawer.subnet.id, params)
     subnetDrawer.addresses = data?.items || []
     subnetDrawer.addressTotal = data?.total || 0
   } catch (error) {
@@ -509,7 +509,7 @@ async function allocateAddress() {
   if (!subnetDrawer.subnet) return
   allocateDialog.saving = true
   try {
-    const { data } = await allocateSubnetAddress(subnetDrawer.subnet.id, { ...allocateDialog.form })
+    const data = await allocateSubnetAddress(subnetDrawer.subnet.id, { ...allocateDialog.form })
     ElMessage.success(`已分配 ${data?.address || '地址'}`)
     allocateDialog.visible = false
     await Promise.all([loadAddresses(), loadSubnets()])

@@ -232,7 +232,7 @@ async function loadFrames() {
   try {
     const params = { ...filters }
     if (!params.site_id) delete params.site_id
-    const { data } = await listOdfFrames(params)
+    const data = await listOdfFrames(params)
     frames.value = data?.items || []
     frameTotal.value = data?.total || 0
   } catch (error) {
@@ -248,7 +248,7 @@ async function loadAll() {
 
 async function loadStats() {
   try {
-    const { data } = await getOdfStats()
+    const data = await getOdfStats()
     stats.value = data || {}
   } catch {
     // 统计失败不影响列表。
@@ -257,7 +257,7 @@ async function loadStats() {
 
 async function loadSites() {
   try {
-    const { data } = await listCmdbSites({ page: 1, page_size: 200 })
+    const data = await listCmdbSites({ page: 1, page_size: 200 })
     sites.value = data?.items || []
   } catch {
     // 站点下拉失败不阻塞列表。
@@ -313,7 +313,7 @@ async function openDetail(row) {
   detail.loading = true
   detail.frame = row
   try {
-    const { data } = await getOdfFrame(row.id)
+    const data = await getOdfFrame(row.id)
     detail.frame = data
   } catch (error) {
     ElMessage.error(errorMessage(error, '加载 ODF 端子失败'))

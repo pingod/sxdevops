@@ -257,7 +257,7 @@ function formatBps(value) {
 async function load() {
   loading.value = true
   try {
-    const { data } = await getMonitoringOverview()
+    const data = await getMonitoringOverview()
     overview.value = data || {}
   } finally {
     loading.value = false
@@ -269,7 +269,7 @@ async function openDevice(row) {
   detailLoading.value = true
   detail.value = { device: row, interfaces: [], trend: { series: [] } }
   try {
-    const { data } = await getMonitoringDevice(row.id)
+    const data = await getMonitoringDevice(row.id)
     detail.value = data || detail.value
   } finally {
     detailLoading.value = false

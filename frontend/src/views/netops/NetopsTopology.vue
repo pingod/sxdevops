@@ -207,7 +207,7 @@ async function load() {
   loading.value = true
   errorMessage.value = ''
   try {
-    const { data } = await getTopologyGraph({ include_stale: includeStale.value, limit: 2000 })
+    const data = await getTopologyGraph({ include_stale: includeStale.value, limit: 2000 })
     graph.value = data || { nodes: [], edges: [], anchors: [] }
     await nextTick()
     renderChart()

@@ -254,7 +254,7 @@ function formatTime(value) {
 async function load() {
   loading.value = true
   try {
-    const { data } = await listWanLinks({
+    const data = await listWanLinks({
       ...filters.value,
       page: page.value,
       page_size: pageSize.value,
@@ -283,7 +283,7 @@ async function loadHistory() {
   if (!activeLink.value) return
   detailLoading.value = true
   try {
-    const { data } = await getWanLinkHistory(activeLink.value.id, {
+    const data = await getWanLinkHistory(activeLink.value.id, {
       history_hours: historyHours.value,
     })
     history.value = data || { history: [], events: [] }

@@ -515,7 +515,7 @@ async function loadStats() {
   const keys = ['sites', 'racks', 'vlans', 'vrfs']
   results.forEach((result, index) => {
     if (result.status === 'fulfilled') {
-      stats[keys[index]] = result.value.data?.total || 0
+      stats[keys[index]] = result.value?.total || 0
     }
   })
 }
@@ -523,7 +523,7 @@ async function loadStats() {
 async function loadSites() {
   loading.sites = true
   try {
-    const { data } = await listCmdbSites({ ...siteFilters })
+    const data = await listCmdbSites({ ...siteFilters })
     sites.value = data?.items || []
     siteTotal.value = data?.total || 0
   } catch (error) {
@@ -536,7 +536,7 @@ async function loadSites() {
 async function loadRacks() {
   loading.racks = true
   try {
-    const { data } = await listCmdbRacks({ ...rackFilters })
+    const data = await listCmdbRacks({ ...rackFilters })
     racks.value = data?.items || []
     rackTotal.value = data?.total || 0
     stats.racks = data?.total || 0
@@ -553,7 +553,7 @@ async function loadVlans() {
   try {
     const params = { ...vlanFilters }
     if (!params.status) delete params.status
-    const { data } = await listCmdbVlans(params)
+    const data = await listCmdbVlans(params)
     vlans.value = data?.items || []
     vlanTotal.value = data?.total || 0
     stats.vlans = data?.total || 0
@@ -568,7 +568,7 @@ async function loadVlans() {
 async function loadVrfs() {
   loading.vrfs = true
   try {
-    const { data } = await listCmdbVrfs({ ...vrfFilters })
+    const data = await listCmdbVrfs({ ...vrfFilters })
     vrfs.value = data?.items || []
     vrfTotal.value = data?.total || 0
     stats.vrfs = data?.total || 0
@@ -591,7 +591,7 @@ async function onTabChange(name) {
 async function loadDeviceTypes() {
   loading.deviceTypes = true
   try {
-    const { data } = await listCmdbDeviceTypes({ ...deviceTypeFilters })
+    const data = await listCmdbDeviceTypes({ ...deviceTypeFilters })
     deviceTypes.value = data?.items || []
     deviceTypeTotal.value = data?.total || 0
     loaded.deviceTypes = true
@@ -709,7 +709,7 @@ async function openRackLayout(row) {
 async function loadRackLayout(row = null) {
   rackLayout.loading = true
   try {
-    const { data } = await getCmdbRackLayout(rackLayout.rackId)
+    const data = await getCmdbRackLayout(rackLayout.rackId)
     rackLayout.rack = data || row || rackLayout.rack
     rackLayout.devices = data?.devices || data?.placements || []
   } catch (error) {

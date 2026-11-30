@@ -225,7 +225,7 @@ async function locate() {
   if (!targetIp.value.trim()) return ElMessage.warning('请输入目标 IP')
   locating.value = true
   try {
-    const { data } = await locateIp({
+    const data = await locateIp({
       target_ip: targetIp.value.trim(),
       force_refresh: forceRefresh.value,
     })
@@ -241,7 +241,7 @@ async function locate() {
 async function loadEndpoints() {
   loading.endpoints = true
   try {
-    const { data } = await listNetworkEndpoints()
+    const data = await listNetworkEndpoints()
     endpoints.value = data?.entries || []
     endpointStats.total = data?.total ?? endpoints.value.length
     loaded.endpoints = true
@@ -255,7 +255,7 @@ async function loadEndpoints() {
 async function loadArp() {
   loading.arp = true
   try {
-    const { data } = await getArpTable()
+    const data = await getArpTable()
     arpEntries.value = data?.entries || []
     arpStats.total = data?.total ?? arpEntries.value.length
     arpStats.out_of_scope_total = data?.out_of_scope_total || 0

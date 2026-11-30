@@ -290,7 +290,7 @@ async function openAlert(row) {
   detailLoading.value = true
   actionNote.value = ''
   try {
-    const { data } = await getAlert(row.id)
+    const data = await getAlert(row.id)
     activeAlert.value = data?.alert || row
     activity.value = data?.activity || []
   } finally {
@@ -328,7 +328,7 @@ async function resolve(row) {
 onMounted(async () => {
   await load()
   try {
-    const { data } = await getAlertSummary()
+    const data = await getAlertSummary()
     summary.value = data || summary.value
   } catch {
     // 摘要失败不影响列表。
