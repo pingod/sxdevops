@@ -487,6 +487,7 @@ INSTALLED_APPS = [
     'netops.network.apps.NetopsNetworkConfig',
     'netops.automation.apps.NetopsAutomationConfig',
     'netops.tickets.apps.NetopsTicketsConfig',
+    'netops.pam.apps.NetopsPamConfig',
 ]
 
 MIDDLEWARE = [
@@ -536,7 +537,7 @@ NETOPS_ENABLED = _bool_value(os.getenv('NETOPS_ENABLED'), True) and (
 NETOPS_MODULES = [
     item.strip().lower()
     for item in os.getenv(
-        'NETOPS_MODULES', 'core,inventory,config,monitoring,cmdb,ipam,automation,tickets'
+        'NETOPS_MODULES', 'core,inventory,config,monitoring,cmdb,ipam,automation,tickets,pam'
     ).split(',')
     if item.strip()
 ]

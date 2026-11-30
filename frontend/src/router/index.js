@@ -596,6 +596,12 @@ const routes = [
         meta: { title: 'SLA 配置', icon: 'Timer', permission: 'netops.sla.view' },
       },
       {
+        path: 'netops/pam',
+        name: 'NetopsPam',
+        component: () => import('@/views/netops/NetopsPam.vue'),
+        meta: { title: '会话审计', icon: 'Lock', permission: 'netops.pam.view' },
+      },
+      {
         path: 'network/noc',
         name: 'NetworkNoc',
         component: () => import('@/views/NetworkNoc.vue'),

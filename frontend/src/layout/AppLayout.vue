@@ -298,6 +298,7 @@ const menuItems = [
       { path: '/netops/tickets', visibilityKey: 'netops.tickets', title: '网络工单', icon: 'Tickets', permission: 'netops.ticket.view' },
       { path: '/netops/service-catalog', visibilityKey: 'netops.service', title: '服务目录', icon: 'Files', permission: 'netops.service.view' },
       { path: '/netops/sla', visibilityKey: 'netops.sla', title: 'SLA 配置', icon: 'Timer', permission: 'netops.sla.view' },
+      { path: '/netops/pam', visibilityKey: 'netops.pam', title: '会话审计', icon: 'Lock', permission: 'netops.pam.view' },
     ],
   },
   {

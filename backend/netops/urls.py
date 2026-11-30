@@ -9,4 +9,5 @@ urlpatterns = [
     path('', include('netops.network.urls')),
     path('', include('netops.automation.urls')),
     path('', include('netops.tickets.urls')),
+    path('', include('netops.pam.urls')),
 ]

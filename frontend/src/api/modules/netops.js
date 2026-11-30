@@ -247,3 +247,15 @@ export const listTicketWorkCalendars = () => request.get('/netops/ticket-sla/wor
 export const saveTicketWorkCalendar = (data) => request.post('/netops/ticket-sla/work-calendars/', data)
 export const listTicketSlaPolicies = () => request.get('/netops/ticket-sla/policies/')
 export const saveTicketSlaPolicy = (data) => request.post('/netops/ticket-sla/policies/', data)
+
+// ── Wave 7 PAM 会话审计与访问申请 ──
+export const listPamSessions = (params = {}) => request.get('/netops/pam/sessions/', { params })
+export const getPamSession = (id) => request.get(`/netops/pam/sessions/${id}/`)
+export const getPamSessionCommands = (id) => request.get(`/netops/pam/sessions/${id}/commands/`)
+export const killPamSession = (id) => request.post(`/netops/pam/sessions/${id}/kill/`)
+export const exportPamSessions = (params = {}) => request.get('/netops/pam/sessions/export/', { params, responseType: 'blob' })
+export const listPamAccessRequests = (params = {}) => request.get('/netops/pam/access-requests/', { params })
+export const createPamAccessRequest = (data) => request.post('/netops/pam/access-requests/', data)
+export const approvePamAccessRequest = (id, data = {}) => request.post(`/netops/pam/access-requests/${id}/approve/`, data)
+export const rejectPamAccessRequest = (id, data = {}) => request.post(`/netops/pam/access-requests/${id}/reject/`, data)
+export const listPamAssets = (params = {}) => request.get('/netops/pam/assets/', { params })
