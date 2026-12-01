@@ -42,6 +42,9 @@
             <el-icon><RefreshRight /></el-icon>
             刷新
           </el-button>
+          <el-button v-if="canManage" type="primary" @click="openDiscoveryDialog">发起采集</el-button>
+          <el-button @click="openRunsDrawer">采集记录</el-button>
+          <el-button v-if="canManage" @click="openIconsDialog">图标管理</el-button>
         </div>
       </div>
 
@@ -85,14 +88,135 @@
         <el-table-column prop="status" label="状态" width="90" />
       </el-table>
     </el-drawer>
+
+    <el-dialog v-model="discoveryDialogVisible" title="发起拓扑采集" width="560px">
+      <el-form label-width="100px">
+        <el-form-item label="采集范围">
+          <el-select v-model="discoveryForm.scope" style="width: 100%">
+            <el-option label="全部在线设备" value="full" />
+            <el-option label="指定站点" value="site" />
+            <el-option label="指定设备" value="devices" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="discoveryForm.scope === 'site'" label="站点 ID">
+          <el-input v-model="discoveryForm.site_id" />
+        </el-form-item>
+        <el-form-item v-if="discoveryForm.scope === 'devices'" label="设备 ID">
+          <el-input v-model="discoveryForm.device_ids" placeholder="多个设备 ID 用逗号分隔" />
+        </el-form-item>
+        <div class="netops-form-hint">采集在后台逐个设备执行，单台失败只标记该设备失败，不影响其他设备。</div>
+      </el-form>
+      <template #footer>
+        <el-button @click="discoveryDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="discoveryStarting" @click="startDiscovery">开始采集</el-button>
+      </template>
+    </el-dialog>
+
+    <el-drawer v-model="runsDrawerVisible" title="拓扑采集记录" size="72%">
+      <div class="netops-detail-toolbar">
+        <el-button :loading="runsLoading" @click="loadRuns">刷新</el-button>
+        <span class="netops-device-sub">最近 20 次采集；点击记录查看设备结果与 LLDP 证据。</span>
+      </div>
+      <el-table v-loading="runsLoading" :data="runs" stripe @row-click="openRunDetail">
+        <el-table-column label="开始" width="170">
+          <template #default="{ row }">{{ formatTime(row.started_at) }}</template>
+        </el-table-column>
+        <el-table-column prop="scope" label="范围" width="90" />
+        <el-table-column label="状态" width="100">
+          <template #default="{ row }">
+            <el-tag size="small" :type="runTag(row.status)">{{ runLabel(row.status) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="进度" width="110">
+          <template #default="{ row }">{{ row.processed_devices || 0 }} / {{ row.total_devices || 0 }}</template>
+        </el-table-column>
+        <el-table-column label="成功 / 部分 / 失败" width="150">
+          <template #default="{ row }">{{ row.success_devices || 0 }} / {{ row.partial_devices || 0 }} / {{ row.failed_devices || 0 }}</template>
+        </el-table-column>
+        <el-table-column prop="requested_by" label="发起人" width="120" />
+        <el-table-column v-if="canManage" label="操作" width="90" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="warning" size="small" :disabled="!['pending', 'running'].includes(row.status)" @click.stop="cancelRun(row)">取消</el-button>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="暂无采集记录" :image-size="80" />
+        </template>
+      </el-table>
+
+      <template v-if="activeRun">
+        <h4 class="netops-drawer-title">运行详情 · {{ activeRun.run?.id }}</h4>
+        <el-descriptions :column="3" border size="small">
+          <el-descriptions-item label="状态">{{ runLabel(activeRun.run?.status) }}</el-descriptions-item>
+          <el-descriptions-item label="设备数">{{ activeRun.run?.total_devices ?? '-' }}</el-descriptions-item>
+          <el-descriptions-item label="观测数">{{ activeRun.run?.total_observations ?? '-' }}</el-descriptions-item>
+          <el-descriptions-item label="生成链路">{{ activeRun.run?.total_links ?? '-' }}</el-descriptions-item>
+          <el-descriptions-item label="错误码">{{ activeRun.run?.last_error_code || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="完成时间">{{ formatTime(activeRun.run?.completed_at) }}</el-descriptions-item>
+        </el-descriptions>
+        <el-table :data="activeRun.devices || []" size="small" stripe style="margin-top: 12px" max-height="260">
+          <el-table-column prop="hostname" label="设备" min-width="150" />
+          <el-table-column prop="status" label="状态" width="90" />
+          <el-table-column prop="attempt_count" label="尝试" width="70" />
+          <el-table-column prop="error_code" label="错误码" min-width="160" />
+          <el-table-column prop="error_message" label="错误信息" min-width="240" show-overflow-tooltip />
+        </el-table>
+      </template>
+    </el-drawer>
+
+    <el-dialog v-model="iconsDialogVisible" title="拓扑图标与布局" width="760px">
+      <div class="netops-detail-toolbar">
+        <el-select v-model="iconForm.device_type" style="width: 150px">
+          <el-option v-for="item in deviceTypes" :key="item.value" :label="item.label" :value="item.value" />
+        </el-select>
+        <el-input v-model="iconForm.name" placeholder="图标名称" style="width: 180px" />
+        <input ref="iconFileRef" type="file" accept=".svg,.png" />
+        <el-button v-if="canManage" type="primary" :loading="iconUploading" @click="uploadIcon">上传图标</el-button>
+      </div>
+      <el-table :data="icons" size="small" stripe max-height="300">
+        <el-table-column prop="name" label="图标" min-width="150" />
+        <el-table-column prop="device_type" label="适用类型" width="130" />
+        <el-table-column prop="content_type" label="格式" width="120" />
+        <el-table-column label="类型默认" width="100">
+          <template #default="{ row }">
+            <el-tag v-if="iconDefaults[row.device_type] === row.id" size="small" type="success">默认</el-tag>
+            <el-button v-else-if="canManage" link type="primary" size="small" @click="setDefaultIcon(row)">设为默认</el-button>
+          </template>
+        </el-table-column>
+        <el-table-column label="设备图标" width="90">
+          <template #default="{ row }">
+            <el-button v-if="canManage" link type="primary" size="small" @click="assignIcon(row)">应用</el-button>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="暂无自定义图标" :image-size="60" />
+        </template>
+      </el-table>
+      <div class="netops-form-hint">点击“应用”把图标绑定到当前选中节点对应的设备；未绑定设备时使用类型默认图标。</div>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { RefreshRight, Share } from '@element-plus/icons-vue'
 import echarts from '@/lib/echarts'
-import { getTopologyGraph } from '@/api/modules/netops'
+import {
+  cancelTopologyDiscoveryRun,
+  getTopologyDiscoveryRun,
+  getTopologyGraph,
+  listTopologyDiscoveryRuns,
+  listTopologyIcons,
+  setTopologyDeviceIcon,
+  setTopologyIconDefault,
+  triggerTopologyDiscovery,
+  uploadTopologyIcon,
+} from '@/api/modules/netops'
+import { useAuthStore } from '@/stores/auth'
+
+const authStore = useAuthStore()
+const canManage = computed(() => authStore.hasPermission('netops.topology.manage'))
 
 const loading = ref(false)
 const includeStale = ref(false)
@@ -110,6 +234,37 @@ const staleEdgeCount = computed(
 
 const detailVisible = ref(false)
 const activeNode = ref(null)
+
+const discoveryDialogVisible = ref(false)
+const discoveryStarting = ref(false)
+const discoveryForm = reactive({ scope: 'full', site_id: '', device_ids: '' })
+
+const runsDrawerVisible = ref(false)
+const runsLoading = ref(false)
+const runs = ref([])
+const activeRun = ref(null)
+
+const iconsDialogVisible = ref(false)
+const iconUploading = ref(false)
+const icons = ref([])
+const iconDefaults = ref({})
+const iconOverrides = ref({})
+const iconFileRef = ref(null)
+const iconForm = reactive({ device_type: 'switch', name: '' })
+
+const deviceTypes = [
+  { value: 'switch', label: '交换机' },
+  { value: 'router', label: '路由器' },
+  { value: 'firewall', label: '防火墙' },
+  { value: 'load_balancer', label: '负载均衡' },
+  { value: 'waf', label: 'WAF' },
+  { value: 'vpn_gateway', label: 'VPN 网关' },
+  { value: 'server', label: '服务器' },
+  { value: 'wireless_ap', label: '无线 AP' },
+  { value: 'wireless_controller', label: '无线控制器' },
+  { value: 'wireless', label: '无线' },
+  { value: 'generic', label: '通用' },
+]
 
 const nodeNames = computed(() => {
   const map = {}
@@ -147,6 +302,190 @@ function formatTime(value) {
   return date.toLocaleString('zh-CN', { hour12: false })
 }
 
+function errorText(error, fallback) {
+  const data = error?.response?.data
+  if (typeof data === 'string' && data) return data
+  if (data?.detail) return data.detail
+  return fallback
+}
+
+function runTag(status) {
+  return {
+    pending: 'info',
+    running: 'warning',
+    completed: 'success',
+    partial: 'warning',
+    failed: 'danger',
+    cancelled: 'info',
+  }[status] || 'info'
+}
+
+function runLabel(status) {
+  return {
+    pending: '待执行',
+    running: '采集中',
+    completed: '已完成',
+    partial: '部分完成',
+    failed: '失败',
+    cancelled: '已取消',
+  }[status] || status || '-'
+}
+
+function openDiscoveryDialog() {
+  Object.assign(discoveryForm, { scope: 'full', site_id: '', device_ids: '' })
+  discoveryDialogVisible.value = true
+}
+
+async function startDiscovery() {
+  const payload = { scope: discoveryForm.scope }
+  if (discoveryForm.scope === 'site') payload.site_id = discoveryForm.site_id.trim()
+  if (discoveryForm.scope === 'devices') {
+    payload.device_ids = discoveryForm.device_ids
+      .split(',')
+      .map(item => item.trim())
+      .filter(Boolean)
+  }
+  discoveryStarting.value = true
+  try {
+    const data = await triggerTopologyDiscovery(payload)
+    ElMessage.success(`采集已启动，共 ${data?.device_count ?? 0} 台设备`)
+    discoveryDialogVisible.value = false
+    await loadRuns()
+    runsDrawerVisible.value = true
+  } catch (error) {
+    ElMessage.error(errorText(error, '发起拓扑采集失败'))
+  } finally {
+    discoveryStarting.value = false
+  }
+}
+
+function openRunsDrawer() {
+  runsDrawerVisible.value = true
+  loadRuns()
+}
+
+async function loadRuns() {
+  runsLoading.value = true
+  try {
+    const data = await listTopologyDiscoveryRuns({ limit: 20 })
+    runs.value = data?.items || []
+  } catch (error) {
+    ElMessage.error(errorText(error, '读取采集记录失败'))
+  } finally {
+    runsLoading.value = false
+  }
+}
+
+async function openRunDetail(row) {
+  try {
+    activeRun.value = await getTopologyDiscoveryRun(row.id, { device_limit: 100 })
+  } catch (error) {
+    ElMessage.error(errorText(error, '读取采集详情失败'))
+  }
+}
+
+async function cancelRun(row) {
+  try {
+    await ElMessageBox.confirm('取消本次拓扑采集？已完成的设备结果会保留。', '取消采集', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await cancelTopologyDiscoveryRun(row.id)
+    ElMessage.success('已请求取消采集')
+    await loadRuns()
+  } catch (error) {
+    ElMessage.error(errorText(error, '取消采集失败'))
+  }
+}
+
+function openIconsDialog() {
+  iconsDialogVisible.value = true
+  loadIcons()
+}
+
+async function loadIcons() {
+  try {
+    const data = await listTopologyIcons()
+    icons.value = data?.icons || []
+    iconDefaults.value = data?.type_defaults || {}
+    iconOverrides.value = data?.device_overrides || {}
+    if (graph.value.nodes?.length) renderChart()
+  } catch (error) {
+    ElMessage.error(errorText(error, '读取拓扑图标失败'))
+  }
+}
+
+async function uploadIcon() {
+  const file = iconFileRef.value?.files?.[0]
+  if (!file) {
+    ElMessage.warning('请选择 SVG 或 PNG 文件')
+    return
+  }
+  if (!iconForm.name.trim()) {
+    ElMessage.warning('请输入图标名称')
+    return
+  }
+  const formData = new FormData()
+  formData.append('file', file)
+  formData.append('device_type', iconForm.device_type)
+  formData.append('name', iconForm.name.trim())
+  iconUploading.value = true
+  try {
+    await uploadTopologyIcon(formData)
+    ElMessage.success('图标已上传')
+    iconForm.name = ''
+    if (iconFileRef.value) iconFileRef.value.value = ''
+    await loadIcons()
+  } catch (error) {
+    ElMessage.error(errorText(error, '上传图标失败'))
+  } finally {
+    iconUploading.value = false
+  }
+}
+
+async function setDefaultIcon(row) {
+  try {
+    await setTopologyIconDefault(row.device_type, row.id)
+    ElMessage.success('已设为类型默认图标')
+    await loadIcons()
+  } catch (error) {
+    ElMessage.error(errorText(error, '设置默认图标失败'))
+  }
+}
+
+function nodeDeviceType(node) {
+  const metadata = node?.metadata || {}
+  return String(
+    metadata.device_type || metadata.device_category || metadata.type || 'generic',
+  ).toLowerCase()
+}
+
+function iconForNode(node) {
+  const override = iconOverrides.value?.[node.device_id]
+  const iconId = override?.icon_id || iconDefaults.value?.[nodeDeviceType(node)]
+  const icon = (icons.value || []).find(item => item.id === iconId)
+  return icon ? `image://${icon.content_url}` : null
+}
+
+async function assignIcon(row) {
+  const node = activeNode.value
+  if (!node?.device_id) {
+    ElMessage.warning('请先在拓扑图中选择一台设备节点')
+    return
+  }
+  try {
+    await setTopologyDeviceIcon(node.device_id, {
+      device_type: row.device_type,
+      icon_id: row.id,
+    })
+    ElMessage.success('设备图标已更新')
+    await loadIcons()
+  } catch (error) {
+    ElMessage.error(errorText(error, '设置设备图标失败'))
+  }
+}
+
 function renderChart() {
   if (!chartRef.value) return
   if (!chart) chart = echarts.init(chartRef.value)
@@ -170,15 +509,18 @@ function renderChart() {
       edgeSymbol: ['none', 'arrow'],
       force: { repulsion: 420, edgeLength: [80, 200], gravity: 0.08 },
       categories: categories.map(name => ({ name })),
-      data: nodes.value.map((node) => ({
-        id: String(node.id),
-        name: node.display_name || node.canonical_key || node.id,
-        category: categories.indexOf(node.node_type || 'unknown'),
-        nodeType: node.node_type || '',
-        raw: node,
-        symbolSize: node.node_type === 'site' ? 30 : 20,
-        itemStyle: node.status === 'stale' ? { opacity: 0.45 } : undefined,
-      })),
+      data: nodes.value.map((node) => {
+        const iconUrl = iconForNode(node)
+        return {
+          id: String(node.id),
+          name: node.display_name || node.canonical_key || node.id,
+          category: categories.indexOf(node.node_type || 'unknown'),
+          nodeType: node.node_type || '',
+          raw: node,
+          ...(iconUrl ? { symbol: iconUrl, symbolSize: [28, 28] } : { symbolSize: node.node_type === 'site' ? 30 : 20 }),
+          itemStyle: node.status === 'stale' ? { opacity: 0.45 } : undefined,
+        }
+      }),
       links: edges.value.map((edge) => ({
         source: String(edge.source_node_id),
         target: String(edge.target_node_id),
@@ -209,6 +551,7 @@ async function load() {
   try {
     const data = await getTopologyGraph({ include_stale: includeStale.value, limit: 2000 })
     graph.value = data || { nodes: [], edges: [], anchors: [] }
+    await loadIcons()
     await nextTick()
     renderChart()
     if (!nodes.value.length) {
@@ -247,5 +590,24 @@ onBeforeUnmount(() => {
 
 .netops-drawer-title {
   margin: 20px 0 12px;
+}
+
+.netops-detail-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.netops-device-sub {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.netops-form-hint {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  margin-left: 100px;
 }
 </style>

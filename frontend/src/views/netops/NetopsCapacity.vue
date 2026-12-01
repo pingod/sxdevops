@@ -134,6 +134,55 @@
             </div>
           </div>
         </el-tab-pane>
+
+        <el-tab-pane label="快照历史" name="snapshots">
+          <div class="netops-detail-toolbar">
+            <el-select v-model="snapshotDays" style="width: 140px" @change="loadSnapshotTrend">
+              <el-option label="最近 7 天" :value="7" />
+              <el-option label="最近 30 天" :value="30" />
+              <el-option label="最近 90 天" :value="90" />
+            </el-select>
+            <el-button v-if="canManage" type="primary" :loading="snapshotSaving" @click="captureSnapshot">
+              立即生成快照
+            </el-button>
+            <span class="netops-device-sub">调度器每天 02:17 自动生成一次；同一日期只保留一条自动快照。</span>
+          </div>
+          <div ref="snapshotChartRef" class="netops-trend-canvas" />
+          <el-table v-loading="snapshotLoading" :data="snapshots" stripe style="margin-top: 12px">
+            <el-table-column type="expand">
+              <template #default="{ row }">
+                <div class="netops-snapshot-detail">
+                  <span>风险分布：{{ riskSummaryText(row.summary) }}</span>
+                  <span>热点接口：{{ row.summary?.hot_interface_count ?? 0 }}</span>
+                  <span>Top 风险：{{ topRiskText(row.summary) }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="snapshot_date" label="日期" width="120" />
+            <el-table-column label="生成时间" width="180">
+              <template #default="{ row }">{{ formatTime(row.captured_at) }}</template>
+            </el-table-column>
+            <el-table-column label="来源" width="100">
+              <template #default="{ row }">{{ row.source === 'scheduled' ? '自动' : '手动' }}</template>
+            </el-table-column>
+            <el-table-column label="在线设备" width="100">
+              <template #default="{ row }">{{ row.summary?.total_devices ?? '-' }}</template>
+            </el-table-column>
+            <el-table-column label="平均 CPU / 内存" width="150">
+              <template #default="{ row }">{{ row.summary?.avg_cpu ?? '-' }}% / {{ row.summary?.avg_memory ?? '-' }}%</template>
+            </el-table-column>
+            <el-table-column label="高负载设备" width="130">
+              <template #default="{ row }">{{ (row.summary?.high_cpu_count || 0) + (row.summary?.high_memory_count || 0) }}</template>
+            </el-table-column>
+            <el-table-column label="风险设备" width="110">
+              <template #default="{ row }">{{ row.summary?.risk_device_count ?? 0 }}</template>
+            </el-table-column>
+            <el-table-column prop="created_by" label="创建人" width="120" />
+            <template #empty>
+              <el-empty description="暂无容量快照" :image-size="80" />
+            </template>
+          </el-table>
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -187,14 +236,22 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import { RefreshRight, TrendCharts } from '@element-plus/icons-vue'
 import echarts from '@/lib/echarts'
 import {
+  createCapacitySnapshot,
   getCapacityDeviceTrend,
   getCapacityForecast,
   getCapacityOverview,
+  getCapacitySnapshotTrend,
+  listCapacitySnapshots,
 } from '@/api/modules/netops'
+import { useAuthStore } from '@/stores/auth'
+
+const authStore = useAuthStore()
+const canManage = computed(() => authStore.hasPermission('netops.capacity.manage'))
 
 const loading = ref(false)
 const activeTab = ref('risk')
@@ -207,6 +264,13 @@ const trend = ref({ interfaces: [] })
 const activeInterface = ref('')
 const trendChartRef = ref(null)
 let trendChart = null
+
+const snapshotDays = ref(30)
+const snapshots = ref([])
+const snapshotLoading = ref(false)
+const snapshotSaving = ref(false)
+const snapshotChartRef = ref(null)
+let snapshotChart = null
 
 const activeEntry = computed(
   () => (trend.value.interfaces || []).find(item => item.interface_name === activeInterface.value),
@@ -295,8 +359,87 @@ function renderTrend() {
   }, true)
 }
 
+function formatTime(value) {
+  if (!value) return '-'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return String(value)
+  return date.toLocaleString('zh-CN', { hour12: false })
+}
+
+function riskSummaryText(summary) {
+  const counts = summary?.risk_counts || {}
+  const parts = Object.entries(counts).map(([key, value]) => `${riskLabel(key)} ${value}`)
+  return parts.length ? parts.join(' / ') : '无'
+}
+
+function topRiskText(summary) {
+  const items = summary?.top_risk_devices || []
+  if (!items.length) return '无'
+  return items.map(item => `${item.hostname || item.device_id}（${item.capacity_score}）`).join('、')
+}
+
+async function loadSnapshots() {
+  snapshotLoading.value = true
+  try {
+    const data = await listCapacitySnapshots({ limit: 60 })
+    snapshots.value = data?.items || []
+  } finally {
+    snapshotLoading.value = false
+  }
+}
+
+async function loadSnapshotTrend() {
+  const data = await getCapacitySnapshotTrend({ days: snapshotDays.value })
+  await nextTick()
+  renderSnapshotTrend(data)
+}
+
+function renderSnapshotTrend(payload) {
+  if (!snapshotChartRef.value) return
+  if (!snapshotChart) snapshotChart = echarts.init(snapshotChartRef.value)
+  const rows = payload?.items || []
+  snapshotChart.setOption({
+    tooltip: { trigger: 'axis' },
+    legend: { data: ['平均 CPU', '平均内存', '风险设备'], bottom: 0 },
+    grid: { left: 48, right: 48, top: 24, bottom: 48 },
+    xAxis: { type: 'category', data: rows.map(item => item.snapshot_date), boundaryGap: false },
+    yAxis: [
+      { type: 'value', name: '%', max: 100 },
+      { type: 'value', name: '设备', minInterval: 1 },
+    ],
+    dataZoom: [{ type: 'inside', start: 0, end: 100 }],
+    series: [
+      { name: '平均 CPU', type: 'line', smooth: true, showSymbol: false, data: rows.map(item => item.avg_cpu) },
+      { name: '平均内存', type: 'line', smooth: true, showSymbol: false, data: rows.map(item => item.avg_memory) },
+      { name: '风险设备', type: 'bar', yAxisIndex: 1, data: rows.map(item => item.risk_device_count) },
+    ],
+  }, true)
+}
+
+async function captureSnapshot() {
+  snapshotSaving.value = true
+  try {
+    await createCapacitySnapshot()
+    ElMessage.success('容量快照已生成')
+    await Promise.all([loadSnapshots(), loadSnapshotTrend()])
+  } catch (error) {
+    const detail = error?.response?.data?.detail
+    ElMessage.error(detail || '生成容量快照失败')
+  } finally {
+    snapshotSaving.value = false
+  }
+}
+
+watch(activeTab, (tab) => {
+  if (tab === 'snapshots') {
+    loadSnapshots()
+    loadSnapshotTrend()
+  }
+})
+
 function handleResize() {
   trendChart?.resize()
+  snapshotChart?.resize()
 }
 
 onMounted(() => {
@@ -308,6 +451,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', handleResize)
   trendChart?.dispose()
   trendChart = null
+  snapshotChart?.dispose()
+  snapshotChart = null
 })
 </script>
 
@@ -347,5 +492,14 @@ onBeforeUnmount(() => {
 
 .netops-drawer-title {
   margin: 0 0 10px;
+}
+
+.netops-snapshot-detail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  padding: 4px 12px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
 }
 </style>

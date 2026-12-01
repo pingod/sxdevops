@@ -39,9 +39,18 @@
             <el-icon><RefreshRight /></el-icon>
             刷新
           </el-button>
+          <el-button v-if="canManage && activeTab === 'windows'" type="primary" @click="openWindowDialog">
+            <el-icon><Plus /></el-icon>
+            新建维护窗口
+          </el-button>
+          <el-button v-if="canManage && activeTab === 'capacity'" :loading="capacityRefreshing" @click="refreshCapacity">
+            刷新容量建议
+          </el-button>
         </div>
       </div>
 
+      <el-tabs v-model="activeTab">
+        <el-tab-pane label="WAN 链路" name="links">
       <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
         <div class="workbench-toolbar-left">
           <el-input
@@ -112,6 +121,76 @@
           @size-change="applyFilters"
         />
       </div>
+        </el-tab-pane>
+
+        <el-tab-pane label="维护窗口" name="windows">
+          <el-alert
+            type="info"
+            :closable="false"
+            show-icon
+            title="维护窗口内的 WAN 告警按窗口范围抑制通知；窗口记录保留，不影响链路采样。"
+            style="margin-bottom: 12px"
+          />
+          <el-table v-loading="windowsLoading" :data="windows" stripe>
+            <el-table-column prop="name" label="窗口" min-width="180" />
+            <el-table-column label="范围" min-width="200">
+              <template #default="{ row }">{{ windowScope(row) }}</template>
+            </el-table-column>
+            <el-table-column prop="recurrence" label="重复" width="90" />
+            <el-table-column label="开始" width="170">
+              <template #default="{ row }">{{ formatTime(row.starts_at) }}</template>
+            </el-table-column>
+            <el-table-column label="结束" width="170">
+              <template #default="{ row }">{{ formatTime(row.ends_at) }}</template>
+            </el-table-column>
+            <el-table-column prop="created_by" label="创建人" width="120" />
+            <el-table-column label="启用" width="80">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '是' : '否' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column v-if="canManage" label="操作" width="110" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="danger" size="small" @click="removeWindow(row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无 WAN 维护窗口" :image-size="80" />
+            </template>
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane label="容量建议" name="capacity">
+          <el-table v-loading="capacityLoading" :data="capacityItems" stripe>
+            <el-table-column label="链路" min-width="180">
+              <template #default="{ row }">{{ linkName(row.link_id) }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="110">
+              <template #default="{ row }">
+                <el-tag size="small" :type="capacityTag(row.status)">{{ capacityLabel(row.status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="recommendation" label="建议" min-width="240" />
+            <el-table-column label="置信度" width="90">
+              <template #default="{ row }">{{ Number(row.confidence || 0).toFixed(2) }}</template>
+            </el-table-column>
+            <el-table-column label="P95 利用率" width="110">
+              <template #default="{ row }">{{ row.evidence?.p95_utilization_pct == null ? '-' : Number(row.evidence.p95_utilization_pct).toFixed(1) + '%' }}</template>
+            </el-table-column>
+            <el-table-column label="窗口" width="110">
+              <template #default="{ row }">{{ row.evidence?.window_days ? row.evidence.window_days + ' 天' : '-' }}</template>
+            </el-table-column>
+            <el-table-column v-if="canManage" label="操作" width="100" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="reviewCapacity(row)">处理</el-button>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无容量建议，可先刷新建议" :image-size="80" />
+            </template>
+          </el-table>
+        </el-tab-pane>
+      </el-tabs>
     </div>
 
     <el-drawer v-model="detailVisible" :title="`WAN 链路 · ${activeLink?.link_name || ''}`" size="68%" @opened="renderHistory">
@@ -164,15 +243,68 @@
         </template>
       </div>
     </el-drawer>
+
+    <el-dialog v-model="windowDialogVisible" title="新建 WAN 维护窗口" width="620px">
+      <el-form label-width="110px">
+        <el-form-item label="名称" required>
+          <el-input v-model="windowForm.name" maxlength="160" />
+        </el-form-item>
+        <el-form-item label="关联链路">
+          <el-select v-model="windowForm.link_id" clearable filterable style="width: 100%">
+            <el-option v-for="item in items" :key="item.id" :label="item.link_name" :value="item.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="开始时间" required>
+          <el-date-picker v-model="windowForm.starts_at" type="datetime" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="结束时间" required>
+          <el-date-picker v-model="windowForm.ends_at" type="datetime" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="重复">
+          <el-select v-model="windowForm.recurrence" style="width: 100%">
+            <el-option label="仅一次" value="once" />
+            <el-option label="每天" value="daily" />
+            <el-option label="每周" value="weekly" />
+            <el-option label="每月" value="monthly" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="时区">
+          <el-input v-model="windowForm.timezone" placeholder="Asia/Shanghai" />
+        </el-form-item>
+        <el-form-item label="原因">
+          <el-input v-model="windowForm.reason" />
+        </el-form-item>
+        <div class="netops-form-hint">维护窗口只抑制窗口内的 WAN 告警通知，链路采样与历史记录继续保留。</div>
+      </el-form>
+      <template #footer>
+        <el-button @click="windowDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="windowSaving" @click="saveWindow">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { Connection, RefreshRight } from '@element-plus/icons-vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Connection, Plus, RefreshRight } from '@element-plus/icons-vue'
 import echarts from '@/lib/echarts'
-import { getWanLinkHistory, listWanLinks } from '@/api/modules/netops'
+import {
+  deleteWanMaintenanceWindow,
+  getWanLinkHistory,
+  listWanCapacityRecommendations,
+  listWanLinks,
+  listWanMaintenanceWindows,
+  refreshWanCapacityRecommendations,
+  saveWanMaintenanceWindow,
+  updateWanCapacityRecommendation,
+} from '@/api/modules/netops'
+import { useAuthStore } from '@/stores/auth'
 
+const authStore = useAuthStore()
+const canManage = computed(() => authStore.hasPermission('netops.wan.manage'))
+
+const activeTab = ref('links')
 const loading = ref(false)
 const items = ref([])
 const total = ref(0)
@@ -180,6 +312,24 @@ const page = ref(1)
 const pageSize = ref(20)
 const summary = ref({})
 const filters = ref({ keyword: '', provider: '', health_status: '' })
+
+const windows = ref([])
+const windowsLoading = ref(false)
+const capacityItems = ref([])
+const capacityLoading = ref(false)
+const capacityRefreshing = ref(false)
+
+const windowDialogVisible = ref(false)
+const windowSaving = ref(false)
+const windowForm = reactive({
+  name: '',
+  link_id: '',
+  starts_at: null,
+  ends_at: null,
+  recurrence: 'once',
+  timezone: 'Asia/Shanghai',
+  reason: '',
+})
 
 const detailVisible = ref(false)
 const detailLoading = ref(false)
@@ -332,6 +482,162 @@ function handleResize() {
   historyChart?.resize()
 }
 
+function linkName(linkId) {
+  const item = items.value.find(link => link.id === linkId)
+  return item?.link_name || linkId || '-'
+}
+
+function windowScope(row) {
+  if (row.link_id) return `链路 · ${linkName(row.link_id)}`
+  if (row.site_id) return `站点 · ${row.site_id}`
+  if (row.device_id) return `设备 · ${row.device_id}`
+  if (row.link_group_id) return `链路组 · ${row.link_group_id}`
+  return '-'
+}
+
+function capacityTag(status) {
+  return {
+    review: 'warning',
+    observing: 'info',
+    handled: 'success',
+    not_applicable: 'info',
+  }[status] || 'info'
+}
+
+function capacityLabel(status) {
+  return {
+    review: '待评估',
+    observing: '观察中',
+    handled: '已处理',
+    not_applicable: '不适用',
+  }[status] || status || '-'
+}
+
+function errorText(error, fallback) {
+  const data = error?.response?.data
+  if (typeof data === 'string' && data) return data
+  if (data?.detail) return data.detail
+  return fallback
+}
+
+async function loadWindows() {
+  windowsLoading.value = true
+  try {
+    const data = await listWanMaintenanceWindows()
+    windows.value = data?.items || []
+  } finally {
+    windowsLoading.value = false
+  }
+}
+
+async function loadCapacity() {
+  capacityLoading.value = true
+  try {
+    const data = await listWanCapacityRecommendations()
+    capacityItems.value = data?.items || []
+  } finally {
+    capacityLoading.value = false
+  }
+}
+
+function openWindowDialog() {
+  const now = new Date()
+  Object.assign(windowForm, {
+    name: '',
+    link_id: '',
+    starts_at: now,
+    ends_at: new Date(now.getTime() + 2 * 60 * 60 * 1000),
+    recurrence: 'once',
+    timezone: 'Asia/Shanghai',
+    reason: '',
+  })
+  windowDialogVisible.value = true
+}
+
+async function saveWindow() {
+  if (!windowForm.name.trim()) {
+    ElMessage.warning('请输入窗口名称')
+    return
+  }
+  if (!windowForm.starts_at || !windowForm.ends_at) {
+    ElMessage.warning('请选择维护时间范围')
+    return
+  }
+  windowSaving.value = true
+  try {
+    await saveWanMaintenanceWindow({
+      name: windowForm.name.trim(),
+      link_id: windowForm.link_id,
+      starts_at: new Date(windowForm.starts_at).toISOString(),
+      ends_at: new Date(windowForm.ends_at).toISOString(),
+      recurrence: windowForm.recurrence,
+      timezone: windowForm.timezone,
+      reason: windowForm.reason,
+    })
+    ElMessage.success('WAN 维护窗口已创建')
+    windowDialogVisible.value = false
+    await loadWindows()
+  } catch (error) {
+    ElMessage.error(errorText(error, '创建维护窗口失败'))
+  } finally {
+    windowSaving.value = false
+  }
+}
+
+async function removeWindow(row) {
+  try {
+    await ElMessageBox.confirm(`删除维护窗口「${row.name}」？`, '删除窗口', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteWanMaintenanceWindow(row.id)
+    ElMessage.success('维护窗口已删除')
+    await loadWindows()
+  } catch (error) {
+    ElMessage.error(errorText(error, '删除维护窗口失败'))
+  }
+}
+
+async function refreshCapacity() {
+  capacityRefreshing.value = true
+  try {
+    await refreshWanCapacityRecommendations()
+    ElMessage.success('容量建议已刷新')
+    await loadCapacity()
+  } catch (error) {
+    ElMessage.error(errorText(error, '刷新容量建议失败'))
+  } finally {
+    capacityRefreshing.value = false
+  }
+}
+
+async function reviewCapacity(row) {
+  let note = ''
+  try {
+    const result = await ElMessageBox.prompt('填写处理说明（可选）', '处理容量建议', {
+      inputPlaceholder: '例如：已提交扩容工单 / 观察一周',
+      confirmButtonText: '标记已处理',
+      cancelButtonText: '取消',
+    })
+    note = result.value || ''
+  } catch {
+    return
+  }
+  try {
+    await updateWanCapacityRecommendation(row.id, { status: 'handled', note })
+    ElMessage.success('容量建议已标记处理')
+    await loadCapacity()
+  } catch (error) {
+    ElMessage.error(errorText(error, '处理容量建议失败'))
+  }
+}
+
+watch(activeTab, (tab) => {
+  if (tab === 'windows') loadWindows()
+  if (tab === 'capacity') loadCapacity()
+})
+
 onMounted(() => {
   load()
   window.addEventListener('resize', handleResize)
@@ -380,5 +686,12 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: flex-end;
   margin-top: 12px;
+}
+
+.netops-form-hint {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  margin-left: 110px;
 }
 </style>

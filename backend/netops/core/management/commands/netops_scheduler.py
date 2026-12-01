@@ -54,6 +54,28 @@ class Command(BaseCommand):
             misfire_grace_time=300,
         )
 
+    def _register_capacity_snapshot(self, scheduler):
+        """每天生成一次容量快照，供容量历史趋势回看。"""
+        from apscheduler.triggers.cron import CronTrigger
+
+        from netops.monitoring.capacity_history_service import snapshot_daily
+
+        expression = getattr(settings, 'NETOPS_CAPACITY_SNAPSHOT_CRON', '17 2 * * *')
+        try:
+            trigger = CronTrigger.from_crontab(expression, timezone=scheduler.timezone)
+        except (ValueError, KeyError):
+            self.stderr.write(f'容量快照 cron 非法，使用每日 02:17: {expression}')
+            trigger = CronTrigger(hour=2, minute=17, timezone=scheduler.timezone)
+        scheduler.add_job(
+            snapshot_daily,
+            trigger,
+            id='netops_capacity_snapshot',
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=3600,
+        )
+
     def _register_rotation_sweep(self, scheduler):
         """每分钟检查一次凭据轮换计划，命中 schedule_hour/minute 时执行扫描。"""
         from netops.inventory.rotation import run_scheduled_rotation
@@ -76,6 +98,7 @@ class Command(BaseCommand):
         sync_scheduler_jobs(scheduler)
         self._register_inspection_master(scheduler)
         self._register_rotation_sweep(scheduler)
+        self._register_capacity_snapshot(scheduler)
         job_count = len(scheduler.get_jobs())
         self.stdout.write(f'netops scheduler 同步完成，任务数: {job_count}')
         if once:

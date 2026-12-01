@@ -8,8 +8,8 @@ from django.test import SimpleTestCase
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops.monitoring import (
-    alert_config_service, alert_service, capacity_service, services,
-    snmp_service, topology_service,
+    alert_config_service, alert_service, capacity_history_service, capacity_service,
+    services, snmp_service, topology_service,
 )
 from netops.monitoring.urls import router
 
@@ -291,3 +291,53 @@ class AlertSilenceWindowBoundaryTests(SimpleTestCase):
         self.assertIsNone(self._match('2026-01-01T09:59:59+00:00'))
         self.assertIsNone(self._match('2026-01-01T11:00:01+00:00'))
         self.assertIsNone(self._match('2026-01-01T10:30:00+00:00', device_id='d2'))
+
+
+class CapacitySnapshotSummaryTests(SimpleTestCase):
+    def test_summary_counts_risks_and_top_devices(self):
+        summary = capacity_history_service.build_summary(
+            {
+                'total_devices': 3,
+                'avg_cpu': 61.5,
+                'avg_memory': 70.2,
+                'high_cpu_count': 1,
+                'high_memory_count': 2,
+                'hot_interfaces': [{'interface_name': 'Gi0/1'}],
+            },
+            {
+                'telemetry_available': True,
+                'items': [
+                    {'device_id': 'd1', 'hostname': 'sw1', 'risk_level': 'critical',
+                     'capacity_score': 30, 'reasons': ['CPU 使用率 95%']},
+                    {'device_id': 'd2', 'hostname': 'sw2', 'risk_level': 'warning',
+                     'capacity_score': 80, 'reasons': ['接口 P95 为 88%']},
+                    {'device_id': 'd3', 'hostname': 'sw3', 'risk_level': 'warning',
+                     'capacity_score': 85, 'reasons': []},
+                ],
+            },
+        )
+        self.assertEqual(summary['total_devices'], 3)
+        self.assertEqual(summary['hot_interface_count'], 1)
+        self.assertEqual(summary['risk_device_count'], 3)
+        self.assertEqual(summary['critical_risk_count'], 1)
+        self.assertEqual(summary['warning_risk_count'], 2)
+        self.assertEqual(summary['top_risk_devices'][0]['hostname'], 'sw1')
+
+    def test_summary_handles_empty_payloads(self):
+        summary = capacity_history_service.build_summary({}, None)
+        self.assertEqual(summary['total_devices'], 0)
+        self.assertEqual(summary['risk_device_count'], 0)
+        self.assertEqual(summary['top_risk_devices'], [])
+
+
+class TopologyIconUrlTests(SimpleTestCase):
+    def test_icon_content_url_uses_netops_api_prefix(self):
+        from netops.monitoring.views import _rewrite_icon_urls
+
+        payload = _rewrite_icon_urls({
+            'icons': [{'id': 'icon-1', 'content_url': '/api/topology/icons/icon-1/content'}],
+        })
+        self.assertEqual(
+            payload['icons'][0]['content_url'],
+            '/api/netops/topology/icons/icon-1/content/',
+        )

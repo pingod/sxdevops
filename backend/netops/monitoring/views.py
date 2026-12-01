@@ -1,9 +1,11 @@
 """Wave 3 监控、告警、拓扑、WAN 与容量接口。"""
 from __future__ import annotations
 
+from django.http import HttpResponse
 from rest_framework import status
 from rest_framework.decorators import action
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 
 from netops.core.audit import mirror_event
@@ -35,6 +37,18 @@ def _page_params(request, default_size=20):
         page_size = default_size
     page_size = max(1, min(page_size, 200))
     return page, page_size
+
+
+def _require_permission(request, code, message):
+    from rbac.services import user_has_permissions
+
+    if not user_has_permissions(request.user, [code]):
+        raise PermissionDenied(message)
+
+
+def _wan_actor(request):
+    username = request.user.get_username()
+    return {'id': username, 'username': username, 'tenant_id': ''}
 
 
 class MonitoringViewSet(NetopsServiceViewSet):
@@ -169,6 +183,7 @@ class AlertViewSet(NetopsServiceViewSet):
 
 class TopologyViewSet(NetopsServiceViewSet):
     netops_module = 'monitoring'
+    required_permissions = ('netops.topology.view',)
     rbac_permissions = {
         'list': 'netops.topology.view',
         'layout': 'netops.topology.view',
@@ -230,13 +245,302 @@ class TopologyViewSet(NetopsServiceViewSet):
         )
         return Response(payload)
 
+    # ----- 拓扑采集 -----
+
+    @action(detail=False, methods=['post'], url_path='discover')
+    def discover(self, request):
+        _require_permission(request, 'netops.topology.manage', '没有发起拓扑采集的权限。')
+        from . import topology_discovery_service
+
+        payload = request.data if isinstance(request.data, dict) else {}
+        try:
+            result = topology_discovery_service.start_discovery(
+                scope=str(payload.get('scope') or 'full'),
+                site_id=str(payload.get('site_id') or ''),
+                device_ids=payload.get('device_ids') or [],
+                requested_by=request.user.get_username(),
+                idempotency_key=str(payload.get('idempotency_key') or ''),
+            )
+        except RuntimeError as exc:
+            from netops.core.views import NetopsConflict
+
+            raise NetopsConflict(str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise translate_engine_exception(exc) from exc
+        mirror_event(
+            request,
+            action='netops.topology.discover',
+            title='发起网络拓扑采集',
+            resource_type='netops.topology.run',
+            resource_id=str(result.get('run_id') or ''),
+        )
+        return Response(result, status=status.HTTP_202_ACCEPTED)
+
+    @action(detail=False, methods=['get'], url_path='discovery-runs')
+    def discovery_runs(self, request):
+        from . import topology_discovery_service
+
+        try:
+            limit = int(request.query_params.get('limit') or 20)
+        except (TypeError, ValueError):
+            raise ValidationError('limit 必须是整数')
+        return Response({'items': _run(topology_discovery_service.list_runs, limit)})
+
+    @action(
+        detail=False, methods=['get'],
+        url_path=r'discovery-runs/(?P<run_id>[^/]+)',
+    )
+    def discovery_run(self, request, run_id=None):
+        from . import topology_discovery_service
+
+        try:
+            device_limit = int(request.query_params.get('device_limit') or 100)
+            device_offset = int(request.query_params.get('device_offset') or 0)
+        except (TypeError, ValueError):
+            raise ValidationError('device_limit 与 device_offset 必须是整数')
+        payload = _run(
+            topology_discovery_service.get_run, run_id,
+            device_limit=device_limit, device_offset=device_offset,
+        )
+        if not payload:
+            raise NotFound('拓扑采集记录不存在。')
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['get'],
+        url_path=r'discovery-runs/(?P<run_id>[^/]+)/evidence',
+    )
+    def discovery_evidence(self, request, run_id=None):
+        from . import topology_discovery_service
+
+        try:
+            limit = int(request.query_params.get('limit') or 100)
+            offset = int(request.query_params.get('offset') or 0)
+        except (TypeError, ValueError):
+            raise ValidationError('limit 与 offset 必须是整数')
+        include_raw = str(request.query_params.get('include_raw') or '').lower() in {
+            '1', 'true', 'yes',
+        }
+        payload = _run(
+            topology_discovery_service.get_evidence, run_id,
+            limit=limit, offset=offset,
+            match_status=str(request.query_params.get('match_status') or ''),
+            include_raw=include_raw,
+        )
+        if payload is None:
+            raise NotFound('拓扑采集记录不存在。')
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'discovery-runs/(?P<run_id>[^/]+)/cancel',
+    )
+    def cancel_discovery_run(self, request, run_id=None):
+        _require_permission(request, 'netops.topology.manage', '没有取消拓扑采集的权限。')
+        from . import topology_discovery_service
+
+        cancelled = _run(topology_discovery_service.cancel_run, run_id)
+        mirror_event(
+            request,
+            action='netops.topology.cancel',
+            title='取消网络拓扑采集',
+            resource_type='netops.topology.run',
+            resource_id=run_id,
+        )
+        return Response({'cancelled': bool(cancelled), 'run_id': run_id})
+
+    @action(detail=False, methods=['get'], url_path='generation-status')
+    def generation_status(self, request):
+        from . import topology_discovery_service
+
+        return Response(_run(topology_discovery_service.generation_status))
+
+    @action(detail=False, methods=['post'], url_path='graph/rebuild')
+    def rebuild_graph(self, request):
+        _require_permission(request, 'netops.topology.manage', '没有重建拓扑图的权限。')
+        from . import topology_discovery_service
+
+        payload = _run(topology_discovery_service.rebuild_graph)
+        mirror_event(
+            request,
+            action='netops.topology.rebuild',
+            title='重建网络拓扑图',
+            resource_type='netops.topology.graph',
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['get'], url_path='graph/history')
+    def graph_history(self, request):
+        try:
+            limit = int(request.query_params.get('limit') or 100)
+            offset = int(request.query_params.get('offset') or 0)
+        except (TypeError, ValueError):
+            raise ValidationError('limit 与 offset 必须是整数')
+
+        def _history():
+            from netops.engine.services.topology_graph_service import get_topology_history
+
+            return get_topology_history(
+                tenant_id='tenant-default',
+                edge_id=str(request.query_params.get('edge_id') or '') or None,
+                node_id=str(request.query_params.get('node_id') or '') or None,
+                event_type=str(request.query_params.get('event_type') or '') or None,
+                limit=limit,
+                offset=offset,
+            )
+
+        return Response(_run(_history))
+
+    @action(
+        detail=False, methods=['get'],
+        url_path=r'graph/edges/(?P<edge_id>[^/]+)/evidence',
+    )
+    def edge_evidence(self, request, edge_id=None):
+        try:
+            limit = int(request.query_params.get('limit') or 200)
+        except (TypeError, ValueError):
+            raise ValidationError('limit 必须是整数')
+
+        def _evidence():
+            from netops.engine.services.topology_graph_service import get_edge_evidence
+
+            return get_edge_evidence(
+                edge_id, tenant_id='tenant-default', limit=limit,
+            )
+
+        return Response({'items': _run(_evidence)})
+
+    # ----- 拓扑图标 -----
+
+    @action(
+        detail=False, methods=['get', 'post'], url_path='icons',
+        parser_classes=[MultiPartParser, FormParser, JSONParser],
+    )
+    def icons(self, request):
+        from netops.engine.services import topology_icon_service
+
+        if request.method == 'GET':
+            payload = _run(topology_icon_service.list_topology_icons)
+            return Response(_rewrite_icon_urls(payload))
+        _require_permission(request, 'netops.topology.manage', '没有管理拓扑图标的权限。')
+        upload = request.FILES.get('file')
+        if upload is None:
+            raise ValidationError('请选择 SVG 或 PNG 图标文件。')
+        content = upload.read(topology_icon_service.MAX_ICON_SIZE_BYTES + 1)
+        payload = _run(
+            topology_icon_service.create_topology_icon,
+            device_type=str(request.data.get('device_type') or ''),
+            name=str(request.data.get('name') or ''),
+            filename=str(upload.name or ''),
+            content_type=upload.content_type,
+            content=content,
+            actor_id=request.user.get_username(),
+        )
+        mirror_event(
+            request,
+            action='netops.topology.icon.create',
+            title=f"上传拓扑图标 {payload.get('name')}",
+            resource_type='netops.topology.icon',
+            resource_id=str(payload.get('id') or ''),
+            resource_name=str(payload.get('name') or ''),
+        )
+        return Response(_rewrite_icon_urls({'icons': [payload]})['icons'][0], status=status.HTTP_201_CREATED)
+
+    @action(
+        detail=False, methods=['get'],
+        url_path=r'icons/(?P<icon_id>[^/]+)/content',
+    )
+    def icon_content(self, request, icon_id=None):
+        from netops.engine.services import topology_icon_service
+
+        content, content_type = _run(
+            topology_icon_service.get_topology_icon_content, icon_id,
+        )
+        response = HttpResponse(content, content_type=content_type)
+        response['Content-Disposition'] = 'inline'
+        response['Cache-Control'] = 'private, max-age=3600'
+        return response
+
+    @action(
+        detail=False, methods=['put'],
+        url_path=r'icons/defaults/(?P<device_type>[^/]+)',
+    )
+    def icon_default(self, request, device_type=None):
+        _require_permission(request, 'netops.topology.manage', '没有管理拓扑图标的权限。')
+        from netops.engine.services import topology_icon_service
+
+        payload = request.data if isinstance(request.data, dict) else {}
+        icon_id = payload.get('icon_id')
+        _run(
+            topology_icon_service.set_topology_icon_default,
+            device_type=device_type,
+            icon_id=str(icon_id) if icon_id else None,
+            actor_id=request.user.get_username(),
+        )
+        mirror_event(
+            request,
+            action='netops.topology.icon.default',
+            title=f'设置 {device_type} 默认拓扑图标',
+            resource_type='netops.topology.icon.default',
+            resource_id=str(device_type or ''),
+        )
+        return Response({'device_type': device_type, 'icon_id': icon_id or None})
+
+    @action(
+        detail=False, methods=['put'],
+        url_path=r'icons/devices/(?P<device_id>[^/]+)',
+    )
+    def device_icon(self, request, device_id=None):
+        _require_permission(request, 'netops.topology.manage', '没有管理拓扑图标的权限。')
+        from netops.engine.services import topology_icon_service
+
+        payload = request.data if isinstance(request.data, dict) else {}
+        icon_id = payload.get('icon_id')
+        device_type = str(payload.get('device_type') or '')
+        _run(
+            topology_icon_service.set_topology_device_icon,
+            device_id=device_id,
+            device_type=device_type,
+            icon_id=str(icon_id) if icon_id else None,
+            actor_id=request.user.get_username(),
+        )
+        mirror_event(
+            request,
+            action='netops.topology.icon.device',
+            title='设置设备拓扑图标',
+            resource_type='netops.device',
+            resource_id=str(device_id or ''),
+        )
+        return Response({
+            'device_id': device_id,
+            'device_type': device_type,
+            'icon_id': icon_id or None,
+        })
+
+
+def _rewrite_icon_urls(payload):
+    result = dict(payload or {})
+    icons = []
+    for item in result.get('icons') or []:
+        icon = dict(item)
+        icon['content_url'] = f"/api/netops/topology/icons/{icon.get('id')}/content/"
+        icons.append(icon)
+    result['icons'] = icons
+    return result
+
 
 class WanLinkViewSet(NetopsServiceViewSet):
     netops_module = 'monitoring'
+    required_permissions = ('netops.wan.view',)
     rbac_permissions = {
         'list': 'netops.wan.view',
         'retrieve': 'netops.wan.view',
         'history': 'netops.wan.view',
+        'maintenance_windows': 'netops.wan.view',
+        'maintenance_window': 'netops.wan.view',
+        'capacity_recommendations': 'netops.wan.view',
+        'refresh_capacity': 'netops.wan.view',
+        'update_capacity': 'netops.wan.view',
     }
 
     def list(self, request):
@@ -296,6 +600,122 @@ class WanLinkViewSet(NetopsServiceViewSet):
             raise NotFound('WAN 链路不存在')
         return Response(payload)
 
+    @action(detail=False, methods=['get', 'post'], url_path='maintenance-windows')
+    def maintenance_windows(self, request):
+        from netops.engine.services import wan_p1_service
+
+        if request.method == 'GET':
+            items = _run(
+                wan_p1_service.list_wan_maintenance_windows, tenant_id='',
+            )
+            return Response({'items': items, 'total': len(items)})
+        _require_permission(request, 'netops.wan.manage', '没有管理 WAN 维护窗口的权限。')
+        payload = request.data if isinstance(request.data, dict) else {}
+        window_id = str(payload.get('id') or '') or None
+        result = _run(
+            wan_p1_service.upsert_wan_maintenance_window,
+            payload, _wan_actor(request), window_id,
+        )
+        mirror_event(
+            request,
+            action='netops.wan.window.save',
+            title=f"保存 WAN 维护窗口 {result.get('name')}",
+            resource_type='netops.wan.maintenance_window',
+            resource_id=str(result.get('id') or ''),
+            resource_name=str(result.get('name') or ''),
+        )
+        return Response(result, status=status.HTTP_201_CREATED if not window_id else status.HTTP_200_OK)
+
+    @action(
+        detail=False, methods=['put', 'patch', 'delete'],
+        url_path=r'maintenance-windows/(?P<window_id>[^/]+)',
+    )
+    def maintenance_window(self, request, window_id=None):
+        _require_permission(request, 'netops.wan.manage', '没有管理 WAN 维护窗口的权限。')
+        from netops.engine.services import wan_p1_service
+
+        if request.method == 'DELETE':
+            deleted = _run(
+                wan_p1_service.delete_wan_maintenance_window,
+                window_id, tenant_id='',
+            )
+            if not deleted:
+                raise NotFound('WAN 维护窗口不存在。')
+            mirror_event(
+                request,
+                action='netops.wan.window.delete',
+                title='删除 WAN 维护窗口',
+                resource_type='netops.wan.maintenance_window',
+                resource_id=window_id,
+            )
+            return Response(status=status.HTTP_204_NO_CONTENT)
+        payload = dict(request.data) if isinstance(request.data, dict) else {}
+        result = _run(
+            wan_p1_service.upsert_wan_maintenance_window,
+            payload, _wan_actor(request), window_id,
+        )
+        mirror_event(
+            request,
+            action='netops.wan.window.save',
+            title=f"保存 WAN 维护窗口 {result.get('name')}",
+            resource_type='netops.wan.maintenance_window',
+            resource_id=window_id,
+            resource_name=str(result.get('name') or ''),
+        )
+        return Response(result)
+
+    @action(detail=False, methods=['get'], url_path='capacity-recommendations')
+    def capacity_recommendations(self, request):
+        from netops.engine.services import wan_p2_service
+
+        items = _run(
+            wan_p2_service.list_wan_capacity_recommendations,
+            str(request.query_params.get('link_id') or ''),
+            tenant_id='',
+        )
+        return Response({'items': items, 'total': len(items)})
+
+    @action(detail=False, methods=['post'], url_path='capacity-recommendations/refresh')
+    def refresh_capacity(self, request):
+        _require_permission(request, 'netops.wan.manage', '没有刷新 WAN 容量建议的权限。')
+        from netops.engine.services import wan_p2_service
+
+        result = _run(wan_p2_service.build_capacity_recommendations)
+        mirror_event(
+            request,
+            action='netops.wan.capacity.refresh',
+            title='刷新 WAN 容量建议',
+            resource_type='netops.wan.capacity',
+        )
+        return Response(result)
+
+    @action(
+        detail=False, methods=['patch'],
+        url_path=r'capacity-recommendations/(?P<recommendation_id>[^/]+)',
+    )
+    def update_capacity(self, request, recommendation_id=None):
+        _require_permission(request, 'netops.wan.manage', '没有处理 WAN 容量建议的权限。')
+        from netops.engine.services import wan_p2_service
+
+        payload = request.data if isinstance(request.data, dict) else {}
+        result = _run(
+            wan_p2_service.update_wan_capacity_recommendation,
+            recommendation_id,
+            str(payload.get('status') or ''),
+            _wan_actor(request),
+            str(payload.get('note') or ''),
+        )
+        if result is None:
+            raise NotFound('WAN 容量建议不存在。')
+        mirror_event(
+            request,
+            action='netops.wan.capacity.review',
+            title='处理 WAN 容量建议',
+            resource_type='netops.wan.capacity',
+            resource_id=recommendation_id,
+        )
+        return Response(result)
+
 
 class CapacityViewSet(NetopsServiceViewSet):
     netops_module = 'monitoring'
@@ -303,6 +723,9 @@ class CapacityViewSet(NetopsServiceViewSet):
         'list': 'netops.capacity.view',
         'forecast': 'netops.capacity.view',
         'device_trend': 'netops.capacity.view',
+        'snapshots': 'netops.capacity.view',
+        'snapshot_detail': 'netops.capacity.view',
+        'snapshot_trend': 'netops.capacity.view',
     }
 
     def list(self, request):
@@ -330,4 +753,61 @@ class CapacityViewSet(NetopsServiceViewSet):
             payload = _run(
                 capacity_service.device_trend, conn, device_id, days, top_n,
             )
+        return Response(payload)
+
+    @action(detail=False, methods=['get', 'post'], url_path='snapshots')
+    def snapshots(self, request):
+        from . import capacity_history_service
+
+        if request.method == 'GET':
+            try:
+                limit = int(request.query_params.get('limit') or 30)
+                offset = int(request.query_params.get('offset') or 0)
+            except (TypeError, ValueError):
+                raise ValidationError('limit 与 offset 必须是整数')
+            with engine_connection() as conn:
+                payload = _run(
+                    capacity_history_service.list_snapshots, conn, limit, offset,
+                )
+            return Response(payload)
+        _require_permission(request, 'netops.capacity.manage', '没有创建容量快照的权限。')
+        with engine_connection() as conn:
+            payload = _run(
+                capacity_history_service.create_snapshot,
+                conn, request.user.get_username(), 'manual',
+            )
+        mirror_event(
+            request,
+            action='netops.capacity.snapshot',
+            title='创建容量快照',
+            resource_type='netops.capacity.snapshot',
+            resource_id=str(payload.get('id') or ''),
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    @action(
+        detail=False, methods=['get'],
+        url_path=r'snapshots/(?P<snapshot_id>[^/]+)',
+    )
+    def snapshot_detail(self, request, snapshot_id=None):
+        from . import capacity_history_service
+
+        with engine_connection() as conn:
+            payload = _run(
+                capacity_history_service.get_snapshot, conn, snapshot_id,
+            )
+        if not payload:
+            raise NotFound('容量快照不存在。')
+        return Response(payload)
+
+    @action(detail=False, methods=['get'], url_path='snapshot-trend')
+    def snapshot_trend(self, request):
+        from . import capacity_history_service
+
+        try:
+            days = int(request.query_params.get('days') or 30)
+        except (TypeError, ValueError):
+            raise ValidationError('days 必须是整数')
+        with engine_connection() as conn:
+            payload = _run(capacity_history_service.trend, conn, days)
         return Response(payload)

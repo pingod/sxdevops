@@ -65,6 +65,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `NETOPS_BACKUP_QUEUE_TIMEOUT_SECONDS` | 配置备份排队超时秒数，默认 `3600`；超过仍未开始执行会标记为 `failed`，最小 `60` |
 | `NETOPS_BACKUP_RUN_TIMEOUT_SECONDS` | 配置备份执行超时秒数，默认 `21600`（6 小时）；worker 按 `heartbeat_at`/`started_at` 判断，超时标记为 `failed`，最小 `60` |
 | `NETOPS_INSPECTION_MASTER_CRON` | `netops_scheduler` 检查巡检计划是否到期的 cron，默认 `* * * * *`（每分钟）；计划自身仍按各自 `cron_expr` 或一次性 `scheduled_at` 触发 |
+| `NETOPS_CAPACITY_SNAPSHOT_CRON` | `netops_scheduler` 生成容量规划快照的 cron，默认 `17 2 * * *`（每天 02:17）；同一日期只保留一条自动快照 |
 | `NETOPS_CREDENTIAL_ENCRYPTION_KEY` | 网络设备与配置凭据的 PBKDF2 主密钥，与 `CMDB_PASSWORD_ENCRYPTION_KEY` 相互独立。保存任何网络凭据前配置并单独备份；留空时加密/解密直接报错，不会退化为明文 |
 | `NETOPS_STORAGE_ROOT` | 配置快照存储目录，默认 `backend/netops/data/storage`；Compose 挂载 `netops_data` 卷 |
 | `NETOPS_SPOOL_ROOT` | 上传与导出临时目录，默认 `backend/netops/data/spool` |
