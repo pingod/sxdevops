@@ -2,6 +2,7 @@
 from rest_framework.routers import DefaultRouter
 
 from .alert_config_views import AlertConfigViewSet
+from .incident_views import IncidentViewSet
 from .telemetry_views import TelemetryViewSet
 from .views import (
     AlertViewSet,
@@ -14,6 +15,7 @@ from .views import (
 router = DefaultRouter()
 router.register('monitoring', MonitoringViewSet, basename='netops-monitoring')
 router.register('alerts', AlertViewSet, basename='netops-alert')
+router.register('incidents', IncidentViewSet, basename='netops-incident')
 router.register('topology', TopologyViewSet, basename='netops-topology')
 router.register('wan-links', WanLinkViewSet, basename='netops-wan-link')
 router.register('capacity', CapacityViewSet, basename='netops-capacity')

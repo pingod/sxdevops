@@ -23,6 +23,7 @@ PERMISSION_MODULE_MAP = {
     'config': 'config',
     'monitoring': 'monitoring',
     'alert': 'monitoring',
+    'incident': 'monitoring',
     'topology': 'monitoring',
     'wan': 'monitoring',
     'capacity': 'monitoring',

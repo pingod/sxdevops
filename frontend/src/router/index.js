@@ -512,6 +512,12 @@ const routes = [
         meta: { title: '告警中心', icon: 'BellFilled', permission: 'netops.alert.view' },
       },
       {
+        path: 'netops/incidents',
+        name: 'NetopsIncidents',
+        component: () => import('@/views/netops/NetopsIncidents.vue'),
+        meta: { title: '故障事件', icon: 'WarningFilled', permission: 'netops.incident.view' },
+      },
+      {
         path: 'netops/topology',
         name: 'NetopsTopology',
         component: () => import('@/views/netops/NetopsTopology.vue'),

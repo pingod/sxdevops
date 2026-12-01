@@ -1,0 +1,519 @@
+<template>
+  <div class="fade-in release-page workbench-page-shell">
+    <section class="hero panel">
+      <div class="release-hero-copy">
+        <div class="release-hero-title-row release-hero-title-inline">
+          <span class="release-header-icon"><el-icon><WarningFilled /></el-icon></span>
+          <h2>故障事件</h2>
+        </div>
+      </div>
+    </section>
+
+    <div class="audit-grid">
+      <div class="audit-card audit-card--inline">
+        <div class="stat-value">{{ summary.active_total }}</div>
+        <div class="stat-label">活动事件</div>
+      </div>
+      <div class="audit-card audit-card--inline audit-card--danger">
+        <div class="stat-value">{{ summary.critical }}</div>
+        <div class="stat-label">严重</div>
+      </div>
+      <div class="audit-card audit-card--inline audit-card--warning">
+        <div class="stat-value">{{ summary.investigating }}</div>
+        <div class="stat-label">处理中</div>
+      </div>
+      <div class="audit-card audit-card--inline audit-card--success">
+        <div class="stat-value">{{ summary.impact_device_count }}</div>
+        <div class="stat-label">影响设备</div>
+      </div>
+    </div>
+
+    <div class="workbench-card release-content-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
+          <span class="toolbar-title">事件列表</span>
+          <span class="toolbar-desc">事件由活动告警归并生成；确认、处理、解决会同步关联告警，并可转入故障工单。</span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-button :loading="loading" @click="load">
+            <el-icon><RefreshRight /></el-icon>
+            刷新
+          </el-button>
+          <el-button v-if="canManage" :loading="syncing" @click="syncProjection">
+            <el-icon><Connection /></el-icon>
+            同步事件
+          </el-button>
+        </div>
+      </div>
+
+      <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+        <div class="workbench-toolbar-left">
+          <el-select v-model="filters.status" placeholder="状态" style="width: 130px" @change="applyFilters">
+            <el-option label="活动事件" value="active" />
+            <el-option label="待处理" value="open" />
+            <el-option label="已确认" value="acknowledged" />
+            <el-option label="处理中" value="investigating" />
+            <el-option label="已解决" value="resolved" />
+            <el-option label="全部" value="all" />
+          </el-select>
+          <el-select v-model="filters.severity" clearable placeholder="严重级别" style="width: 130px">
+            <el-option label="严重" value="critical" />
+            <el-option label="重要" value="major" />
+            <el-option label="警告" value="warning" />
+            <el-option label="提示" value="info" />
+          </el-select>
+          <el-button type="primary" @click="applyFilters">查询</el-button>
+        </div>
+      </div>
+
+      <el-table v-loading="loading" :data="items" stripe @row-click="openIncident">
+        <el-table-column label="级别" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="severityTagType(row.severity)">
+              {{ severityLabel(row.severity) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="事件" min-width="280">
+          <template #default="{ row }">
+            <div class="netops-device-cell">
+              <span class="netops-device-name">{{ row.title }}</span>
+              <span class="netops-device-sub">
+                {{ row.hostname || row.primary_device_id || '-' }}
+                <template v-if="row.site"> · {{ row.site }}</template>
+              </span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="100">
+          <template #default="{ row }">
+            <el-tag size="small" :type="statusTagType(row.status)">
+              {{ statusLabel(row.status) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="影响" width="120">
+          <template #default="{ row }">
+            <span class="netops-device-sub">
+              {{ row.impact_device_count || 0 }} 台 / {{ row.related_alert_count || row.impact_alert_count || 0 }} 告警
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column label="处理人" width="130">
+          <template #default="{ row }">{{ row.assigned_to || row.acknowledged_by || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="最后发生" width="170">
+          <template #default="{ row }">{{ formatTime(row.last_seen_at) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="230" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click.stop="openIncident(row)">详情</el-button>
+            <template v-if="canManage && row.status !== 'resolved'">
+              <el-button
+                v-if="row.status === 'open'"
+                link
+                type="primary"
+                size="small"
+                @click.stop="runAction(row, 'acknowledge')"
+              >
+                确认
+              </el-button>
+              <el-button
+                v-if="row.status === 'open' || row.status === 'acknowledged'"
+                link
+                type="warning"
+                size="small"
+                @click.stop="runAction(row, 'investigate')"
+              >
+                处理
+              </el-button>
+              <el-button link type="success" size="small" @click.stop="runAction(row, 'resolve')">
+                解决
+              </el-button>
+            </template>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="暂无故障事件" :image-size="80" />
+        </template>
+      </el-table>
+
+      <div class="netops-pagination">
+        <el-pagination
+          v-model:current-page="page"
+          v-model:page-size="pageSize"
+          :total="total"
+          :page-sizes="[10, 20, 50, 100]"
+          layout="total, sizes, prev, pager, next"
+          @current-change="load"
+          @size-change="applyFilters"
+        />
+      </div>
+    </div>
+
+    <el-drawer v-model="detailVisible" :title="`故障事件 · ${activeIncident?.title || ''}`" size="64%">
+      <div v-loading="detailLoading">
+        <template v-if="activeIncident">
+          <div class="netops-detail-toolbar">
+            <el-tag :type="severityTagType(activeIncident.severity)">
+              {{ severityLabel(activeIncident.severity) }}
+            </el-tag>
+            <el-tag :type="statusTagType(activeIncident.status)">
+              {{ statusLabel(activeIncident.status) }}
+            </el-tag>
+            <span class="netops-device-sub">
+              {{ activeIncident.hostname || activeIncident.primary_device_id || '-' }}
+              · 最后发生 {{ formatTime(activeIncident.last_seen_at) }}
+            </span>
+          </div>
+
+          <el-descriptions :column="2" border size="small">
+            <el-descriptions-item label="站点">{{ activeIncident.site || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="首次发生">{{ formatTime(activeIncident.first_seen_at) }}</el-descriptions-item>
+            <el-descriptions-item label="确认人">{{ activeIncident.acknowledged_by || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="确认时间">{{ formatTime(activeIncident.acknowledged_at) }}</el-descriptions-item>
+            <el-descriptions-item label="处理人">{{ activeIncident.assigned_to || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="解决时间">{{ formatTime(activeIncident.resolved_at) }}</el-descriptions-item>
+            <el-descriptions-item label="摘要" :span="2">{{ activeIncident.summary || '-' }}</el-descriptions-item>
+          </el-descriptions>
+
+          <div v-if="canManage" class="netops-drawer-actions">
+            <el-input
+              v-model="assignee"
+              placeholder="处理人账号"
+              style="width: 200px"
+              :disabled="activeIncident.status === 'resolved'"
+            />
+            <el-button :disabled="activeIncident.status === 'resolved'" @click="assignActive">指派</el-button>
+            <el-button
+              v-if="activeIncident.status === 'open'"
+              @click="runAction(activeIncident, 'acknowledge')"
+            >
+              确认
+            </el-button>
+            <el-button
+              v-if="activeIncident.status === 'open' || activeIncident.status === 'acknowledged'"
+              type="warning"
+              @click="runAction(activeIncident, 'investigate')"
+            >
+              开始处理
+            </el-button>
+            <el-button
+              v-if="activeIncident.status !== 'resolved'"
+              type="success"
+              @click="runAction(activeIncident, 'resolve')"
+            >
+              解决
+            </el-button>
+            <el-button v-if="canTicket" type="primary" @click="openTicket">转入故障工单</el-button>
+          </div>
+
+          <h4 class="netops-drawer-title">关联告警</h4>
+          <el-table :data="activeIncident.alerts || []" size="small" stripe>
+            <el-table-column label="级别" width="80">
+              <template #default="{ row }">
+                <el-tag size="small" :type="severityTagType(row.severity)">
+                  {{ severityLabel(row.severity) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="title" label="告警" min-width="220" />
+            <el-table-column label="设备" width="150">
+              <template #default="{ row }">{{ row.hostname || row.device_id || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="发生时间" width="170">
+              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+            </el-table-column>
+          </el-table>
+          <el-empty v-if="!(activeIncident.alerts || []).length" description="暂无关联告警" :image-size="70" />
+
+          <h4 class="netops-drawer-title">关联工单</h4>
+          <el-table :data="linkedTickets" size="small" stripe>
+            <el-table-column prop="ticket_number" label="工单号" width="170" />
+            <el-table-column prop="title" label="标题" min-width="220" />
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">{{ row.status || '-' }}</template>
+            </el-table-column>
+            <el-table-column prop="assignee_username" label="处理人" width="130" />
+            <el-table-column label="创建时间" width="170">
+              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+            </el-table-column>
+          </el-table>
+          <el-empty v-if="!linkedTickets.length" description="尚未创建故障工单" :image-size="70" />
+
+          <h4 class="netops-drawer-title">处理时间线</h4>
+          <el-timeline>
+            <el-timeline-item
+              v-for="item in activeIncident.timeline || []"
+              :key="item.id"
+              :timestamp="formatTime(item.created_at)"
+            >
+              <strong>{{ timelineLabel(item.event_type) }}</strong>
+              <span v-if="item.actor" class="netops-device-sub"> · {{ item.actor }}</span>
+              <div v-if="item.message" class="netops-device-sub">{{ item.message }}</div>
+            </el-timeline-item>
+          </el-timeline>
+          <el-empty v-if="!(activeIncident.timeline || []).length" description="暂无处理记录" :image-size="70" />
+        </template>
+      </div>
+    </el-drawer>
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Connection, RefreshRight, WarningFilled } from '@element-plus/icons-vue'
+import {
+  acknowledgeIncident,
+  assignIncident,
+  createIncidentTicket,
+  getIncident,
+  getIncidentSummary,
+  investigateIncident,
+  listIncidents,
+  resolveIncident,
+  syncIncidents,
+} from '@/api/modules/netops'
+import { useAuthStore } from '@/stores/auth'
+
+const authStore = useAuthStore()
+const canManage = computed(() => authStore.hasPermission('netops.incident.manage'))
+const canTicket = computed(() => authStore.hasPermission('netops.ticket.manage'))
+
+const loading = ref(false)
+const syncing = ref(false)
+const items = ref([])
+const total = ref(0)
+const page = ref(1)
+const pageSize = ref(20)
+const filters = ref({ status: 'active', severity: '' })
+const summary = ref({
+  active_total: 0,
+  open: 0,
+  acknowledged: 0,
+  investigating: 0,
+  critical: 0,
+  major: 0,
+  warning: 0,
+  info: 0,
+  impact_device_count: 0,
+})
+
+const detailVisible = ref(false)
+const detailLoading = ref(false)
+const activeIncident = ref(null)
+const linkedTickets = ref([])
+const assignee = ref('')
+
+const ACTIONS = {
+  acknowledge: { request: acknowledgeIncident, label: '确认' },
+  investigate: { request: investigateIncident, label: '开始处理' },
+  resolve: { request: resolveIncident, label: '解决' },
+}
+
+function severityTagType(severity) {
+  return {
+    critical: 'danger',
+    major: 'warning',
+    warning: 'primary',
+    info: 'info',
+  }[severity] || 'info'
+}
+
+function severityLabel(severity) {
+  return {
+    critical: '严重',
+    major: '重要',
+    warning: '警告',
+    info: '提示',
+  }[severity] || severity || '-'
+}
+
+function statusLabel(status) {
+  return {
+    open: '待处理',
+    acknowledged: '已确认',
+    investigating: '处理中',
+    resolved: '已解决',
+  }[status] || status || '-'
+}
+
+function statusTagType(status) {
+  return {
+    open: 'danger',
+    acknowledged: 'warning',
+    investigating: 'primary',
+    resolved: 'success',
+  }[status] || 'info'
+}
+
+function timelineLabel(eventType) {
+  if (!eventType || eventType === 'alert') return '关联告警'
+  return {
+    incident_opened: '事件创建',
+    incident_acknowledged: '确认事件',
+    incident_investigating: '开始处理',
+    incident_resolved: '解决事件',
+    incident_assigned: '指派处理人',
+  }[eventType] || eventType
+}
+
+function formatTime(value) {
+  if (!value) return '-'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return String(value)
+  return date.toLocaleString('zh-CN', { hour12: false })
+}
+
+async function loadSummary() {
+  try {
+    const data = await getIncidentSummary()
+    summary.value = { ...summary.value, ...(data || {}) }
+  } catch {
+    // 汇总失败不影响列表展示。
+  }
+}
+
+async function load() {
+  loading.value = true
+  try {
+    const params = { status: filters.value.status || 'active', page: page.value, page_size: pageSize.value }
+    if (filters.value.severity) params.severity = filters.value.severity
+    const data = await listIncidents(params)
+    items.value = data?.items || []
+    total.value = data?.total || 0
+  } finally {
+    loading.value = false
+  }
+}
+
+function applyFilters() {
+  page.value = 1
+  load()
+}
+
+async function syncProjection() {
+  syncing.value = true
+  try {
+    const data = await syncIncidents()
+    ElMessage.success(`事件已同步，活动事件 ${data?.active_total ?? 0} 个`)
+    await Promise.all([load(), loadSummary()])
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '同步故障事件失败')
+  } finally {
+    syncing.value = false
+  }
+}
+
+async function openIncident(row) {
+  detailVisible.value = true
+  detailLoading.value = true
+  assignee.value = row.assigned_to || ''
+  try {
+    const data = await getIncident(row.id)
+    activeIncident.value = data?.incident || row
+    linkedTickets.value = data?.tickets || []
+    assignee.value = activeIncident.value?.assigned_to || ''
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '加载事件详情失败')
+  } finally {
+    detailLoading.value = false
+  }
+}
+
+async function runAction(row, action) {
+  const config = ACTIONS[action]
+  if (!config) return
+  if (action === 'resolve') {
+    try {
+      await ElMessageBox.confirm('确认将该故障事件标记为已解决？关联告警会被同步解决。', '解决事件', {
+        type: 'warning',
+      })
+    } catch {
+      return
+    }
+  }
+  try {
+    await config.request(row.id)
+    ElMessage.success(`事件已${config.label}`)
+    const openDetail = detailVisible.value
+    await Promise.all([load(), loadSummary()])
+    if (openDetail) {
+      await openIncident({ id: row.id })
+    }
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || `${config.label}事件失败`)
+  }
+}
+
+async function assignActive() {
+  if (!activeIncident.value) return
+  try {
+    await assignIncident(activeIncident.value.id, { assignee: assignee.value.trim() })
+    ElMessage.success('处理人已更新')
+    await load()
+    await openIncident({ id: activeIncident.value.id })
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '指派失败')
+  }
+}
+
+async function openTicket() {
+  if (!activeIncident.value) return
+  try {
+    const payload = await createIncidentTicket(activeIncident.value.id)
+    const ticket = payload?.ticket || {}
+    ElMessage.success(payload?.created ? `已创建工单 ${ticket.ticket_number || ''}` : `工单 ${ticket.ticket_number || ''} 已存在`)
+    await openIncident({ id: activeIncident.value.id })
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '创建故障工单失败')
+  }
+}
+
+onMounted(async () => {
+  await Promise.all([load(), loadSummary()])
+})
+</script>
+
+<style scoped>
+.netops-device-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.netops-device-name {
+  font-weight: 600;
+}
+
+.netops-device-sub {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.netops-detail-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.netops-drawer-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.netops-drawer-title {
+  margin: 20px 0 12px;
+}
+
+.netops-pagination {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+</style>

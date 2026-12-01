@@ -9,7 +9,7 @@ os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops.monitoring import (
     alert_config_service, alert_service, capacity_history_service, capacity_service,
-    services, snmp_service, topology_service,
+    incident_service, services, snmp_service, topology_service,
 )
 from netops.monitoring.urls import router
 
@@ -18,7 +18,7 @@ class MonitoringRouteTests(SimpleTestCase):
     def test_monitoring_routes_are_registered(self):
         prefixes = {prefix for prefix, _viewset, _basename in router.registry}
         self.assertEqual(prefixes, {
-            'monitoring', 'alerts', 'topology', 'wan-links', 'capacity',
+            'monitoring', 'alerts', 'incidents', 'topology', 'wan-links', 'capacity',
             'telemetry', 'alert-config',
         })
 
@@ -341,3 +341,69 @@ class TopologyIconUrlTests(SimpleTestCase):
             payload['icons'][0]['content_url'],
             '/api/netops/topology/icons/icon-1/content/',
         )
+
+
+class IncidentPermissionFeatureTests(SimpleTestCase):
+    def test_incident_permissions_follow_monitoring_module(self):
+        from netops import features
+
+        self.assertTrue(features.permission_enabled('netops.incident.view'))
+        self.assertTrue(features.permission_enabled('netops.incident.manage'))
+
+
+class IncidentStateMachineTests(SimpleTestCase):
+    def test_open_incident_can_be_acknowledged_investigated_or_resolved(self):
+        for target in ('acknowledged', 'investigating', 'resolved'):
+            self.assertEqual(incident_service.ensure_transition('open', target), target)
+
+    def test_acknowledged_incident_cannot_reopen(self):
+        with self.assertRaisesRegex(ValueError, '不允许'):
+            incident_service.ensure_transition('acknowledged', 'open')
+
+    def test_resolved_incident_is_terminal(self):
+        for target in ('open', 'acknowledged', 'investigating'):
+            with self.assertRaisesRegex(ValueError, '不允许'):
+                incident_service.ensure_transition('resolved', target)
+        self.assertEqual(incident_service.ensure_transition('resolved', 'resolved'), 'resolved')
+
+    def test_same_status_is_idempotent(self):
+        self.assertEqual(
+            incident_service.ensure_transition('investigating', 'investigating'),
+            'investigating',
+        )
+
+    def test_unknown_status_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, '不支持'):
+            incident_service.ensure_transition('open', 'closed')
+
+    def test_resolved_incident_cannot_be_assigned(self):
+        with self.assertRaisesRegex(ValueError, '不能改派'):
+            incident_service.ensure_assignable('resolved')
+        self.assertEqual(incident_service.ensure_assignable('investigating'), 'investigating')
+
+
+class IncidentLinkedTicketTests(SimpleTestCase):
+    class Cursor:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def fetchall(self):
+            return self._rows
+
+    class Conn:
+        def __init__(self, rows):
+            self.rows = rows
+            self.sql = ''
+            self.params = ()
+
+        def execute(self, sql, params=()):
+            self.sql = sql
+            self.params = params
+            return IncidentLinkedTicketTests.Cursor(self.rows)
+
+    def test_linked_tickets_filters_by_source_incident(self):
+        conn = self.Conn([{'id': 't1', 'ticket_number': 'INC-1', 'status': 'open'}])
+        tickets = incident_service.linked_tickets(conn, 'incident-1')
+        self.assertIn('source_incident_id = ?', conn.sql)
+        self.assertEqual(conn.params, ('incident-1', 20))
+        self.assertEqual(tickets[0]['ticket_number'], 'INC-1')

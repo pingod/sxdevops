@@ -140,6 +140,16 @@ export const acknowledgeAlert = (id, data = {}) => request.post(`/netops/alerts/
 export const assignAlert = (id, data = {}) => request.post(`/netops/alerts/${id}/assign/`, data)
 export const resolveAlert = (id, data = {}) => request.post(`/netops/alerts/${id}/resolve/`, data)
 
+export const listIncidents = (params = {}) => request.get('/netops/incidents/', { params })
+export const getIncident = (id) => request.get(`/netops/incidents/${id}/`)
+export const getIncidentSummary = () => request.get('/netops/incidents/summary/')
+export const syncIncidents = () => request.post('/netops/incidents/sync/')
+export const acknowledgeIncident = (id) => request.post(`/netops/incidents/${id}/acknowledge/`)
+export const investigateIncident = (id) => request.post(`/netops/incidents/${id}/investigate/`)
+export const resolveIncident = (id) => request.post(`/netops/incidents/${id}/resolve/`)
+export const assignIncident = (id, data = {}) => request.post(`/netops/incidents/${id}/assign/`, data)
+export const createIncidentTicket = (id) => request.post(`/netops/incidents/${id}/ticket/`)
+
 // Wave 3：告警规则、静默与维护窗口
 export const listAlertRules = (params = {}) => request.get('/netops/alert-config/rules/', { params })
 export const getAlertRule = (id) => request.get(`/netops/alert-config/rules/${id}/`)
