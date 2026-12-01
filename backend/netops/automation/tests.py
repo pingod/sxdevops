@@ -12,7 +12,15 @@ from rest_framework.test import APIRequestFactory
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
-from netops.automation import playbook_runs, playbooks, scheduled_jobs, scripts, services
+from netops.automation import (
+    job_monitor,
+    job_runner,
+    playbook_runs,
+    playbooks,
+    scheduled_jobs,
+    scripts,
+    services,
+)
 from netops.automation.schedules import schedule_is_due
 from netops.automation.urls import router
 from netops.automation.views import (
@@ -55,6 +63,14 @@ class AutomationRouteTests(SimpleTestCase):
         self.assertEqual(
             reverse('netops-job-retry', kwargs={'pk': 'job-1'}),
             '/api/netops/automation/jobs/job-1/retry/',
+        )
+        self.assertEqual(
+            reverse('netops-job-queue', kwargs={'pk': 'job-1'}),
+            '/api/netops/automation/jobs/job-1/queue/',
+        )
+        self.assertEqual(
+            reverse('netops-job-logs', kwargs={'pk': 'job-1'}),
+            '/api/netops/automation/jobs/job-1/logs/',
         )
 
     def test_inspection_routes_are_reversible(self):
@@ -262,6 +278,16 @@ class AutomationPermissionTests(SimpleTestCase):
         self.assertEqual(
             self._codes(JobViewSet, 'create', 'POST'),
             ('netops.job.manage',),
+        )
+
+    def test_job_monitor_requires_view(self):
+        self.assertEqual(
+            self._codes(JobViewSet, 'queue', 'GET'),
+            ('netops.job.view',),
+        )
+        self.assertEqual(
+            self._codes(JobViewSet, 'logs', 'GET'),
+            ('netops.job.view',),
         )
 
     def test_inspection_run_requires_manage(self):
@@ -859,3 +885,125 @@ class ScheduledJobPayloadTests(SimpleTestCase):
         naive = scheduled_jobs._parse_moment('2026-01-01T08:00:00')
         self.assertEqual(str(naive.tzinfo), 'Asia/Shanghai')
         self.assertIsNone(scheduled_jobs._parse_moment('not-a-time'))
+
+
+class JobMonitorPayloadTests(SimpleTestCase):
+    def _job(self):
+        return {
+            'id': 'job-1',
+            'status': 'running',
+            'progress': 25,
+            'concurrency_limit': 2,
+            'retry_limit': 0,
+            'total_targets': 4,
+            'scope_json': '{"site_concurrency": 1, "vendor_concurrency": 2}',
+            'target_status_counts': {'running': 1, 'queued': 3},
+            'targets': [
+                {
+                    'id': 't1', 'target_id': 'dev1', 'status': 'running',
+                    'attempt_count': 1, 'started_at': '2026-01-01T00:00:00Z',
+                    'site_id': 'site-a', 'vendor': 'cisco',
+                    'target_hostname': 'sw1', 'target_ip': '10.0.0.1',
+                },
+                {'id': 't2', 'target_id': 'dev2', 'status': 'queued',
+                 'site_id': 'site-a', 'vendor': 'cisco'},
+                {'id': 't3', 'target_id': 'dev3', 'status': 'queued',
+                 'site_id': 'site-b', 'vendor': 'huawei'},
+                {'id': 't4', 'target_id': 'dev4', 'status': 'queued',
+                 'site_id': 'site-b', 'vendor': 'huawei'},
+            ],
+        }
+
+    def test_queue_snapshot_reports_capacity_and_block_reasons(self):
+        snapshot = job_monitor.build_queue_snapshot(
+            self._job(),
+            site_running={'site-a': 1, 'site-b': 0},
+            vendor_running={'cisco': 1, 'huawei': 0},
+            device_conflicts={'dev4'},
+        )
+        self.assertEqual(snapshot['slots'], {'job': 2, 'running': 1, 'available': 1})
+        self.assertEqual(snapshot['limits'], {'site': 1, 'vendor': 2})
+        self.assertEqual(len(snapshot['running']), 1)
+        self.assertEqual(snapshot['running'][0]['target_hostname'], 'sw1')
+        self.assertEqual(snapshot['queued']['total'], 3)
+        self.assertEqual(snapshot['queued']['blocked_device'], 1)
+        self.assertEqual(snapshot['queued']['blocked_site'], 1)
+        self.assertEqual(snapshot['queued']['blocked_vendor'], 0)
+        self.assertEqual(snapshot['queued']['eligible'], 1)
+        self.assertEqual(snapshot['queued']['dispatchable'], 1)
+        sites = {item['site_id']: item for item in snapshot['sites']}
+        self.assertTrue(sites['site-a']['blocked'])
+        self.assertFalse(sites['site-b']['blocked'])
+
+    def test_queue_snapshot_derives_counts_without_status_map(self):
+        job = self._job()
+        job.pop('target_status_counts')
+        snapshot = job_monitor.build_queue_snapshot(job)
+        self.assertEqual(snapshot['counts'], {'running': 1, 'queued': 3})
+        self.assertEqual(snapshot['total'], 4)
+
+    def test_log_entries_drop_empty_and_fall_back_level(self):
+        entries = job_monitor.build_log_entries('job-1', [
+            {'target_row_id': 't1', 'target_id': 'dev1', 'message': ' 开始 ',
+             'level': 'BOGUS', 'stream': 'weird'},
+            {'target_id': 'dev1', 'message': '   '},
+            {'message': 'x' * 5000},
+            'not-a-dict',
+        ], now='2026-01-01T00:00:00+00:00')
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(entries[0]['level'], 'info')
+        self.assertEqual(entries[0]['stream'], 'stdout')
+        self.assertEqual(entries[0]['message'], '开始')
+        self.assertEqual(entries[0]['created_at'], '2026-01-01T00:00:00+00:00')
+        self.assertEqual(len(entries[1]['message']), 4000)
+        self.assertNotEqual(entries[0]['id'], entries[1]['id'])
+        self.assertTrue(entries[0]['id'].startswith('job-log-'))
+
+    def test_log_entries_require_job_id(self):
+        with self.assertRaises(ValueError):
+            job_monitor.build_log_entries('', [{'message': 'x'}])
+
+
+class JobRunnerLoggingTests(SimpleTestCase):
+    def test_result_digest_summarizes_dict(self):
+        digest = job_runner._result_digest(
+            {'message': 'ok', 'interfaces': [1, 2, 3], 'device': 'sw1'}
+        )
+        self.assertIn('ok', digest)
+        self.assertIn('interfaces=3', digest)
+        self.assertIn('device=sw1', digest)
+
+    def test_result_digest_truncates_long_values(self):
+        digest = job_runner._result_digest('x' * 1000)
+        self.assertLessEqual(len(digest), 400)
+
+    def test_terminal_statuses_match_engine(self):
+        self.assertEqual(
+            job_runner.TERMINAL_STATUSES,
+            {'succeeded', 'partially_failed', 'failed', 'cancelled', 'timeout'},
+        )
+
+
+class AutomationWebSocketRoutingTests(SimpleTestCase):
+    @override_settings(NETOPS_ENABLED=True, NETOPS_MODULES=['core', 'automation'])
+    def test_automation_websocket_patterns(self):
+        from netops.automation import routing
+
+        patterns = [item.pattern.regex.pattern for item in routing._build()]
+        self.assertEqual(len(patterns), 2)
+        self.assertTrue(any(pattern.startswith('ws/netops/jobs/') for pattern in patterns))
+        self.assertTrue(
+            any('playbook-executions' in pattern for pattern in patterns)
+        )
+
+    @override_settings(NETOPS_ENABLED=True, NETOPS_MODULES=['core'])
+    def test_automation_websocket_requires_module(self):
+        from netops.automation import routing
+
+        self.assertEqual(routing._build(), [])
+
+    @override_settings(NETOPS_ENABLED=False)
+    def test_automation_websocket_requires_netops(self):
+        from netops.automation import routing
+
+        self.assertEqual(routing._build(), [])

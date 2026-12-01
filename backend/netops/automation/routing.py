@@ -12,12 +12,16 @@ def _build():
 
     if not features.module_enabled('automation'):
         return []
-    from .consumers import PlaybookExecutionConsumer
+    from .consumers import JobMonitorConsumer, PlaybookExecutionConsumer
 
     return [
         re_path(
             r'ws/netops/playbook-executions/(?P<execution_id>[0-9a-fA-F-]{8,64})/$',
             PlaybookExecutionConsumer.as_asgi(),
+        ),
+        re_path(
+            r'ws/netops/jobs/(?P<job_id>[A-Za-z0-9_-]{1,64})/$',
+            JobMonitorConsumer.as_asgi(),
         ),
     ]
 

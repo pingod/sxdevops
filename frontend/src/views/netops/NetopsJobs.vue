@@ -102,7 +102,7 @@
       </div>
     </div>
 
-    <el-drawer v-model="detail.visible" :title="`作业详情 · ${detail.job?.task_name || ''}`" size="70%">
+    <el-drawer v-model="detail.visible" :title="`作业详情 · ${detail.job?.task_name || ''}`" size="75%" @closed="closeLive">
       <div v-loading="detail.loading">
         <el-descriptions v-if="detail.job" :column="3" border size="small">
           <el-descriptions-item label="作业 ID">{{ detail.job.id }}</el-descriptions-item>
@@ -117,6 +117,82 @@
           <el-descriptions-item label="成功 / 失败">{{ detail.job.success_count || 0 }} / {{ detail.job.failed_count || 0 }}</el-descriptions-item>
           <el-descriptions-item label="范围">{{ scopeLabel(detail.job.scope_json) }}</el-descriptions-item>
         </el-descriptions>
+
+        <div class="netops-drawer-section-title">
+          并发队列
+          <el-tag v-if="live.queue" size="small" effect="plain">{{ queueStatusLabel }}</el-tag>
+        </div>
+        <div v-if="live.queue" class="job-queue-panel">
+          <div class="job-queue-stats">
+            <div class="job-queue-stat">
+              <span>运行中</span>
+              <b>{{ live.queue.slots.running }}</b>
+              <em>/ {{ live.queue.slots.job }}</em>
+            </div>
+            <div class="job-queue-stat">
+              <span>可用槽位</span>
+              <b>{{ live.queue.slots.available }}</b>
+            </div>
+            <div class="job-queue-stat">
+              <span>排队</span>
+              <b>{{ live.queue.queued.total }}</b>
+            </div>
+            <div class="job-queue-stat job-queue-stat--success">
+              <span>可调度</span>
+              <b>{{ live.queue.queued.dispatchable }}</b>
+            </div>
+            <div class="job-queue-stat job-queue-stat--warning">
+              <span>设备占用</span>
+              <b>{{ live.queue.queued.blocked_device }}</b>
+            </div>
+            <div class="job-queue-stat job-queue-stat--warning">
+              <span>站点受限</span>
+              <b>{{ live.queue.queued.blocked_site }}</b>
+            </div>
+            <div class="job-queue-stat job-queue-stat--warning">
+              <span>厂商受限</span>
+              <b>{{ live.queue.queued.blocked_vendor }}</b>
+            </div>
+          </div>
+          <div v-if="queueRows.length" class="job-queue-lanes">
+            <div v-for="lane in queueRows" :key="lane.key" class="job-queue-lane">
+              <div class="job-queue-lane-head">
+                <span>{{ lane.label }}</span>
+                <span class="netops-device-sub">{{ lane.queued }} 排队 · 运行 {{ lane.global_running }} / {{ lane.limit }}</span>
+              </div>
+              <el-progress :percentage="lane.percent" :stroke-width="6" :status="lane.blocked ? 'exception' : undefined" />
+            </div>
+          </div>
+          <div v-if="live.queue.running.length" class="job-queue-running">
+            <span v-for="item in live.queue.running" :key="item.target_row_id" class="job-queue-chip">
+              {{ item.target_hostname || item.target_id }}
+              <em>{{ elapsedText(item.started_at) }}</em>
+            </span>
+          </div>
+        </div>
+        <el-empty v-else description="暂无队列数据" :image-size="70" />
+
+        <div class="netops-drawer-section-title job-log-title">
+          实时日志
+          <span class="job-log-status" :class="`is-${live.status}`">{{ liveStatusLabel }}</span>
+          <div class="job-log-actions">
+            <el-select v-model="live.targetFilter" clearable size="small" placeholder="全部目标" style="width: 200px">
+              <el-option v-for="item in targetOptions" :key="item.value" :label="item.label" :value="item.value" />
+            </el-select>
+            <el-switch v-model="live.autoScroll" size="small" active-text="自动滚动" />
+            <el-button v-if="live.status === 'closed'" size="small" @click="connectLive(detail.job?.id)">重新连接</el-button>
+          </div>
+        </div>
+        <div ref="logBox" class="job-log-stream">
+          <div v-for="line in filteredLogs" :key="line.seq" class="job-log-line" :class="`is-${line.level}`">
+            <span class="job-log-time">{{ formatClock(line.created_at) }}</span>
+            <span class="job-log-target">{{ targetName(line.target_id) }}</span>
+            <span class="job-log-message">{{ line.message }}</span>
+          </div>
+          <div v-if="!filteredLogs.length" class="job-log-empty">
+            暂无日志。目标开始执行后，worker 会在此逐条写入开始、完成与失败记录。
+          </div>
+        </div>
 
         <div class="netops-drawer-section-title">目标设备</div>
         <el-table :data="detail.job?.targets || []" size="small" stripe>
@@ -195,17 +271,20 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { RefreshRight, SetUp } from '@element-plus/icons-vue'
 import {
   cancelAutomationJob,
   createAutomationJob,
   getAutomationJob,
+  getAutomationJobQueue,
+  listAutomationJobLogs,
   listAutomationJobs,
   listDevices,
   retryAutomationJob,
 } from '@/api/modules/netops'
+import { fetchWebSocketTicket } from '@/api/modules/rbac'
 import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
@@ -237,6 +316,68 @@ const deviceCache = new Map()
 const filters = reactive({ q: '', status: '', job_type: '', page: 1, page_size: 20 })
 
 const detail = reactive({ visible: false, loading: false, job: null })
+
+const ACTIVE_STATUSES = ['queued', 'running']
+const liveStatusLabels = {
+  idle: '未连接',
+  connecting: '连接中',
+  connected: '实时',
+  reconnecting: '重连中',
+  closed: '已结束',
+  denied: '无权限',
+  error: '连接异常',
+}
+const logBox = ref(null)
+const live = reactive({
+  ws: null,
+  status: 'idle',
+  logs: [],
+  cursor: 0,
+  targetFilter: '',
+  autoScroll: true,
+  queue: null,
+  reconnectTimer: null,
+  clockTimer: null,
+  nowTs: Date.now(),
+})
+
+const liveStatusLabel = computed(() => liveStatusLabels[live.status] || live.status)
+const queueStatusLabel = computed(() => (live.queue?.status ? statusLabel(live.queue.status) : ''))
+const targetOptions = computed(() => (detail.job?.targets || []).map((item) => ({
+  value: item.target_id,
+  label: item.target_hostname || item.target_ip || item.target_id,
+})))
+const filteredLogs = computed(() => (live.targetFilter
+  ? live.logs.filter((line) => line.target_id === live.targetFilter)
+  : live.logs))
+const queueRows = computed(() => {
+  const queue = live.queue
+  if (!queue) return []
+  const percentage = (value, limit) => {
+    const capped = Number(limit) > 0 ? Math.min(100, Math.round((Number(value || 0) / Number(limit)) * 100)) : 0
+    return Math.max(0, capped)
+  }
+  return [
+    ...(queue.sites || []).map((item) => ({
+      key: `site:${item.site_id}`,
+      label: `站点 ${item.site_id}`,
+      queued: item.queued,
+      global_running: item.global_running,
+      limit: item.limit,
+      blocked: item.blocked,
+      percent: percentage(item.global_running, item.limit),
+    })),
+    ...(queue.vendors || []).map((item) => ({
+      key: `vendor:${item.vendor}`,
+      label: `厂商 ${item.vendor}`,
+      queued: item.queued,
+      global_running: item.global_running,
+      limit: item.limit,
+      blocked: item.blocked,
+      percent: percentage(item.global_running, item.limit),
+    })),
+  ]
+})
 const createDialog = reactive({
   visible: false,
   saving: false,
@@ -343,12 +484,192 @@ function searchDevices(keyword) {
   loadDevices(String(keyword || '').trim())
 }
 
+function targetName(targetId) {
+  const target = (detail.job?.targets || []).find((item) => item.target_id === targetId)
+  return target?.target_hostname || target?.target_ip || targetId || '-'
+}
+
+function formatClock(value) {
+  if (!value) return '--:--:--'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return String(value)
+  return date.toLocaleTimeString('zh-CN', { hour12: false })
+}
+
+function elapsedText(startedAt) {
+  if (!startedAt) return '-'
+  const started = new Date(startedAt).getTime()
+  if (Number.isNaN(started)) return '-'
+  const seconds = Math.max(0, Math.round((live.nowTs - started) / 1000))
+  if (seconds < 60) return `${seconds}s`
+  return `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, '0')}s`
+}
+
+function startClock() {
+  stopClock()
+  live.clockTimer = setInterval(() => {
+    live.nowTs = Date.now()
+  }, 1000)
+}
+
+function stopClock() {
+  if (live.clockTimer) {
+    clearInterval(live.clockTimer)
+    live.clockTimer = null
+  }
+}
+
+function scrollLogBox() {
+  if (logBox.value) logBox.value.scrollTop = logBox.value.scrollHeight
+}
+
+function mergeLogs(items, cursor) {
+  const incoming = (items || []).filter((item) => Number(item.seq) > live.cursor)
+  if (incoming.length) {
+    live.logs = [...live.logs, ...incoming].slice(-800)
+    if (live.autoScroll) nextTick(scrollLogBox)
+  }
+  const next = Number(cursor)
+  if (Number.isFinite(next) && next > live.cursor) live.cursor = next
+}
+
+function applyLiveState(payload) {
+  if (payload.job) {
+    detail.job = {
+      ...(detail.job || {}),
+      ...payload.job,
+      targets: payload.targets || detail.job?.targets || [],
+      events: payload.events || detail.job?.events || [],
+    }
+  }
+  if (payload.queue) live.queue = payload.queue
+}
+
+function handleLiveMessage(event) {
+  let payload
+  try {
+    payload = JSON.parse(event.data)
+  } catch {
+    return
+  }
+  if (!payload || typeof payload !== 'object') return
+  if (payload.type === 'snapshot' || payload.type === 'update') {
+    applyLiveState(payload)
+    mergeLogs(payload.logs?.items || [], payload.logs?.cursor)
+    if (payload.type === 'snapshot') live.status = 'connected'
+    return
+  }
+  if (payload.type === 'error') {
+    ElMessage.warning(payload.message || '实时日志连接异常')
+    live.status = 'closed'
+  }
+}
+
+function closeSocket() {
+  if (live.reconnectTimer) {
+    clearTimeout(live.reconnectTimer)
+    live.reconnectTimer = null
+  }
+  const socket = live.ws
+  live.ws = null
+  if (socket) {
+    socket.__intentional = true
+    try {
+      socket.close()
+    } catch {
+      // 已经关闭的 socket 不重复处理
+    }
+  }
+  live.status = 'idle'
+}
+
+function closeLive() {
+  closeSocket()
+  stopClock()
+}
+
+async function connectLive(jobId) {
+  if (!jobId) return
+  closeSocket()
+  live.status = 'connecting'
+  try {
+    const ticket = await fetchWebSocketTicket()
+    if (!detail.visible || detail.job?.id !== jobId) return
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    const socket = new WebSocket(
+      `${protocol}//${window.location.host}/ws/netops/jobs/${jobId}/?ticket=${encodeURIComponent(ticket?.ticket || '')}`,
+    )
+    live.ws = socket
+    socket.onopen = () => {
+      if (live.ws === socket) live.status = 'connected'
+    }
+    socket.onmessage = (event) => {
+      if (live.ws === socket) handleLiveMessage(event)
+    }
+    socket.onerror = () => {
+      if (live.ws === socket) live.status = 'error'
+    }
+    socket.onclose = (event) => {
+      if (live.ws !== socket) return
+      live.ws = null
+      if (socket.__intentional) {
+        live.status = 'idle'
+        return
+      }
+      if (event.code === 4401 || event.code === 4403) {
+        live.status = 'denied'
+        return
+      }
+      live.status = 'closed'
+      if (!detail.visible || !ACTIVE_STATUSES.includes(detail.job?.status)) return
+      live.status = 'reconnecting'
+      live.reconnectTimer = setTimeout(() => {
+        if (detail.visible && ACTIVE_STATUSES.includes(detail.job?.status)) {
+          connectLive(detail.job?.id)
+        }
+      }, 2000)
+    }
+  } catch {
+    live.status = 'error'
+  }
+}
+
+async function refreshQueue(jobId) {
+  try {
+    live.queue = await getAutomationJobQueue(jobId)
+  } catch {
+    // 队列快照失败不阻塞详情展示
+  }
+}
+
+async function loadJobLogs(jobId) {
+  try {
+    const payload = await listAutomationJobLogs(jobId, { limit: 200, tail: 1 })
+    mergeLogs(payload?.items || [], payload?.cursor)
+  } catch {
+    // 日志读取失败不阻塞详情展示
+  }
+}
+
 async function openDetail(row) {
+  closeLive()
   detail.visible = true
   detail.loading = true
   detail.job = null
+  live.logs = []
+  live.cursor = 0
+  live.targetFilter = ''
+  live.queue = null
+  live.nowTs = Date.now()
+  startClock()
   try {
     detail.job = await getAutomationJob(row.id)
+    refreshQueue(row.id)
+    if (ACTIVE_STATUSES.includes(detail.job?.status)) {
+      connectLive(row.id)
+    } else {
+      loadJobLogs(row.id)
+    }
   } catch (error) {
     ElMessage.error(errorMessage(error, '加载作业详情失败'))
   } finally {
@@ -436,6 +757,7 @@ async function retryJob(row) {
 }
 
 onMounted(load)
+onBeforeUnmount(closeLive)
 </script>
 
 <style scoped>
@@ -452,5 +774,160 @@ onMounted(load)
 .netops-form-gap {
   display: inline-block;
   width: 14px;
+}
+.job-queue-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 12px;
+  background: var(--el-fill-color-blank);
+}
+.job-queue-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
+  gap: 8px;
+}
+.job-queue-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--el-fill-color-light);
+}
+.job-queue-stat span {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.job-queue-stat b {
+  font-size: 20px;
+  line-height: 1.1;
+  color: var(--el-text-color-primary);
+  font-variant-numeric: tabular-nums;
+}
+.job-queue-stat em {
+  font-style: normal;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.job-queue-stat--success b {
+  color: var(--el-color-success);
+}
+.job-queue-stat--warning b {
+  color: var(--el-color-warning);
+}
+.job-queue-lanes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px 18px;
+}
+.job-queue-lane-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 4px;
+  font-size: 12px;
+  color: var(--el-text-color-regular);
+}
+.job-queue-running {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.job-queue-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+}
+.job-queue-chip em {
+  font-style: normal;
+  color: var(--el-color-primary-light-3);
+  font-variant-numeric: tabular-nums;
+}
+.job-log-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.job-log-status {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--el-fill-color);
+  color: var(--el-text-color-secondary);
+}
+.job-log-status.is-connected {
+  background: var(--el-color-success-light-9);
+  color: var(--el-color-success);
+}
+.job-log-status.is-connecting,
+.job-log-status.is-reconnecting {
+  background: var(--el-color-warning-light-9);
+  color: var(--el-color-warning);
+}
+.job-log-status.is-denied,
+.job-log-status.is-error {
+  background: var(--el-color-danger-light-9);
+  color: var(--el-color-danger);
+}
+.job-log-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+.job-log-stream {
+  height: 260px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #0f172a;
+  color: #e2e8f0;
+  font-family: "SFMono-Regular", "JetBrains Mono", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.65;
+}
+.job-log-line {
+  display: flex;
+  gap: 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.job-log-time {
+  flex: none;
+  color: #64748b;
+}
+.job-log-target {
+  flex: none;
+  max-width: 180px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: #38bdf8;
+}
+.job-log-message {
+  flex: 1;
+}
+.job-log-line.is-error .job-log-message {
+  color: #fda4af;
+}
+.job-log-line.is-warning .job-log-message {
+  color: #fcd34d;
+}
+.job-log-line.is-debug .job-log-message {
+  color: #94a3b8;
+}
+.job-log-empty {
+  padding: 36px 0;
+  text-align: center;
+  color: #64748b;
 }
 </style>

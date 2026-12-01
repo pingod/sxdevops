@@ -38,7 +38,7 @@ def queued_job_ids(limit=2):
 
 @register('automation_job_queue')
 def run_queued_jobs():
-    from netops.engine.services.job_worker import run_job
+    from netops.automation.job_runner import run_job
 
     limit = max(1, int(getattr(settings, 'NETOPS_JOB_BATCH_SIZE', 2)))
     processed = 0

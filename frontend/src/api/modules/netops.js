@@ -216,6 +216,8 @@ export const toggleAutomationSchedule = (id, data) => request.post(`/netops/auto
 export const listAutomationScheduleRuns = (id, params = {}) => request.get(`/netops/automation/schedules/${id}/runs/`, { params })
 export const resolveAutomationScheduleRun = (id, runId, data) => request.post(`/netops/automation/schedules/${id}/runs/${runId}/resolve/`, data)
 export const getAutomationJob = (id) => request.get(`/netops/automation/jobs/${id}/`)
+export const getAutomationJobQueue = (id) => request.get(`/netops/automation/jobs/${id}/queue/`)
+export const listAutomationJobLogs = (id, params = {}) => request.get(`/netops/automation/jobs/${id}/logs/`, { params })
 export const createAutomationJob = (data) => request.post('/netops/automation/jobs/', data)
 export const cancelAutomationJob = (id) => request.post(`/netops/automation/jobs/${id}/cancel/`)
 export const retryAutomationJob = (id) => request.post(`/netops/automation/jobs/${id}/retry/`)

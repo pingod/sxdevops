@@ -11,7 +11,7 @@ from netops.core.audit import mirror_event
 from netops.core.views import NetopsConflict, NetopsServiceViewSet, translate_engine_exception
 from rbac.permissions import build_rbac_permission
 
-from . import playbook_runs, playbooks, scheduled_jobs, scripts, services
+from . import job_monitor, playbook_runs, playbooks, scheduled_jobs, scripts, services
 
 
 def _run(function, *args, **kwargs):
@@ -47,6 +47,8 @@ class JobViewSet(NetopsServiceViewSet):
         'create': 'netops.job.manage',
         'cancel': 'netops.job.manage',
         'retry': 'netops.job.manage',
+        'queue': 'netops.job.view',
+        'logs': 'netops.job.view',
     }
 
     def list(self, request):
@@ -119,6 +121,23 @@ class JobViewSet(NetopsServiceViewSet):
             summary=f'重新入队 {payload.get("queued") or 0} 个目标',
             resource_type='netops_job',
             resource_id=pk,
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['get'])
+    def queue(self, request, pk=None):
+        return Response(_run(job_monitor.job_queue_snapshot, pk))
+
+    @action(detail=True, methods=['get'])
+    def logs(self, request, pk=None):
+        payload = _run(
+            job_monitor.list_job_logs,
+            pk,
+            target_id=request.query_params.get('target_id') or '',
+            after_seq=request.query_params.get('after_seq') or 0,
+            limit=request.query_params.get('limit') or job_monitor.DEFAULT_LOG_LIMIT,
+            tail=str(request.query_params.get('tail') or '').lower()
+            in {'1', 'true', 'yes'},
         )
         return Response(payload)
 
