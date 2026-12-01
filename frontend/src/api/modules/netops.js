@@ -55,6 +55,11 @@ export const testDeviceConnectivity = (id, mode = 'quick') => request.post(
   { mode },
   { timeout: 60000 },
 )
+export const runDeviceSnmpDiagnostics = (id) => request.post(
+  `/netops/devices/${id}/snmp-diagnostics/`,
+  {},
+  { timeout: 60000 },
+)
 export const listDeviceInterfaces = (id, params = {}) => request.get(`/netops/devices/${id}/interfaces/`, { params })
 export const getDeviceTags = (id) => request.get(`/netops/devices/${id}/tags/`)
 export const setDeviceTags = (id, tagIds) => request.put(`/netops/devices/${id}/tags/`, { tag_ids: tagIds })

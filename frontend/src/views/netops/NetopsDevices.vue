@@ -87,10 +87,11 @@
           <template #default="{ row }">{{ credentialName(row.credential_id) }}</template>
         </el-table-column>
         <el-table-column prop="lifecycle_status" label="生命周期" width="110" />
-        <el-table-column label="操作" width="250" fixed="right">
+        <el-table-column label="操作" width="330" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openDetail(row)">详情</el-button>
             <el-button link type="primary" size="small" @click="openConnectivity(row)">连通性</el-button>
+            <el-button link type="primary" size="small" @click="openSnmpDiagnostics(row)">SNMP 诊断</el-button>
             <el-button v-if="canManage" link type="primary" size="small" @click="openDialog(row)">编辑</el-button>
             <el-button v-if="canManage" link type="danger" size="small" @click="remove(row)">删除</el-button>
           </template>
@@ -280,6 +281,55 @@
       <div v-if="connectivityResult?.checked_at" class="netops-connectivity-time">测试时间：{{ formatTime(connectivityResult.checked_at) }}</div>
     </el-dialog>
 
+    <el-dialog v-model="snmpDiagVisible" :title="`SNMP 诊断 · ${snmpDiagDevice.hostname || snmpDiagDevice.ip_address || ''}`" width="760px" destroy-on-close>
+      <div class="netops-connectivity-toolbar">
+        <span class="netops-snmp-hint">只读读取 MIB-2 系统信息与 LLDP 邻居，LLDP 最长等待约 35 秒。</span>
+        <el-button :loading="snmpDiagLoading" @click="runSnmpDiagnostics">开始诊断</el-button>
+      </div>
+      <el-alert
+        v-if="snmpDiagResult"
+        :type="snmpDiagAlertType"
+        :closable="false"
+        show-icon
+        :title="snmpDiagMessage"
+      />
+      <template v-if="snmpDiagResult">
+        <el-descriptions :column="2" border size="small" class="netops-snmp-summary">
+          <el-descriptions-item label="诊断状态">{{ snmpStatusLabel(snmpDiagResult.status) }}</el-descriptions-item>
+          <el-descriptions-item label="SNMP 版本">{{ snmpDiagResult.version || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="目标地址">{{ snmpDiagResult.host || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="sysName">{{ snmpDiagResult.system_info?.sys_name || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="sysObjectID">{{ snmpDiagResult.system_info?.sys_object_id || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="运行时长">{{ snmpDiagResult.system_info?.uptime || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="位置">{{ snmpDiagResult.system_info?.sys_location || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="联系人">{{ snmpDiagResult.system_info?.sys_contact || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="系统描述" :span="2">{{ snmpDiagResult.system_info?.sys_descr || '-' }}</el-descriptions-item>
+        </el-descriptions>
+
+        <div class="netops-detail-head netops-snmp-lldp-head">
+          <span>LLDP 邻居（{{ snmpDiagResult.lldp?.neighbors?.length || 0 }}）</span>
+          <el-tag size="small" :type="snmpLldpTagType(snmpDiagResult.lldp?.status)">
+            {{ snmpLldpLabel(snmpDiagResult.lldp?.status) }}
+          </el-tag>
+        </div>
+        <el-table :data="snmpDiagResult.lldp?.neighbors || []" size="small" max-height="320">
+          <el-table-column prop="local_interface" label="本端接口" min-width="130" />
+          <el-table-column prop="neighbor_name" label="邻居" min-width="140" />
+          <el-table-column prop="neighbor_interface" label="邻居接口" min-width="130" />
+          <el-table-column prop="mgmt_address" label="管理地址" min-width="130" />
+          <el-table-column prop="chassis_id" label="Chassis ID" min-width="140" show-overflow-tooltip />
+          <el-table-column prop="neighbor_platform" label="平台" min-width="120" show-overflow-tooltip />
+          <template #empty>
+            <el-empty :description="snmpDiagResult.lldp?.message || '暂无 LLDP 邻居'" :image-size="60" />
+          </template>
+        </el-table>
+        <div v-if="snmpDiagResult.checked_at" class="netops-connectivity-time">诊断时间：{{ formatTime(snmpDiagResult.checked_at) }}</div>
+        <div v-if="snmpDiagResult.lldp?.truncated_oids?.length" class="netops-connectivity-time">
+          截断的 LLDP 表：{{ snmpDiagResult.lldp.truncated_oids.join('、') }}
+        </div>
+      </template>
+    </el-dialog>
+
     <el-drawer v-model="detailVisible" :title="detail.hostname || '设备详情'" size="640px">
       <el-descriptions :column="2" border size="small">
         <el-descriptions-item label="管理 IP">{{ detail.ip_address || '-' }}</el-descriptions-item>
@@ -294,8 +344,11 @@
 
       <div class="netops-detail-section">
         <div class="netops-detail-head">
-          <span>连通性</span>
-          <el-button link type="primary" size="small" @click="openConnectivity(detail)">测试 SSH / SNMP / 端口</el-button>
+          <span>诊断</span>
+          <div>
+            <el-button link type="primary" size="small" @click="openConnectivity(detail)">连通性测试</el-button>
+            <el-button link type="primary" size="small" @click="openSnmpDiagnostics(detail)">SNMP 诊断</el-button>
+          </div>
         </div>
       </div>
 
@@ -344,6 +397,7 @@ import {
   listDeviceInterfaces,
   listDevices,
   listTagDefinitions,
+  runDeviceSnmpDiagnostics,
   setDeviceTags,
   testDeviceConnectivity,
   updateDevice,
@@ -404,6 +458,39 @@ const connectivityDevice = ref({})
 const connectivityMode = ref('quick')
 const connectivityLoading = ref(false)
 const connectivityResult = ref(null)
+
+const snmpDiagVisible = ref(false)
+const snmpDiagDevice = ref({})
+const snmpDiagLoading = ref(false)
+const snmpDiagResult = ref(null)
+const snmpDiagAlertType = computed(() => {
+  const status = snmpDiagResult.value?.status
+  if (status === 'success') return 'success'
+  if (status === 'partial' || status === 'unsupported') return 'warning'
+  return 'error'
+})
+const snmpDiagMessage = computed(() => {
+  const result = snmpDiagResult.value
+  if (!result) return ''
+  if (result.message) return result.message
+  if (result.status === 'success') return '系统信息与 LLDP 邻居采集完成。'
+  if (result.status === 'partial') return result.lldp?.message || '诊断部分成功，请查看明细。'
+  return result.lldp?.message || 'SNMP 诊断失败。'
+})
+
+function snmpStatusLabel(status) {
+  return { success: '成功', partial: '部分成功', unsupported: '不支持', failed: '失败' }[status] || status || '-'
+}
+
+function snmpLldpLabel(status) {
+  return { success: '成功', partial: '部分成功', unsupported: '不支持', failed: '失败' }[status] || status || '-'
+}
+
+function snmpLldpTagType(status) {
+  if (status === 'success') return 'success'
+  if (status === 'partial' || status === 'unsupported') return 'warning'
+  return 'danger'
+}
 
 function defaultForm() {
   return {
@@ -663,6 +750,26 @@ async function runConnectivity() {
   }
 }
 
+async function openSnmpDiagnostics(row) {
+  if (!row?.id) return
+  snmpDiagDevice.value = row
+  snmpDiagResult.value = null
+  snmpDiagVisible.value = true
+  await runSnmpDiagnostics()
+}
+
+async function runSnmpDiagnostics() {
+  if (!snmpDiagDevice.value?.id || snmpDiagLoading.value) return
+  snmpDiagLoading.value = true
+  try {
+    snmpDiagResult.value = await runDeviceSnmpDiagnostics(snmpDiagDevice.value.id)
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || 'SNMP 诊断失败')
+  } finally {
+    snmpDiagLoading.value = false
+  }
+}
+
 function formatTime(value) {
   if (!value) return '-'
   const date = new Date(value)
@@ -740,5 +847,19 @@ onMounted(async () => {
   margin-top: 10px;
   color: var(--el-text-color-secondary);
   font-size: 12px;
+}
+
+.netops-snmp-hint {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.netops-snmp-summary {
+  margin-top: 12px;
+}
+
+.netops-snmp-lldp-head {
+  margin-top: 16px;
 }
 </style>

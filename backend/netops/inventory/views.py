@@ -23,6 +23,7 @@ from .device_import import (
     credential_ids_found,
     prepare_import,
 )
+from . import snmp_diagnostics
 from .device_tools import (
     build_probe_result,
     icmp_probe,
@@ -524,6 +525,7 @@ class DeviceViewSet(NetopsServiceViewSet):
         'interfaces': 'netops.device.view',
         'tags': 'netops.device.view',
         'connectivity': 'netops.device.view',
+        'snmp_diagnostics': 'netops.device.view',
         'import_devices': 'netops.device.manage',
         'import_template': 'netops.device.view',
         'import_jobs': 'netops.device.view',
@@ -869,6 +871,36 @@ class DeviceViewSet(NetopsServiceViewSet):
                     {'key': stage['key'], 'ok': stage['ok']}
                     for stage in result['stages']
                 ],
+            },
+        )
+        return Response(result)
+
+    @action(detail=True, methods=['post'], url_path='snmp-diagnostics')
+    def snmp_diagnostics(self, request, pk=None):
+        """只读读取 MIB-2 系统标量与 LLDP 邻居。"""
+        device = Device.objects.filter(pk=pk).first()
+        if not device:
+            raise NotFound('设备不存在。')
+        row = _device_row(device.id)
+        if not row:
+            raise NotFound('设备不存在。')
+        result = snmp_diagnostics.probe(row)
+        status = str(result.get('status') or 'failed')
+        mirror_event(
+            request,
+            action='netops.device.snmp_diagnostics',
+            title=f'SNMP 诊断 {device.hostname or device.ip_address}',
+            summary=result.get('message') or f'诊断状态：{status}',
+            result='failure' if status == 'failed' else 'success',
+            severity='warning' if status in {'failed', 'unsupported'} else 'info',
+            resource_type='netops.device',
+            resource_id=device.id,
+            resource_name=device.hostname,
+            metadata={
+                'status': status,
+                'version': result.get('version'),
+                'lldp_status': (result.get('lldp') or {}).get('status'),
+                'neighbor_count': len((result.get('lldp') or {}).get('neighbors') or []),
             },
         )
         return Response(result)
