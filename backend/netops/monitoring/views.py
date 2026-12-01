@@ -242,6 +242,8 @@ class TopologyViewSet(NetopsServiceViewSet):
         'layout': 'netops.topology.view',
         'node_layouts': 'netops.topology.view',
         'edge_relation': 'netops.topology.view',
+        'search': 'netops.topology.view',
+        'find_path': 'netops.topology.view',
     }
 
     def get_permissions(self):
@@ -280,6 +282,49 @@ class TopologyViewSet(NetopsServiceViewSet):
             )
 
         return Response(_run(_graph))
+
+    @action(detail=False, methods=['get'], url_path='search')
+    def search(self, request):
+        query = str(request.query_params.get('q') or '').strip()
+        if not query:
+            raise ValidationError('请输入搜索关键词。')
+        if len(query) > 100:
+            raise ValidationError('搜索关键词不能超过 100 个字符。')
+        try:
+            limit = int(request.query_params.get('limit') or 20)
+        except (TypeError, ValueError):
+            raise ValidationError('limit 必须是整数')
+        limit = max(1, min(limit, 50))
+
+        def _search():
+            from netops.engine.services.topology_graph_service import get_graph
+
+            from . import topology_graph_ops
+
+            graph = get_graph(tenant_id='tenant-default', view='all', limit=20000)
+            return topology_graph_ops.search_nodes(graph, query, limit)
+
+        return Response(_run(_search))
+
+    @action(detail=False, methods=['post'], url_path='path')
+    def find_path(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        source = str(data.get('source') or '').strip()
+        target = str(data.get('target') or '').strip()
+        if not source or not target:
+            raise ValidationError('请提供起始节点与目标节点。')
+        if len(source) > 200 or len(target) > 200:
+            raise ValidationError('节点标识不能超过 200 个字符。')
+
+        def _path():
+            from netops.engine.services.topology_graph_service import get_graph
+
+            from . import topology_graph_ops
+
+            graph = get_graph(tenant_id='tenant-default', view='all', limit=20000)
+            return topology_graph_ops.find_path(graph, source, target)
+
+        return Response(_run(_path))
 
     @action(detail=False, methods=['get', 'put'], url_path='layout')
     def layout(self, request):

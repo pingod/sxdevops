@@ -37,6 +37,15 @@
           </span>
         </div>
         <div class="workbench-card-actions">
+          <el-input
+            v-model="searchKeyword"
+            clearable
+            placeholder="搜索节点 / IP / MAC"
+            style="width: 210px"
+            @keyup.enter="searchTopology"
+          />
+          <el-button :loading="searching" @click="searchTopology">搜索</el-button>
+          <el-button @click="openPathDialog">路径追踪</el-button>
           <el-checkbox v-model="includeStale" @change="load">显示失效链路</el-checkbox>
           <el-checkbox v-model="useSavedLayout" @change="renderChart">应用全局布局</el-checkbox>
           <el-button v-if="canManage" :loading="savingLayout" :disabled="!nodes.length" @click="saveLayout">
@@ -92,6 +101,72 @@
         <el-table-column prop="status" label="状态" width="90" />
       </el-table>
     </el-drawer>
+
+    <el-dialog v-model="searchDialogVisible" title="拓扑搜索结果" width="640px">
+      <el-table
+        :data="searchResults"
+        size="small"
+        stripe
+        max-height="380"
+        @row-click="focusSearchedNode"
+      >
+        <el-table-column label="名称" min-width="200">
+          <template #default="{ row }">
+            <span class="netops-node-name">{{ row.display_name || row.canonical_key || row.id }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="node_type" label="类型" width="100" />
+        <el-table-column prop="device_id" label="设备" min-width="140" show-overflow-tooltip />
+        <el-table-column prop="site_id" label="站点" min-width="120" show-overflow-tooltip />
+        <el-table-column prop="status" label="状态" width="90" />
+        <template #empty>
+          <el-empty description="未找到匹配节点" :image-size="70" />
+        </template>
+      </el-table>
+      <template #footer>
+        <el-button @click="searchDialogVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="pathDialogVisible" title="路径追踪" width="760px">
+      <el-form label-width="80px">
+        <el-form-item label="起始节点">
+          <el-select v-model="pathForm.source" filterable placeholder="选择起始节点" style="width: 100%">
+            <el-option v-for="node in nodeOptions" :key="node.id" :label="node.label" :value="node.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="目标节点">
+          <el-select v-model="pathForm.target" filterable placeholder="选择目标节点" style="width: 100%">
+            <el-option v-for="node in nodeOptions" :key="node.id" :label="node.label" :value="node.id" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <div class="netops-form-hint" style="margin-left: 0">
+        按当前拓扑中的活动链路做无向最短路径，只读查询，不修改拓扑数据；结果会在画布中高亮节点。
+      </div>
+      <el-table v-if="pathRows.length" :data="pathRows" size="small" stripe max-height="360">
+        <el-table-column type="index" label="#" width="50" />
+        <el-table-column prop="type" label="类型" width="80" />
+        <el-table-column prop="name" label="内容" min-width="240" show-overflow-tooltip />
+        <el-table-column prop="detail" label="详情" min-width="220" show-overflow-tooltip />
+      </el-table>
+      <el-empty
+        v-else-if="pathSearched"
+        description="未找到可用路径"
+        :image-size="70"
+      />
+      <template #footer>
+        <el-button @click="pathDialogVisible = false">关闭</el-button>
+        <el-button
+          type="primary"
+          :loading="pathLoading"
+          :disabled="!pathForm.source || !pathForm.target"
+          @click="runPathSearch"
+        >
+          查找路径
+        </el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="edgeDialogVisible" title="人工确认链路关系" width="520px">
       <el-descriptions v-if="activeEdge" :column="1" border size="small">
@@ -230,6 +305,7 @@ import { RefreshRight, Share } from '@element-plus/icons-vue'
 import echarts from '@/lib/echarts'
 import {
   cancelTopologyDiscoveryRun,
+  findTopologyPath,
   getTopologyDiscoveryRun,
   getTopologyGraph,
   getTopologyNodeLayouts,
@@ -237,6 +313,7 @@ import {
   listTopologyIcons,
   overrideTopologyEdgeRelation,
   saveTopologyNodeLayouts,
+  searchTopologyGraph,
   setTopologyDeviceIcon,
   setTopologyIconDefault,
   triggerTopologyDiscovery,
@@ -272,6 +349,22 @@ const edgeDialogVisible = ref(false)
 const edgeSaving = ref(false)
 const activeEdge = ref(null)
 const edgeForm = reactive({ relation_type: 'L2_NEIGHBOR' })
+
+const searchKeyword = ref('')
+const searching = ref(false)
+const searchDialogVisible = ref(false)
+const searchResults = ref([])
+
+const pathDialogVisible = ref(false)
+const pathLoading = ref(false)
+const pathSearched = ref(false)
+const pathForm = reactive({ source: '', target: '' })
+const pathRows = ref([])
+
+const nodeOptions = computed(() => [...nodes.value]
+  .filter(node => node?.id)
+  .sort((left, right) => nodeLabel(left).localeCompare(nodeLabel(right), 'zh-CN'))
+  .map(node => ({ id: String(node.id), label: nodeLabel(node) })))
 
 const relationOptions = [
   { value: 'L2_NEIGHBOR', label: 'L2 邻居（直连）' },
@@ -383,6 +476,109 @@ function errorText(error, fallback) {
   if (typeof data === 'string' && data) return data
   if (data?.detail) return data.detail
   return fallback
+}
+
+function nodeLabel(node) {
+  if (!node) return ''
+  const name = node.display_name || node.canonical_key || node.id
+  const metadata = node.metadata || {}
+  const address = metadata.management_ip || metadata.ip_address || metadata.ip || ''
+  const suffix = [address, node.node_type].filter(Boolean).join(' · ')
+  return suffix ? `${name} · ${suffix}` : String(name)
+}
+
+async function searchTopology() {
+  const keyword = searchKeyword.value.trim()
+  if (!keyword) {
+    ElMessage.warning('请输入搜索关键词')
+    return
+  }
+  searching.value = true
+  try {
+    const data = await searchTopologyGraph({ q: keyword, limit: 30 })
+    searchResults.value = data?.nodes || []
+    searchDialogVisible.value = true
+  } catch (error) {
+    ElMessage.error(errorText(error, '拓扑搜索失败'))
+  } finally {
+    searching.value = false
+  }
+}
+
+function focusSearchedNode(row) {
+  const full = nodes.value.find(node => String(node.id) === String(row.id))
+  searchDialogVisible.value = false
+  if (!full) return
+  activeNode.value = full
+  detailVisible.value = true
+  const index = nodes.value.findIndex(node => String(node.id) === String(full.id))
+  if (chart && index >= 0) {
+    chart.dispatchAction({ type: 'downplay', seriesIndex: 0 })
+    chart.dispatchAction({ type: 'highlight', seriesIndex: 0, dataIndex: index })
+  }
+}
+
+function openPathDialog() {
+  pathForm.source = activeNode.value?.id ? String(activeNode.value.id) : ''
+  pathForm.target = ''
+  pathRows.value = []
+  pathSearched.value = false
+  pathDialogVisible.value = true
+}
+
+function buildPathRows(path) {
+  return (path || []).map((item) => {
+    if (item?.type === 'node') {
+      const node = item.data || {}
+      return {
+        type: '节点',
+        name: node.display_name || node.canonical_key || node.id,
+        detail: [node.node_type, node.device_id, node.site_id].filter(Boolean).join(' · '),
+      }
+    }
+    const edge = item?.data || {}
+    return {
+      type: '链路',
+      name: relationLabel(edge.relation_type),
+      detail: `${edge.source_interface || '-'} ↔ ${edge.target_interface || '-'}`,
+    }
+  })
+}
+
+function highlightPath(path) {
+  if (!chart) return
+  chart.dispatchAction({ type: 'downplay', seriesIndex: 0 })
+  ;(path || []).filter(item => item?.type === 'node').forEach((item) => {
+    const index = nodes.value.findIndex(node => String(node.id) === String(item.data?.id))
+    if (index >= 0) {
+      chart.dispatchAction({ type: 'highlight', seriesIndex: 0, dataIndex: index })
+    }
+  })
+}
+
+async function runPathSearch() {
+  if (!pathForm.source || !pathForm.target) return
+  pathLoading.value = true
+  pathSearched.value = false
+  try {
+    const data = await findTopologyPath({
+      source: pathForm.source,
+      target: pathForm.target,
+    })
+    pathRows.value = buildPathRows(data?.path)
+    pathSearched.value = true
+    highlightPath(data?.path)
+  } catch (error) {
+    pathRows.value = []
+    pathSearched.value = true
+    if (error?.response?.status === 404) {
+      ElMessage.warning(errorText(error, '未找到可用路径'))
+    } else {
+      ElMessage.error(errorText(error, '路径追踪失败'))
+    }
+  } finally {
+    pathLoading.value = false
+  }
 }
 
 function runTag(status) {
@@ -751,6 +947,10 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.netops-node-name {
+  font-weight: 600;
+}
+
 .netops-topology-canvas {
   width: 100%;
   height: 620px;
