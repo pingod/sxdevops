@@ -158,6 +158,8 @@ class AlertViewSet(NetopsServiceViewSet):
         'acknowledge': 'netops.alert.operate',
         'assign': 'netops.alert.operate',
         'resolve': 'netops.alert.operate',
+        'batch_acknowledge': 'netops.alert.operate',
+        'batch_assign': 'netops.alert.operate',
     }
 
     def list(self, request):
@@ -246,6 +248,62 @@ class AlertViewSet(NetopsServiceViewSet):
             resource_name=str(alert.get('title') or ''),
         )
         return Response(alert)
+
+    @action(detail=False, methods=['post'], url_path='batch-acknowledge')
+    def batch_acknowledge(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        status_value = str(data.get('status') or 'acknowledged').strip().lower()
+        with engine_connection() as conn:
+            payload = _run(
+                alert_service.batch_acknowledge,
+                conn,
+                data.get('alert_ids'),
+                request.user.username,
+                status_value,
+                str(data.get('note') or ''),
+            )
+        mirror_event(
+            request,
+            action='netops.alert.batch_acknowledge',
+            title=f'批量处理 {payload["updated_count"]} 条网络告警',
+            summary=f'状态 {status_value}，跳过 {payload["skipped_count"]} 条',
+            resource_type='netops.alert',
+            metadata={
+                'alert_ids': data.get('alert_ids') or [],
+                'status': status_value,
+                'updated_count': payload['updated_count'],
+                'skipped_count': payload['skipped_count'],
+            },
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['post'], url_path='batch-assign')
+    def batch_assign(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        assignee = str(data.get('assignee') or '').strip()
+        with engine_connection() as conn:
+            payload = _run(
+                alert_service.batch_assign,
+                conn,
+                data.get('alert_ids'),
+                assignee,
+                request.user.username,
+                str(data.get('note') or ''),
+            )
+        mirror_event(
+            request,
+            action='netops.alert.batch_assign',
+            title=f'批量指派 {payload["updated_count"]} 条网络告警',
+            summary=f'处理人 {assignee}，跳过 {payload["skipped_count"]} 条',
+            resource_type='netops.alert',
+            metadata={
+                'alert_ids': data.get('alert_ids') or [],
+                'assignee': assignee,
+                'updated_count': payload['updated_count'],
+                'skipped_count': payload['skipped_count'],
+            },
+        )
+        return Response(payload)
 
 
 class TopologyViewSet(NetopsServiceViewSet):

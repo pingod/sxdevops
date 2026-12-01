@@ -35,6 +35,21 @@
           <span class="toolbar-desc">按严重级别与处理状态筛选，确认、指派与恢复会写入处理流水。</span>
         </div>
         <div class="workbench-card-actions">
+          <span v-if="selectedAlerts.length" class="netops-selection-hint">
+            已选 {{ selectedAlerts.length }} 条
+          </span>
+          <el-button
+            :disabled="!canOperate || !selectedAlerts.length"
+            @click="openBatchAck"
+          >
+            批量确认
+          </el-button>
+          <el-button
+            :disabled="!canOperate || !selectedAlerts.length"
+            @click="openBatchAssign"
+          >
+            批量指派
+          </el-button>
           <el-button :loading="loading" @click="load">
             <el-icon><RefreshRight /></el-icon>
             刷新
@@ -60,13 +75,23 @@
           <el-select v-model="filters.status" clearable placeholder="处理状态" style="width: 130px">
             <el-option label="未恢复" value="open" />
             <el-option label="已确认" value="acknowledged" />
+            <el-option label="调查中" value="investigating" />
             <el-option label="已恢复" value="resolved" />
           </el-select>
           <el-button type="primary" @click="applyFilters">查询</el-button>
         </div>
       </div>
 
-      <el-table v-loading="loading" :data="items" stripe @row-click="openAlert">
+      <el-table
+        ref="alertTableRef"
+        v-loading="loading"
+        :data="items"
+        row-key="id"
+        stripe
+        @row-click="handleRowClick"
+        @selection-change="handleSelectionChange"
+      >
+        <el-table-column type="selection" width="44" reserve-selection />
         <el-table-column label="级别" width="90">
           <template #default="{ row }">
             <el-tag size="small" :type="severityTagType(row.severity)">
@@ -140,6 +165,63 @@
       </div>
     </div>
 
+    <el-dialog v-model="batchAckVisible" title="批量确认告警" width="440px">
+      <el-form label-width="84px">
+        <el-form-item label="目标状态">
+          <el-radio-group v-model="batchAckForm.status">
+            <el-radio value="acknowledged">已确认</el-radio>
+            <el-radio value="investigating">调查中</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="处理备注">
+          <el-input
+            v-model="batchAckForm.note"
+            type="textarea"
+            :rows="3"
+            maxlength="200"
+            show-word-limit
+            placeholder="可选，写入每条告警的处理流水"
+          />
+        </el-form-item>
+      </el-form>
+      <p class="netops-batch-tip">
+        已选择 {{ selectedAlerts.length }} 条告警；已恢复或不存在的告警会自动跳过。
+      </p>
+      <template #footer>
+        <el-button @click="batchAckVisible = false">取消</el-button>
+        <el-button type="primary" :loading="batchSubmitting" @click="submitBatchAck">
+          确认处理
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="batchAssignVisible" title="批量指派处理人" width="440px">
+      <el-form label-width="84px">
+        <el-form-item label="处理人" required>
+          <el-input v-model="batchAssignForm.assignee" maxlength="64" placeholder="请输入处理人" />
+        </el-form-item>
+        <el-form-item label="处理备注">
+          <el-input
+            v-model="batchAssignForm.note"
+            type="textarea"
+            :rows="3"
+            maxlength="200"
+            show-word-limit
+            placeholder="可选，默认记录为“指派给 <处理人>”"
+          />
+        </el-form-item>
+      </el-form>
+      <p class="netops-batch-tip">
+        已选择 {{ selectedAlerts.length }} 条告警；不存在的告警会自动跳过。
+      </p>
+      <template #footer>
+        <el-button @click="batchAssignVisible = false">取消</el-button>
+        <el-button type="primary" :loading="batchSubmitting" @click="submitBatchAssign">
+          确认指派
+        </el-button>
+      </template>
+    </el-dialog>
+
     <el-drawer v-model="detailVisible" :title="`告警详情 · ${activeAlert?.title || ''}`" size="60%">
       <div v-loading="detailLoading">
         <template v-if="activeAlert">
@@ -195,6 +277,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { BellFilled, RefreshRight } from '@element-plus/icons-vue'
 import {
   acknowledgeAlert,
+  batchAcknowledgeAlerts,
+  batchAssignAlerts,
   getAlert,
   getAlertSummary,
   listAlerts,
@@ -219,6 +303,14 @@ const activeAlert = ref(null)
 const activity = ref([])
 const actionNote = ref('')
 
+const alertTableRef = ref(null)
+const selectedAlerts = ref([])
+const batchAckVisible = ref(false)
+const batchAssignVisible = ref(false)
+const batchSubmitting = ref(false)
+const batchAckForm = ref({ status: 'acknowledged', note: '' })
+const batchAssignForm = ref({ assignee: '', note: '' })
+
 function severityTagType(severity) {
   return {
     critical: 'danger',
@@ -237,21 +329,33 @@ function severityLabel(severity) {
   }[severity] || severity || '-'
 }
 
+function alertStatus(row) {
+  if (row.resolved_at) return 'resolved'
+  return row.workflow_status || row.status || (row.ack_at ? 'acknowledged' : 'open')
+}
+
 function statusLabel(row) {
-  if (row.resolved_at) return '已恢复'
-  if (row.status === 'acknowledged' || row.ack_at) return '已确认'
-  return '未恢复'
+  return {
+    resolved: '已恢复',
+    acknowledged: '已确认',
+    investigating: '调查中',
+    open: '未恢复',
+  }[alertStatus(row)] || alertStatus(row)
 }
 
 function statusTagType(row) {
-  if (row.resolved_at) return 'success'
-  if (row.status === 'acknowledged' || row.ack_at) return 'warning'
-  return 'danger'
+  return {
+    resolved: 'success',
+    acknowledged: 'warning',
+    investigating: 'primary',
+    open: 'danger',
+  }[alertStatus(row)] || 'info'
 }
 
 function activityLabel(eventType) {
   return {
     acknowledged: '确认告警',
+    investigating: '开始调查',
     assigned: '指派处理人',
     resolved: '恢复告警',
     reopened: '告警重开',
@@ -265,16 +369,25 @@ function formatTime(value) {
   return date.toLocaleString('zh-CN', { hour12: false })
 }
 
+async function refreshSummary() {
+  try {
+    const data = await getAlertSummary()
+    summary.value = data || summary.value
+  } catch {
+    // 摘要失败不影响列表。
+  }
+}
+
 async function load() {
   loading.value = true
   try {
     const requests = [listAlerts({ ...filters.value, page: page.value, page_size: pageSize.value })]
     if (page.value === 1) requests.push(getAlertSummary())
     const results = await Promise.all(requests)
-    const data = results[0].data || {}
+    const data = results[0] || {}
     items.value = data.items || []
     total.value = data.total || 0
-    if (results[1]) summary.value = results[1].data || summary.value
+    if (results[1]) summary.value = results[1] || summary.value
   } finally {
     loading.value = false
   }
@@ -283,6 +396,84 @@ async function load() {
 function applyFilters() {
   page.value = 1
   load()
+}
+
+function handleSelectionChange(rows) {
+  selectedAlerts.value = rows
+}
+
+function handleRowClick(row, column) {
+  if (column?.type === 'selection') return
+  openAlert(row)
+}
+
+function clearSelection() {
+  selectedAlerts.value = []
+  alertTableRef.value?.clearSelection()
+}
+
+function openBatchAck() {
+  batchAckForm.value = { status: 'acknowledged', note: '' }
+  batchAckVisible.value = true
+}
+
+function openBatchAssign() {
+  batchAssignForm.value = { assignee: '', note: '' }
+  batchAssignVisible.value = true
+}
+
+async function submitBatchAck() {
+  const alertIds = selectedAlerts.value.map((row) => row.id)
+  if (!alertIds.length) {
+    ElMessage.warning('请先选择告警')
+    return
+  }
+  batchSubmitting.value = true
+  try {
+    const data = await batchAcknowledgeAlerts({
+      alert_ids: alertIds,
+      status: batchAckForm.value.status,
+      note: batchAckForm.value.note,
+    })
+    ElMessage.success(`已处理 ${data?.updated_count || 0} 条，跳过 ${data?.skipped_count || 0} 条`)
+    batchAckVisible.value = false
+    clearSelection()
+    await load()
+    if (page.value !== 1) await refreshSummary()
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '批量确认失败')
+  } finally {
+    batchSubmitting.value = false
+  }
+}
+
+async function submitBatchAssign() {
+  const assignee = batchAssignForm.value.assignee.trim()
+  if (!assignee) {
+    ElMessage.warning('请输入处理人')
+    return
+  }
+  const alertIds = selectedAlerts.value.map((row) => row.id)
+  if (!alertIds.length) {
+    ElMessage.warning('请先选择告警')
+    return
+  }
+  batchSubmitting.value = true
+  try {
+    const data = await batchAssignAlerts({
+      alert_ids: alertIds,
+      assignee,
+      note: batchAssignForm.value.note,
+    })
+    ElMessage.success(`已指派 ${data?.updated_count || 0} 条，跳过 ${data?.skipped_count || 0} 条`)
+    batchAssignVisible.value = false
+    clearSelection()
+    await load()
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '批量指派失败')
+  } finally {
+    batchSubmitting.value = false
+  }
 }
 
 async function openAlert(row) {
@@ -327,12 +518,6 @@ async function resolve(row) {
 
 onMounted(async () => {
   await load()
-  try {
-    const data = await getAlertSummary()
-    summary.value = data || summary.value
-  } catch {
-    // 摘要失败不影响列表。
-  }
 })
 </script>
 
@@ -374,5 +559,18 @@ onMounted(async () => {
   display: flex;
   justify-content: flex-end;
   margin-top: 12px;
+}
+
+.netops-selection-hint {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  margin-right: 4px;
+}
+
+.netops-batch-tip {
+  margin: 0;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.6;
 }
 </style>

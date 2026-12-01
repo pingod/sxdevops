@@ -9,6 +9,8 @@ import uuid
 from datetime import datetime, timezone
 
 OPEN_SQL = "COALESCE(ae.resolved_at, '') = ''"
+BATCH_LIMIT = 200
+BATCH_ACK_STATUSES = ('acknowledged', 'investigating')
 
 
 def _now():
@@ -259,3 +261,84 @@ def resolve(conn, alert_id, actor, note='', resolve_type='manual'):
     )
     conn.commit()
     return get_alert(conn, alert_id)
+
+
+def _batch_ids(alert_ids):
+    if not isinstance(alert_ids, (list, tuple)):
+        raise ValueError('alert_ids 必须是数组。')
+    normalized = []
+    for raw in alert_ids:
+        value = str(raw or '').strip()
+        if value and value not in normalized:
+            normalized.append(value)
+    if not normalized:
+        raise ValueError('请至少选择一条告警。')
+    if len(normalized) > BATCH_LIMIT:
+        raise ValueError(f'单次最多处理 {BATCH_LIMIT} 条告警。')
+    return normalized
+
+
+def _batch_alert_row(conn, alert_id):
+    row = conn.execute(
+        'SELECT id, title, workflow_status, resolved_at FROM alert_events WHERE id = ?',
+        (alert_id,),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def batch_acknowledge(conn, alert_ids, actor, status='acknowledged', note=''):
+    status = str(status or 'acknowledged').strip().lower()
+    if status not in BATCH_ACK_STATUSES:
+        raise ValueError('批量确认状态仅支持 acknowledged 或 investigating。')
+    ids = _batch_ids(alert_ids)
+    now = _now()
+    updated = 0
+    skipped = 0
+    for alert_id in ids:
+        alert = _batch_alert_row(conn, alert_id)
+        if alert is None or alert.get('resolved_at'):
+            skipped += 1
+            continue
+        current = alert.get('workflow_status') or 'open'
+        conn.execute(
+            '''
+            UPDATE alert_events
+            SET workflow_status = ?, ack_by = ?, ack_at = COALESCE(ack_at, ?),
+                note = CASE WHEN ? = '' THEN note ELSE ? END, updated_at = ?
+            WHERE id = ?
+            ''',
+            (status, actor, now, note, note, now, alert_id),
+        )
+        _insert_activity(
+            conn, alert_id, status, actor, current, status, note,
+        )
+        updated += 1
+    conn.commit()
+    return {'updated_count': updated, 'skipped_count': skipped}
+
+
+def batch_assign(conn, alert_ids, assignee, actor, note=''):
+    assignee = str(assignee or '').strip()
+    if not assignee:
+        raise ValueError('处理人不能为空')
+    ids = _batch_ids(alert_ids)
+    now = _now()
+    updated = 0
+    skipped = 0
+    for alert_id in ids:
+        alert = _batch_alert_row(conn, alert_id)
+        if alert is None:
+            skipped += 1
+            continue
+        current = alert.get('workflow_status') or 'open'
+        conn.execute(
+            'UPDATE alert_events SET assignee = ?, updated_at = ? WHERE id = ?',
+            (assignee, now, alert_id),
+        )
+        _insert_activity(
+            conn, alert_id, 'assigned', actor, current, current,
+            note or f'指派给 {assignee}',
+        )
+        updated += 1
+    conn.commit()
+    return {'updated_count': updated, 'skipped_count': skipped}
