@@ -38,6 +38,10 @@
         </div>
         <div class="workbench-card-actions">
           <el-checkbox v-model="includeStale" @change="load">显示失效链路</el-checkbox>
+          <el-checkbox v-model="useSavedLayout" @change="renderChart">应用全局布局</el-checkbox>
+          <el-button v-if="canManage" :loading="savingLayout" :disabled="!nodes.length" @click="saveLayout">
+            保存布局
+          </el-button>
           <el-button :loading="loading" @click="load">
             <el-icon><RefreshRight /></el-icon>
             刷新
@@ -88,6 +92,28 @@
         <el-table-column prop="status" label="状态" width="90" />
       </el-table>
     </el-drawer>
+
+    <el-dialog v-model="edgeDialogVisible" title="人工确认链路关系" width="520px">
+      <el-descriptions v-if="activeEdge" :column="1" border size="small">
+        <el-descriptions-item label="链路">{{ edgeNodeName(activeEdge.source_node_id) }} → {{ edgeNodeName(activeEdge.target_node_id) }}</el-descriptions-item>
+        <el-descriptions-item label="当前关系">{{ relationLabel(activeEdge.relation_type) }}</el-descriptions-item>
+        <el-descriptions-item label="来源">{{ activeEdge.is_manual ? '人工确认' : '自动发现' }}</el-descriptions-item>
+      </el-descriptions>
+      <el-form label-width="90px" style="margin-top: 16px">
+        <el-form-item label="关系类型">
+          <el-select v-model="edgeForm.relation_type" style="width: 100%" filterable>
+            <el-option v-for="item in relationOptions" :key="item.value" :label="item.label" :value="item.value" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <div class="netops-form-hint" style="margin-left: 0">
+        人工确认后该链路会标记为 manual，自动采集不会覆盖；变更会写入拓扑历史。
+      </div>
+      <template #footer>
+        <el-button @click="edgeDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="edgeSaving" @click="saveEdgeRelation">保存关系</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="discoveryDialogVisible" title="发起拓扑采集" width="560px">
       <el-form label-width="100px">
@@ -206,8 +232,11 @@ import {
   cancelTopologyDiscoveryRun,
   getTopologyDiscoveryRun,
   getTopologyGraph,
+  getTopologyNodeLayouts,
   listTopologyDiscoveryRuns,
   listTopologyIcons,
+  overrideTopologyEdgeRelation,
+  saveTopologyNodeLayouts,
   setTopologyDeviceIcon,
   setTopologyIconDefault,
   triggerTopologyDiscovery,
@@ -234,6 +263,37 @@ const staleEdgeCount = computed(
 
 const detailVisible = ref(false)
 const activeNode = ref(null)
+
+const nodeLayouts = ref({})
+const useSavedLayout = ref(true)
+const savingLayout = ref(false)
+
+const edgeDialogVisible = ref(false)
+const edgeSaving = ref(false)
+const activeEdge = ref(null)
+const edgeForm = reactive({ relation_type: 'L2_NEIGHBOR' })
+
+const relationOptions = [
+  { value: 'L2_NEIGHBOR', label: 'L2 邻居（直连）' },
+  { value: 'L3_NEIGHBOR', label: 'L3 邻居（路由）' },
+  { value: 'PHYSICAL', label: '物理连接' },
+  { value: 'HIERARCHICAL', label: '上下级' },
+  { value: 'PEER', label: '对等互联' },
+  { value: 'HA', label: 'HA 主备' },
+  { value: 'HA_PEER', label: 'HA 对等' },
+  { value: 'VRRP_HSRP', label: 'VRRP/HSRP' },
+  { value: 'STACK', label: '堆叠' },
+  { value: 'IRF', label: 'IRF' },
+  { value: 'CSS', label: 'CSS' },
+  { value: 'VC', label: 'VC' },
+  { value: 'MLAG_PEER', label: 'M-LAG 对等' },
+  { value: 'VPC_PEER', label: 'vPC 对等' },
+  { value: 'TUNNEL', label: '隧道' },
+  { value: 'WAN', label: 'WAN 链路' },
+  { value: 'INTER_SITE', label: '跨站点' },
+  { value: 'OOB', label: '带外管理' },
+  { value: 'UNKNOWN', label: '未知' },
+]
 
 const discoveryDialogVisible = ref(false)
 const discoveryStarting = ref(false)
@@ -293,6 +353,22 @@ function edgeInterface(edge) {
     return edge.source_interface || edge.target_interface || '-'
   }
   return edge.target_interface || edge.source_interface || '-'
+}
+
+function edgeNodeName(nodeId) {
+  return nodeNames.value[nodeId] || nodeId
+}
+
+function relationLabel(value) {
+  const found = relationOptions.find(item => item.value === value)
+  return found ? found.label : (value || '-')
+}
+
+function normalizeRelation(value) {
+  const raw = String(value || '').toUpperCase()
+  if (raw === 'L2') return 'L2_NEIGHBOR'
+  if (raw === 'L3') return 'L3_NEIGHBOR'
+  return raw || 'L2_NEIGHBOR'
 }
 
 function formatTime(value) {
@@ -486,10 +562,60 @@ async function assignIcon(row) {
   }
 }
 
+function captureLayout() {
+  const series = chart?.getModel?.()?.getSeriesByIndex?.(0)
+  const data = series?.getData?.()
+  if (!data) return {}
+  const positions = {}
+  data.each((idx) => {
+    const item = data.getRawDataItem(idx) || {}
+    const layout = data.getItemLayout(idx)
+    if (!item.id || !Array.isArray(layout)) return
+    const x = Number(layout[0])
+    const y = Number(layout[1])
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return
+    positions[String(item.id)] = {
+      x: Math.round(x * 100) / 100,
+      y: Math.round(y * 100) / 100,
+    }
+  })
+  return positions
+}
+
+async function saveLayout() {
+  const positions = captureLayout()
+  if (!Object.keys(positions).length) {
+    ElMessage.warning('当前没有可保存的节点坐标，请先等待图布局完成')
+    return
+  }
+  savingLayout.value = true
+  try {
+    const data = await saveTopologyNodeLayouts(positions)
+    nodeLayouts.value = { ...nodeLayouts.value, ...(data?.positions || positions) }
+    ElMessage.success(`已保存 ${data?.saved ?? Object.keys(positions).length} 个节点布局，所有用户共享`)
+    renderChart()
+  } catch (error) {
+    ElMessage.error(errorText(error, '保存拓扑布局失败'))
+  } finally {
+    savingLayout.value = false
+  }
+}
+
 function renderChart() {
   if (!chartRef.value) return
   if (!chart) chart = echarts.init(chartRef.value)
   const categories = [...new Set(nodes.value.map(node => node.node_type || 'unknown'))]
+  const pinned = {}
+  nodes.value.forEach((node) => {
+    const saved = useSavedLayout.value
+      ? (nodeLayouts.value[node.id] || node.layout_override || {})
+      : {}
+    const x = Number(saved?.x)
+    const y = Number(saved?.y)
+    if (Number.isFinite(x) && Number.isFinite(y)) pinned[node.id] = { x, y }
+  })
+  const fixedLayout = Object.keys(pinned).length > 0
+  const unpositioned = nodes.value.filter(node => !pinned[node.id])
   chart.setOption({
     tooltip: {
       formatter: (params) => {
@@ -502,7 +628,7 @@ function renderChart() {
     legend: [{ data: categories, bottom: 0 }],
     series: [{
       type: 'graph',
-      layout: 'force',
+      layout: fixedLayout ? 'none' : 'force',
       roam: true,
       draggable: true,
       label: { show: true, fontSize: 11 },
@@ -511,12 +637,19 @@ function renderChart() {
       categories: categories.map(name => ({ name })),
       data: nodes.value.map((node) => {
         const iconUrl = iconForNode(node)
+        let position = pinned[node.id]
+        if (!position && fixedLayout) {
+          const index = unpositioned.findIndex(item => item.id === node.id)
+          const angle = (index / Math.max(unpositioned.length, 1)) * Math.PI * 2
+          position = { x: Math.cos(angle) * 320, y: Math.sin(angle) * 320 }
+        }
         return {
           id: String(node.id),
           name: node.display_name || node.canonical_key || node.id,
           category: categories.indexOf(node.node_type || 'unknown'),
           nodeType: node.node_type || '',
           raw: node,
+          ...(position ? { x: position.x, y: position.y } : {}),
           ...(iconUrl ? { symbol: iconUrl, symbolSize: [28, 28] } : { symbolSize: node.node_type === 'site' ? 30 : 20 }),
           itemStyle: node.status === 'stale' ? { opacity: 0.45 } : undefined,
         }
@@ -525,13 +658,16 @@ function renderChart() {
         source: String(edge.source_node_id),
         target: String(edge.target_node_id),
         relation_type: edge.relation_type || '',
+        raw: edge,
         label: {
-          show: false,
-          formatter: edge.relation_type || '',
+          show: Boolean(edge.is_manual),
+          formatter: edge.is_manual ? relationLabel(edge.relation_type) : '',
+          fontSize: 10,
         },
         lineStyle: {
           type: edge.status === 'stale' ? 'dashed' : 'solid',
           opacity: edge.status === 'stale' ? 0.45 : 0.8,
+          width: edge.is_manual ? 2 : 1,
         },
       })),
     }],
@@ -541,8 +677,34 @@ function renderChart() {
     if (params.dataType === 'node') {
       activeNode.value = params.data.raw || null
       detailVisible.value = true
+    } else if (params.dataType === 'edge' && params.data?.raw) {
+      activeEdge.value = params.data.raw
+      edgeForm.relation_type = normalizeRelation(params.data.raw.relation_type)
+      edgeDialogVisible.value = true
     }
   })
+}
+
+async function saveEdgeRelation() {
+  const edge = activeEdge.value
+  if (!edge?.id) return
+  edgeSaving.value = true
+  try {
+    const data = await overrideTopologyEdgeRelation(edge.id, edgeForm.relation_type)
+    const target = edges.value.find(item => item.id === edge.id)
+    if (target) {
+      target.relation_type = data?.relation_type || edgeForm.relation_type
+      target.is_manual = true
+      target.manual_confirmed = true
+    }
+    edgeDialogVisible.value = false
+    ElMessage.success('链路关系已人工确认')
+    renderChart()
+  } catch (error) {
+    ElMessage.error(errorText(error, '保存链路关系失败'))
+  } finally {
+    edgeSaving.value = false
+  }
 }
 
 async function load() {
@@ -551,6 +713,12 @@ async function load() {
   try {
     const data = await getTopologyGraph({ include_stale: includeStale.value, limit: 2000 })
     graph.value = data || { nodes: [], edges: [], anchors: [] }
+    try {
+      const layoutData = await getTopologyNodeLayouts()
+      nodeLayouts.value = layoutData?.positions || {}
+    } catch {
+      nodeLayouts.value = {}
+    }
     await loadIcons()
     await nextTick()
     renderChart()

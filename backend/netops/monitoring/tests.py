@@ -12,7 +12,7 @@ os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 from netops.monitoring import (
     alert_config_service, alert_service, capacity_history_service, capacity_service,
     incident_service, notification_channels, services, snmp_service,
-    topology_service,
+    topology_overrides, topology_service,
 )
 from netops.core import notification_settings
 from netops.monitoring.urls import router
@@ -767,3 +767,100 @@ class AutomaticNotificationSwitchTests(SimpleTestCase):
             notification_service.refresh_automatic_notifications_cache()
             self.assertTrue(notification_service.automatic_notifications_enabled())
             notification_service.refresh_automatic_notifications_cache()
+
+
+class _TopologyConn:
+    def __init__(self, nodes=None, edges=None):
+        self.nodes = dict(nodes or {})
+        self.edges = dict(edges or {})
+        self.statements = []
+        self.commits = 0
+
+    def execute(self, sql, params=()):
+        text = ' '.join(sql.split())
+        self.statements.append((text, params))
+        if 'FROM topology_nodes' in text:
+            ids = params[1:] if 'IN (' in text else list(self.nodes)
+            return _ChannelCursor([
+                {'id': node_id, 'layout_override_json': self.nodes.get(node_id, '')}
+                for node_id in ids if node_id in self.nodes
+            ])
+        if text.startswith('UPDATE topology_nodes'):
+            self.nodes[params[2]] = params[0]
+        elif 'FROM topology_edges' in text:
+            edge = self.edges.get(params[0])
+            return _ChannelCursor([dict(edge)] if edge else [])
+        elif text.startswith('UPDATE topology_edges'):
+            edge = self.edges.get(params[4])
+            if edge:
+                edge.update(relation_type=params[0], semantic_relation=params[1],
+                            is_manual=1, manual_confirmed=1)
+        return _ChannelCursor([])
+
+    def commit(self):
+        self.commits += 1
+
+
+class TopologyOverrideTests(SimpleTestCase):
+    def test_list_and_save_node_layouts(self):
+        conn = _TopologyConn(nodes={
+            'node-1': '{"x": 10, "y": 20, "manual": 1}',
+            'node-2': '',
+        })
+        payload = topology_overrides.get_node_layouts(conn)
+        self.assertEqual(payload['total'], 1)
+        self.assertEqual(payload['positions']['node-1']['x'], 10)
+        result = topology_overrides.save_node_layouts(
+            conn, {'positions': {'node-2': {'x': 30, 'y': 40}}}, actor='admin',
+        )
+        self.assertEqual(result['saved'], 1)
+        self.assertIn('"x": 30', conn.nodes['node-2'])
+        history = [item for item in conn.statements if 'INSERT INTO topology_history' in item[0]]
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0][1][8], 'admin')
+
+    def test_save_layout_rejects_missing_node_and_bad_coordinates(self):
+        conn = _TopologyConn(nodes={'node-1': ''})
+        with self.assertRaisesMessage(ValueError, '拓扑节点不存在'):
+            topology_overrides.save_node_layouts(
+                conn, {'positions': {'missing': {'x': 1, 'y': 2}}},
+            )
+        with self.assertRaisesMessage(ValueError, '坐标必须是数字'):
+            topology_overrides.save_node_layouts(
+                conn, {'positions': {'node-1': {'x': 'a', 'y': 2}}},
+            )
+        with self.assertRaisesMessage(ValueError, '非空对象'):
+            topology_overrides.save_node_layouts(conn, {})
+
+    def test_edge_relation_override_marks_manual(self):
+        conn = _TopologyConn(edges={
+            'edge-1': {
+                'id': 'edge-1', 'source_node_id': 'a', 'target_node_id': 'b',
+                'relation_type': 'LLDP', 'semantic_relation': 'L2_NEIGHBOR',
+                'is_manual': 0, 'manual_confirmed': 0, 'metadata_json': '{}',
+            },
+        })
+        payload = topology_overrides.override_edge_relation(
+            conn, 'edge-1', {'relation_type': 'l3'}, actor='admin',
+        )
+        self.assertEqual(payload['relation_type'], 'L3_NEIGHBOR')
+        self.assertTrue(payload['is_manual'])
+        self.assertEqual(conn.edges['edge-1']['is_manual'], 1)
+        with self.assertRaisesMessage(ValueError, '不支持'):
+            topology_overrides.override_edge_relation(
+                conn, 'edge-1', {'relation_type': 'MAGIC'},
+            )
+        with self.assertRaisesMessage(LookupError, '不存在'):
+            topology_overrides.override_edge_relation(
+                conn, 'missing', {'relation_type': 'L2'},
+            )
+
+    def test_topology_override_permissions(self):
+        from netops.monitoring.views import TopologyViewSet
+
+        self.assertEqual(
+            TopologyViewSet.rbac_permissions['node_layouts'], 'netops.topology.view',
+        )
+        self.assertEqual(
+            TopologyViewSet.rbac_permissions['edge_relation'], 'netops.topology.view',
+        )

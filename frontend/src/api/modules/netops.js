@@ -180,6 +180,12 @@ export const deleteNotificationChannel = (platform) => request.delete(`/netops/n
 export const getTopologyGraph = (params = {}) => request.get('/netops/topology/', { params })
 export const getTopologyLayout = () => request.get('/netops/topology/layout/')
 export const saveTopologyLayout = (layout) => request.put('/netops/topology/layout/', { layout })
+export const getTopologyNodeLayouts = () => request.get('/netops/topology/node-layouts/')
+export const saveTopologyNodeLayouts = (positions) => request.put('/netops/topology/node-layouts/', { positions })
+export const overrideTopologyEdgeRelation = (id, relationType) => request.put(
+  `/netops/topology/graph/edges/${encodeURIComponent(id)}/relation/`,
+  { relation_type: relationType },
+)
 export const triggerTopologyDiscovery = (data) => request.post('/netops/topology/discover/', data)
 export const listTopologyDiscoveryRuns = (params = {}) => request.get('/netops/topology/discovery-runs/', { params })
 export const getTopologyDiscoveryRun = (id, params = {}) => request.get(`/netops/topology/discovery-runs/${id}/`, { params })

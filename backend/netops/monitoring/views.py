@@ -187,10 +187,15 @@ class TopologyViewSet(NetopsServiceViewSet):
     rbac_permissions = {
         'list': 'netops.topology.view',
         'layout': 'netops.topology.view',
+        'node_layouts': 'netops.topology.view',
+        'edge_relation': 'netops.topology.view',
     }
 
     def get_permissions(self):
-        if getattr(self, 'action', None) == 'layout' and self.request.method == 'PUT':
+        if (
+            getattr(self, 'action', None) in {'layout', 'node_layouts', 'edge_relation'}
+            and self.request.method == 'PUT'
+        ):
             from rest_framework.permissions import IsAuthenticated
 
             from rbac.permissions import build_rbac_permission
@@ -242,6 +247,49 @@ class TopologyViewSet(NetopsServiceViewSet):
             title='保存网络拓扑布局',
             resource_type='netops.topology.layout',
             resource_id=user_id,
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['get', 'put'], url_path='node-layouts')
+    def node_layouts(self, request):
+        from . import topology_overrides
+
+        if request.method == 'GET':
+            with engine_connection() as conn:
+                payload = _run(topology_overrides.get_node_layouts, conn)
+            return Response(payload)
+        with engine_connection() as conn:
+            payload = _run(
+                topology_overrides.save_node_layouts, conn, request.data,
+                request.user.username,
+            )
+        mirror_event(
+            request,
+            action='netops.topology.layout.global',
+            title=f'保存全局拓扑布局（{payload.get("saved", 0)} 个节点）',
+            resource_type='netops.topology.layout',
+            resource_id='global',
+        )
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['put'],
+        url_path=r'graph/edges/(?P<edge_id>[^/]+)/relation',
+    )
+    def edge_relation(self, request, edge_id=None):
+        from . import topology_overrides
+
+        with engine_connection() as conn:
+            payload = _run(
+                topology_overrides.override_edge_relation, conn, edge_id,
+                request.data or {}, request.user.username,
+            )
+        mirror_event(
+            request,
+            action='netops.topology.edge.relation',
+            title=f'人工确认拓扑关系为 {payload.get("relation_type")}',
+            resource_type='netops.topology.edge',
+            resource_id=edge_id,
         )
         return Response(payload)
 
