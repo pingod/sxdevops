@@ -381,6 +381,28 @@ export const deleteVlanBusinessBinding = (id) => request.delete(`/netops/cmdb-vl
 // Wave 4：IPAM
 export const listIpamAddressSpaces = (params = {}) => request.get('/netops/ipam-address-spaces/', { params })
 export const createIpamAddressSpace = (data) => request.post('/netops/ipam-address-spaces/', data)
+export const listFhrpGroups = (params = {}) => request.get('/netops/ipam-fhrp-groups/', { params })
+export const getFhrpGroup = (id) => request.get(`/netops/ipam-fhrp-groups/${id}/`)
+export const createFhrpGroup = (data) => request.post('/netops/ipam-fhrp-groups/', data)
+export const updateFhrpGroup = (id, data) => request.put(`/netops/ipam-fhrp-groups/${id}/`, data)
+export const deleteFhrpGroup = (id, expectedRevision) => request.delete(
+  `/netops/ipam-fhrp-groups/${id}/`,
+  { params: { expected_revision: expectedRevision } },
+)
+export const addFhrpGroupMember = (id, data) => request.post(`/netops/ipam-fhrp-groups/${id}/members/`, data)
+export const removeFhrpGroupMember = (id, memberId, expectedRevision) => request.delete(
+  `/netops/ipam-fhrp-groups/${id}/members/${memberId}/`,
+  { params: { expected_revision: expectedRevision } },
+)
+export const listFhrpVipCandidates = (id, params = {}) => request.get(
+  `/netops/ipam-fhrp-groups/${id}/vip-candidates/`,
+  { params },
+)
+export const attachFhrpGroupVip = (id, data) => request.post(`/netops/ipam-fhrp-groups/${id}/vips/`, data)
+export const detachFhrpGroupVip = (id, vipId, expectedRevision) => request.delete(
+  `/netops/ipam-fhrp-groups/${id}/vips/${vipId}/`,
+  { params: { expected_revision: expectedRevision } },
+)
 export const listIpamSubnets = (params = {}) => request.get('/netops/ipam-subnets/', { params })
 export const getIpamSubnet = (id) => request.get(`/netops/ipam-subnets/${id}/`)
 export const getIpamSubnetTree = () => request.get('/netops/ipam-subnets/tree/')

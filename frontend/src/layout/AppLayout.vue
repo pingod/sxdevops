@@ -301,6 +301,7 @@ const menuItems = [
       { path: '/netops/cmdb/odf', visibilityKey: 'netops.odf', title: 'ODF 光配', icon: 'Cpu', permission: 'netops.cmdb.view' },
       { path: '/netops/cmdb/mapping', visibilityKey: 'netops.cmdb', title: 'CMDB 台账映射', icon: 'Connection', permission: 'netops.cmdb.view' },
       { path: '/netops/ipam', visibilityKey: 'netops.ipam', title: 'IPAM', icon: 'LocationInformation', permission: 'netops.ipam.view' },
+      { path: '/netops/fhrp', visibilityKey: 'netops.fhrp', title: '冗余组', icon: 'Connection', permission: 'netops.ipam.view' },
       { path: '/netops/reconcile', visibilityKey: 'netops.reconcile', title: 'IP 对账', icon: 'Aim', permission: 'netops.reconcile.view' },
       { path: '/netops/locator', visibilityKey: 'netops.locator', title: 'IP 定位', icon: 'Guide', permission: 'netops.locate.view' },
       { path: '/netops/jobs', visibilityKey: 'netops.jobs', title: '作业中心', icon: 'SetUp', permission: 'netops.job.view' },

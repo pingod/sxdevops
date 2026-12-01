@@ -6,6 +6,7 @@ from .views import (
     AddressViewSet,
     CmdbMappingViewSet,
     DeviceTypeViewSet,
+    FhrpGroupViewSet,
     InterfacePrefixViewSet,
     IpInventoryViewSet,
     IpLocatorViewSet,
@@ -41,6 +42,9 @@ router.register(
 router.register('cmdb-odf', OdfViewSet, basename='netops-cmdb-odf')
 router.register('cmdb-mappings', CmdbMappingViewSet, basename='netops-cmdb-mapping')
 router.register('ipam-address-spaces', AddressSpaceViewSet, basename='netops-ipam-space')
+router.register(
+    'ipam-fhrp-groups', FhrpGroupViewSet, basename='netops-ipam-fhrp-group',
+)
 router.register('ipam-subnets', SubnetViewSet, basename='netops-ipam-subnet')
 router.register('ipam-addresses', AddressViewSet, basename='netops-ipam-address')
 router.register(

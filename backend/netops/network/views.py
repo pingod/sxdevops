@@ -14,6 +14,7 @@ from netops.core.db import engine_connection
 from netops.core.views import NetopsConflict, NetopsServiceViewSet, translate_engine_exception
 
 from . import cmdb_mapping_service
+from . import fhrp_ops
 from . import locator_ops_service
 from . import odf_ops
 from . import rack_ops_service
@@ -1311,6 +1312,202 @@ class AddressSpaceViewSet(NetopsServiceViewSet):
             resource_id=str(space.get('id') or ''),
         )
         return Response(space, status=status.HTTP_201_CREATED)
+
+
+class FhrpGroupViewSet(NetopsServiceViewSet):
+    """HSRP/VRRP/Anycast 冗余组、成员与虚拟 IP 关联。"""
+
+    netops_module = 'ipam'
+    rbac_permissions = {
+        'list': 'netops.ipam.view',
+        'retrieve': 'netops.ipam.view',
+        'create': 'netops.ipam.manage',
+        'update': 'netops.ipam.manage',
+        'partial_update': 'netops.ipam.manage',
+        'destroy': 'netops.ipam.manage',
+        'add_member': 'netops.ipam.manage',
+        'remove_member': 'netops.ipam.manage',
+        'attach_vip': 'netops.ipam.manage',
+        'detach_vip': 'netops.ipam.manage',
+        'vip_candidates': 'netops.ipam.view',
+    }
+
+    def _revision_from(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        raw = _query(request, 'expected_revision') or data.get('expected_revision')
+        return raw
+
+    def list(self, request):
+        page, page_size = _paged(request, 20, 100)
+        payload = _run(
+            fhrp_ops.list_groups,
+            security_tenant_id=_query(request, 'tenant_id') or None,
+            address_space_id=_query(request, 'address_space_id') or None,
+            q=_query(request, 'q') or _query(request, 'search'),
+            page=page,
+            page_size=page_size,
+        )
+        return Response(payload)
+
+    def retrieve(self, request, pk=None):
+        return Response(_run(fhrp_ops.get_group, pk))
+
+    def create(self, request):
+        payload = _run(
+            fhrp_ops.create_group,
+            request.data if isinstance(request.data, dict) else {},
+            request.user.get_username(),
+            self.netops_user(),
+        )
+        mirror_event(
+            request,
+            action='netops.ipam.fhrp.create',
+            title=f"创建冗余组 {payload.get('display_name') or payload.get('group_id') or ''}",
+            summary=f"{str(payload.get('protocol') or '').upper()} {payload.get('group_id') or ''}",
+            resource_type='ipam_fhrp_group',
+            resource_id=str(payload.get('id') or ''),
+            resource_name=str(payload.get('display_name') or payload.get('group_id') or ''),
+            metadata={
+                'address_space_id': payload.get('address_space_id'),
+                'group_type': payload.get('group_type'),
+                'protocol': payload.get('protocol'),
+            },
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    def update(self, request, pk=None):
+        payload = _run(
+            fhrp_ops.update_group,
+            pk,
+            request.data if isinstance(request.data, dict) else {},
+            request.user.get_username(),
+            self.netops_user(),
+        )
+        mirror_event(
+            request,
+            action='netops.ipam.fhrp.update',
+            title=f"更新冗余组 {payload.get('display_name') or payload.get('group_id') or ''}",
+            resource_type='ipam_fhrp_group',
+            resource_id=str(payload.get('id') or pk),
+            metadata={'revision': payload.get('revision')},
+        )
+        return Response(payload)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    def destroy(self, request, pk=None):
+        payload = _run(
+            fhrp_ops.delete_group,
+            pk,
+            self._revision_from(request),
+            request.user.get_username(),
+            self.netops_user(),
+        )
+        mirror_event(
+            request,
+            action='netops.ipam.fhrp.delete',
+            title=f'删除冗余组 {pk}',
+            resource_type='ipam_fhrp_group',
+            resource_id=pk,
+            metadata={'revision': payload.get('revision')},
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['post'], url_path='members')
+    def add_member(self, request, pk=None):
+        payload = _run(
+            fhrp_ops.add_member,
+            pk,
+            request.data if isinstance(request.data, dict) else {},
+            request.user.get_username(),
+            self.netops_user(),
+        )
+        mirror_event(
+            request,
+            action='netops.ipam.fhrp.member.add',
+            title=f'添加冗余组成员 {pk}',
+            resource_type='ipam_fhrp_group',
+            resource_id=pk,
+            metadata={
+                'member_id': payload.get('id'),
+                'device_id': payload.get('device_id'),
+                'interface_name': payload.get('interface_name'),
+            },
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    @action(
+        detail=True, methods=['delete'],
+        url_path=r'members/(?P<member_id>[^/.]+)',
+    )
+    def remove_member(self, request, pk=None, member_id=None):
+        payload = _run(
+            fhrp_ops.remove_member,
+            pk,
+            member_id,
+            self._revision_from(request),
+            request.user.get_username(),
+            self.netops_user(),
+        )
+        mirror_event(
+            request,
+            action='netops.ipam.fhrp.member.remove',
+            title=f'移除冗余组成员 {pk}',
+            resource_type='ipam_fhrp_group',
+            resource_id=pk,
+            metadata={'member_id': member_id},
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['get'], url_path='vip-candidates')
+    def vip_candidates(self, request, pk=None):
+        payload = _run(
+            fhrp_ops.vip_candidates, pk, _query(request, 'q'),
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['post'], url_path='vips')
+    def attach_vip(self, request, pk=None):
+        payload = _run(
+            fhrp_ops.attach_vip,
+            pk,
+            request.data if isinstance(request.data, dict) else {},
+            request.user.get_username(),
+            self.netops_user(),
+        )
+        mirror_event(
+            request,
+            action='netops.ipam.fhrp.vip.attach',
+            title=f'挂接虚拟 IP {payload.get("vip_id") or ""}',
+            resource_type='ipam_fhrp_group',
+            resource_id=pk,
+            metadata={'vip_id': payload.get('vip_id')},
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    @action(
+        detail=True, methods=['delete'],
+        url_path=r'vips/(?P<vip_id>[^/.]+)',
+    )
+    def detach_vip(self, request, pk=None, vip_id=None):
+        payload = _run(
+            fhrp_ops.detach_vip,
+            pk,
+            vip_id,
+            self._revision_from(request),
+            request.user.get_username(),
+            self.netops_user(),
+        )
+        mirror_event(
+            request,
+            action='netops.ipam.fhrp.vip.detach',
+            title=f'解绑虚拟 IP {vip_id}',
+            resource_type='ipam_fhrp_group',
+            resource_id=pk,
+            metadata={'vip_id': vip_id},
+        )
+        return Response(payload)
 
 
 class SubnetViewSet(NetopsServiceViewSet):

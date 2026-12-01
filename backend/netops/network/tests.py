@@ -37,8 +37,9 @@ class NetworkRouteTests(SimpleTestCase):
             'cmdb-vlan-business-bindings',
             'cmdb-mappings',
             'rack-data-quality',
-            'ipam-address-spaces', 'ipam-subnets', 'ipam-addresses',
-            'ipam-interface-prefixes', 'ipam-inventory', 'reconciliation',
+            'ipam-address-spaces', 'ipam-fhrp-groups', 'ipam-subnets',
+            'ipam-addresses', 'ipam-interface-prefixes', 'ipam-inventory',
+            'reconciliation',
             'ip-locator',
         })
 

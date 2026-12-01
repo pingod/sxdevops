@@ -602,6 +602,12 @@ const routes = [
         meta: { title: 'IPAM', icon: 'LocationInformation', permission: 'netops.ipam.view' },
       },
       {
+        path: 'netops/fhrp',
+        name: 'NetopsFhrp',
+        component: () => import('@/views/netops/NetopsFhrp.vue'),
+        meta: { title: '冗余组', icon: 'Connection', permission: 'netops.ipam.view' },
+      },
+      {
         path: 'netops/reconcile',
         name: 'NetopsReconcile',
         component: () => import('@/views/netops/NetopsReconcile.vue'),
