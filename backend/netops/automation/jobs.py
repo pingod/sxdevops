@@ -14,7 +14,9 @@ from netops.core.jobs import register
 
 logger = logging.getLogger('netops.automation')
 
-EXECUTABLE_JOB_TYPES = ('discovery', 'interface_collection', 'credential_password_sync')
+EXECUTABLE_JOB_TYPES = (
+    'discovery', 'interface_collection', 'script_run', 'credential_password_sync',
+)
 
 
 def queued_job_ids(limit=2):

@@ -116,6 +116,7 @@
           <el-descriptions-item label="结束时间">{{ formatTime(detail.job.finished_at) }}</el-descriptions-item>
           <el-descriptions-item label="成功 / 失败">{{ detail.job.success_count || 0 }} / {{ detail.job.failed_count || 0 }}</el-descriptions-item>
           <el-descriptions-item label="范围">{{ scopeLabel(detail.job.scope_json) }}</el-descriptions-item>
+          <el-descriptions-item v-if="detail.job.script_id" label="绑定脚本">{{ detail.job.script_name || detail.job.script_id }}</el-descriptions-item>
         </el-descriptions>
 
         <div class="netops-drawer-section-title">
@@ -233,10 +234,28 @@
           <el-input v-model="createDialog.form.task_name" placeholder="如 核心交换机接口采集" />
         </el-form-item>
         <el-form-item label="作业类型">
-          <el-select v-model="createDialog.form.job_type" style="width: 100%">
+          <el-select v-model="createDialog.form.job_type" style="width: 100%" @change="onJobTypeChange">
             <el-option label="设备发现" value="discovery" />
             <el-option label="接口采集" value="interface_collection" />
+            <el-option label="脚本执行" value="script_run" />
           </el-select>
+        </el-form-item>
+        <el-form-item v-if="createDialog.form.job_type === 'script_run'" label="已发布脚本">
+          <el-select v-model="createDialog.form.script_id" filterable remote reserve-keyword :remote-method="searchScripts" :loading="scriptLoading" style="width: 100%" placeholder="搜索并选择已发布脚本">
+            <el-option v-for="item in scripts" :key="item.id" :label="`${item.name} · ${item.platform || '通用'} · ${item.script_type_label || item.script_type}`" :value="item.id">
+              <div class="netops-device-cell">
+                <span>{{ item.name }}</span>
+                <span class="netops-device-sub">{{ item.id }} · {{ item.platform || '通用' }} · {{ item.script_type_label || item.script_type }}</span>
+              </div>
+            </el-option>
+          </el-select>
+          <div v-if="selectedScript" class="script-binding-hint">
+            风险 {{ riskLabel(selectedScript.risk_level) }} · {{ selectedScript.description || '已发布脚本' }}
+          </div>
+        </el-form-item>
+        <el-form-item v-if="createDialog.form.job_type === 'script_run' && selectedScript?.script_type === 'cli'" label="配置变更">
+          <el-switch v-model="createDialog.form.is_config" />
+          <span class="netops-form-hint">以配置模式下发 CLI 命令（仅网络设备）</span>
         </el-form-item>
         <el-form-item label="目标设备">
           <el-select v-model="createDialog.form.targets" multiple filterable remote reserve-keyword :remote-method="searchDevices" :loading="deviceLoading" collapse-tags style="width: 100%" placeholder="搜索并选择设备">
@@ -279,8 +298,10 @@ import {
   createAutomationJob,
   getAutomationJob,
   getAutomationJobQueue,
+  getAutomationScript,
   listAutomationJobLogs,
   listAutomationJobs,
+  listAutomationScripts,
   listDevices,
   retryAutomationJob,
 } from '@/api/modules/netops'
@@ -302,8 +323,10 @@ const statusOptions = [
 const typeOptions = [
   { value: 'discovery', label: '设备发现' },
   { value: 'interface_collection', label: '接口采集' },
+  { value: 'script_run', label: '脚本执行' },
   { value: 'credential_password_sync', label: '凭据同步' },
 ]
+const riskLabels = { high: '高', medium: '中', low: '低' }
 const statusLabels = Object.fromEntries(statusOptions.map((item) => [item.value, item.label]))
 const typeLabels = Object.fromEntries(typeOptions.map((item) => [item.value, item.label]))
 
@@ -313,6 +336,9 @@ const total = ref(0)
 const devices = ref([])
 const deviceLoading = ref(false)
 const deviceCache = new Map()
+const scripts = ref([])
+const scriptLoading = ref(false)
+const scriptCache = new Map()
 const filters = reactive({ q: '', status: '', job_type: '', page: 1, page_size: 20 })
 
 const detail = reactive({ visible: false, loading: false, job: null })
@@ -391,8 +417,16 @@ const createDialog = reactive({
     site_concurrency: 5,
     vendor_concurrency: 5,
     cmdb_cli_only: false,
+    script_id: '',
+    is_config: false,
   },
 })
+
+const selectedScript = computed(() => scriptCache.get(createDialog.form.script_id) || null)
+
+function riskLabel(value) {
+  return riskLabels[value] || value || '-'
+}
 
 const pageRunning = computed(() => jobs.value.filter((row) => row.status === 'running').length)
 const pageSucceeded = computed(() => jobs.value.filter((row) => row.status === 'succeeded').length)
@@ -482,6 +516,30 @@ async function loadDevices(search = '') {
 
 function searchDevices(keyword) {
   loadDevices(String(keyword || '').trim())
+}
+
+async function loadScripts(search = '') {
+  scriptLoading.value = true
+  try {
+    const params = { status: 'released', page: 1, page_size: 50 }
+    if (search) params.q = search
+    const data = await listAutomationScripts(params)
+    const items = data?.items || []
+    items.forEach((item) => scriptCache.set(item.id, item))
+    scripts.value = items
+  } catch {
+    if (!search) scripts.value = []
+  } finally {
+    scriptLoading.value = false
+  }
+}
+
+function searchScripts(keyword) {
+  loadScripts(String(keyword || '').trim())
+}
+
+function onJobTypeChange(value) {
+  if (value === 'script_run' && !scripts.value.length) loadScripts()
 }
 
 function targetName(targetId) {
@@ -651,6 +709,17 @@ async function loadJobLogs(jobId) {
   }
 }
 
+async function loadScriptName(scriptId) {
+  try {
+    const script = await getAutomationScript(scriptId)
+    if (detail.job && detail.job.script_id === scriptId) {
+      detail.job.script_name = script?.name || ''
+    }
+  } catch {
+    // 脚本可能已被删除，详情仍展示脚本 ID
+  }
+}
+
 async function openDetail(row) {
   closeLive()
   detail.visible = true
@@ -664,6 +733,7 @@ async function openDetail(row) {
   startClock()
   try {
     detail.job = await getAutomationJob(row.id)
+    if (detail.job?.script_id) loadScriptName(detail.job.script_id)
     refreshQueue(row.id)
     if (ACTIVE_STATUSES.includes(detail.job?.status)) {
       connectLive(row.id)
@@ -688,9 +758,12 @@ function openCreateDialog() {
     site_concurrency: 5,
     vendor_concurrency: 5,
     cmdb_cli_only: false,
+    script_id: '',
+    is_config: false,
   }
   createDialog.visible = true
   if (!devices.value.length) loadDevices()
+  if (!scripts.value.length) loadScripts()
 }
 
 async function submitCreate() {
@@ -701,6 +774,10 @@ async function submitCreate() {
   }
   if (!form.targets.length) {
     ElMessage.warning('请选择目标设备')
+    return
+  }
+  if (form.job_type === 'script_run' && !form.script_id) {
+    ElMessage.warning('请选择已发布脚本')
     return
   }
   createDialog.saving = true
@@ -720,6 +797,8 @@ async function submitCreate() {
       retry_limit: form.retry_limit,
       timeout_seconds: form.timeout_seconds,
       scope,
+      script_id: form.job_type === 'script_run' ? form.script_id : undefined,
+      is_config: form.job_type === 'script_run' ? form.is_config : undefined,
     })
     ElMessage.success(`作业已创建：${payload?.id || ''}`)
     createDialog.visible = false
@@ -774,6 +853,11 @@ onBeforeUnmount(closeLive)
 .netops-form-gap {
   display: inline-block;
   width: 14px;
+}
+.script-binding-hint {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 .job-queue-panel {
   display: flex;

@@ -98,9 +98,10 @@
         <el-table-column label="更新时间" width="170">
           <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="200" fixed="right">
+        <el-table-column label="操作" width="240" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click.stop="openDetail(row)">详情</el-button>
+            <el-button v-if="canExecute && row.status === 'released'" link type="success" size="small" @click.stop="openRun(row)">执行</el-button>
             <el-button v-if="canManage && ['draft', 'rejected'].includes(row.status)" link type="primary" size="small" @click.stop="openEdit(row)">编辑</el-button>
             <el-button v-if="canApprove && row.status === 'pending_audit'" link type="warning" size="small" @click.stop="openReview(row)">审批</el-button>
             <el-button v-if="canManage && row.status !== 'released'" link type="danger" size="small" @click.stop="removeScript(row)">删除</el-button>
@@ -155,6 +156,10 @@
 
           <div class="netops-drawer-section-title">脚本内容</div>
           <pre class="script-content">{{ detail.script.content || '（空）' }}</pre>
+
+          <div v-if="detail.script.status === 'released' && canExecute" class="workbench-card-actions script-drawer-actions">
+            <el-button type="success" @click="openRun(detail.script)">执行脚本</el-button>
+          </div>
 
           <div v-if="detail.script.status === 'pending_audit' && canApprove" class="workbench-card-actions script-drawer-actions">
             <el-button v-if="canManage" @click="openEdit(detail.script)">编辑草稿</el-button>
@@ -246,20 +251,78 @@
         <el-button type="success" :loading="review.saving" @click="submitReview('approve')">批准</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="run.visible" :title="`执行脚本 · ${run.script?.name || ''}`" width="600px" destroy-on-close>
+      <el-form label-width="96px" size="small">
+        <el-form-item label="脚本">
+          <div class="script-binding-hint">
+            <span>{{ run.script?.name || '-' }} · {{ run.script?.platform || '通用平台' }} · {{ run.script?.script_type_label || run.script?.script_type }}</span>
+            <span class="script-binding-sub">{{ run.script?.content_sha256 ? `绑定版本 ${run.script.content_sha256.slice(0, 16)}…` : '' }}</span>
+          </div>
+        </el-form-item>
+        <el-form-item label="作业名称">
+          <el-input v-model="run.form.task_name" maxlength="120" placeholder="留空则使用脚本名称" />
+        </el-form-item>
+        <el-form-item label="目标设备">
+          <el-select
+            v-model="run.form.targets"
+            multiple
+            filterable
+            remote
+            reserve-keyword
+            collapse-tags
+            collapse-tags-tooltip
+            :remote-method="searchRunDevices"
+            :loading="runDeviceLoading"
+            style="width: 100%"
+            placeholder="搜索平台兼容的设备"
+          >
+            <el-option
+              v-for="item in runDevices"
+              :key="item.id"
+              :label="`${item.hostname || item.name || item.ip_address || item.id} · ${item.platform || '-'}`"
+              :value="item.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="并发目标">
+          <el-input-number v-model="run.form.concurrency_limit" :min="1" :max="50" />
+        </el-form-item>
+        <el-form-item v-if="run.script?.script_type === 'cli'" label="下发配置">
+          <el-switch v-model="run.form.is_config" />
+          <span class="script-binding-hint-inline">开启后按配置模式下发（需设备支持配置会话）</span>
+        </el-form-item>
+      </el-form>
+      <el-alert
+        class="script-alert"
+        type="info"
+        :closable="false"
+        title="执行说明"
+      >
+        <div>脚本执行会创建作业并进入作业中心，按设备的并发与站点/厂商限制排队执行，逐目标输出实时回传。</div>
+      </el-alert>
+      <template #footer>
+        <el-button @click="run.visible = false">取消</el-button>
+        <el-button type="primary" :loading="run.saving" @click="submitRun">创建并执行</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Document, RefreshRight } from '@element-plus/icons-vue'
 import {
+  createAutomationJob,
   createAutomationScript,
   deleteAutomationScript,
   getAutomationScript,
   getAutomationScriptSummary,
   listAutomationScriptApprovers,
   listAutomationScripts,
+  listDevices,
   reviewAutomationScript,
   updateAutomationScript,
   validateAutomationScript,
@@ -267,8 +330,10 @@ import {
 import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
+const router = useRouter()
 const canManage = computed(() => authStore.hasPermission('netops.script.manage'))
 const canApprove = computed(() => authStore.hasPermission('netops.script.approve'))
+const canExecute = computed(() => authStore.hasPermission('netops.job.manage'))
 
 const statusOptions = [
   { value: 'draft', label: '草稿' },
@@ -308,6 +373,19 @@ const editor = reactive({
   form: emptyForm(),
 })
 const review = reactive({ visible: false, saving: false, script: null, reason: '' })
+const run = reactive({
+  visible: false,
+  saving: false,
+  script: null,
+  form: emptyRunForm(),
+})
+const runDevices = ref([])
+const runDeviceLoading = ref(false)
+const runDeviceCache = new Map()
+
+function emptyRunForm() {
+  return { task_name: '', targets: [], is_config: false, concurrency_limit: 5 }
+}
 
 function emptyForm() {
   return {
@@ -556,6 +634,64 @@ async function removeScript(row) {
   }
 }
 
+function openRun(row) {
+  detail.visible = false
+  run.script = row
+  run.form = emptyRunForm()
+  run.form.task_name = `${row.name || row.id} · 执行`
+  run.visible = true
+  loadRunDevices()
+}
+
+async function loadRunDevices(search = '') {
+  runDeviceLoading.value = true
+  try {
+    const params = { page: 1, page_size: 50 }
+    if (search) params.search = search
+    const data = await listDevices(params)
+    const items = data?.items || []
+    items.forEach((item) => runDeviceCache.set(item.id, item))
+    const selected = (run.form.targets || []).map((id) => runDeviceCache.get(id)).filter(Boolean)
+    const selectedIds = new Set(selected.map((item) => item.id))
+    runDevices.value = [...selected, ...items.filter((item) => !selectedIds.has(item.id))]
+  } catch {
+    if (!search) runDevices.value = []
+  } finally {
+    runDeviceLoading.value = false
+  }
+}
+
+function searchRunDevices(keyword) {
+  loadRunDevices(String(keyword || '').trim())
+}
+
+async function submitRun() {
+  const script = run.script
+  if (!script) return
+  if (!run.form.targets.length) {
+    ElMessage.warning('请选择执行目标设备')
+    return
+  }
+  run.saving = true
+  try {
+    const payload = await createAutomationJob({
+      task_name: String(run.form.task_name || '').trim() || `${script.name || script.id} · 执行`,
+      job_type: 'script_run',
+      targets: run.form.targets,
+      script_id: script.id,
+      is_config: script.script_type === 'cli' ? !!run.form.is_config : false,
+      concurrency_limit: Number(run.form.concurrency_limit) || 5,
+    })
+    ElMessage.success(`脚本作业已创建：${payload?.id || ''}`)
+    run.visible = false
+    router.push('/netops/jobs')
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '创建脚本作业失败'))
+  } finally {
+    run.saving = false
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -597,5 +733,21 @@ onMounted(load)
   margin-bottom: 12px;
   color: var(--el-text-color-secondary);
   font-size: 13px;
+}
+.script-binding-hint {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+  color: var(--el-text-color-primary);
+}
+.script-binding-sub {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+.script-binding-hint-inline {
+  margin-left: 10px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
 }
 </style>

@@ -10,8 +10,12 @@ import json
 
 from netops.core.db import engine_connection
 
-JOB_TYPES = ('discovery', 'interface_collection', 'credential_password_sync')
-CREATABLE_JOB_TYPES = ('discovery', 'interface_collection')
+from . import scripts
+
+JOB_TYPES = (
+    'discovery', 'interface_collection', 'script_run', 'credential_password_sync',
+)
+CREATABLE_JOB_TYPES = ('discovery', 'interface_collection', 'script_run')
 JOB_STATUSES = (
     'queued', 'running', 'succeeded', 'partially_failed',
     'failed', 'cancelled', 'timeout',
@@ -91,6 +95,8 @@ def list_jobs(*, page=1, page_size=20, status='', job_type='', q=''):
         'j.id, j.task_name, j.status, j.job_type, j.created_by, j.created_at, '
         'j.started_at, j.finished_at, j.progress, j.total_targets, '
         'j.success_count, j.failed_count, j.cancel_requested, j.updated_at, '
+        'j.script_id, '
+        '(SELECT s.name FROM scripts s WHERE s.id = j.script_id) AS script_name, '
         "(SELECT COUNT(*) FROM job_targets t WHERE t.job_id = j.id AND t.status = 'running') "
         'AS running_targets'
     )
@@ -152,9 +158,43 @@ def build_scope(scope, *, job_type):
     return result
 
 
+def validate_script_binding(script, device_platforms, *, is_config=False):
+    """校验脚本能否绑定到本次作业的目标设备，并返回执行快照。"""
+    data = dict(script or {})
+    script_id = str(data.get('id') or '').strip()
+    if not script_id:
+        raise ValueError('脚本不存在')
+    if str(data.get('status') or '').strip().lower() != 'released':
+        raise ValueError('只能执行已发布脚本')
+    content = str(data.get('content') or '')
+    if not content.strip():
+        raise ValueError('脚本内容为空，不能执行')
+    script_type = str(data.get('script_type') or 'shell').strip().lower()
+    if is_config and script_type != 'cli':
+        raise ValueError('配置变更模式仅适用于 CLI 命令集脚本')
+    platform = str(data.get('platform') or '').strip()
+    mismatched = [
+        str(device_id)
+        for device_id, device_platform in (device_platforms or {}).items()
+        if not scripts.platform_matches(platform, device_platform)
+    ]
+    if mismatched:
+        raise ValueError(
+            f'脚本平台 {platform or "通用"} 与设备 {", ".join(mismatched[:5])} 不匹配'
+        )
+    return {
+        'script_id': script_id,
+        'script_sha256': scripts.content_hash(content),
+        'script_name': str(data.get('name') or ''),
+        'script_type': script_type,
+        'is_config': bool(is_config),
+    }
+
+
 def create_job(
     *, job_type, task_name, targets, created_by,
     concurrency_limit=5, retry_limit=0, timeout_seconds=300, scope=None,
+    script_id='', is_config=False,
 ):
     from netops.engine.services.job_service import create_job as engine_create_job
 
@@ -165,16 +205,36 @@ def create_job(
     if not task_name:
         raise ValueError('作业名称不能为空')
     target_ids = normalize_targets(targets)
+    script_id = str(script_id or '').strip()
+    if job_type != 'script_run' and script_id:
+        raise ValueError('只有脚本执行作业可以绑定脚本')
     with engine_connection() as conn:
         placeholders = ','.join('?' for _ in target_ids)
         rows = conn.execute(
-            f'SELECT id FROM devices WHERE id IN ({placeholders})', tuple(target_ids)
+            f'SELECT id, platform FROM devices WHERE id IN ({placeholders})',
+            tuple(target_ids),
         ).fetchall()
-    found = {str(dict(row).get('id')) for row in rows}
-    missing = [target_id for target_id in target_ids if target_id not in found]
+    device_platforms = {
+        str(dict(row).get('id')): str(dict(row).get('platform') or '')
+        for row in rows
+    }
+    missing = [target_id for target_id in target_ids if target_id not in device_platforms]
     if missing:
         raise ValueError(f'设备不存在: {", ".join(missing[:5])}')
-    return engine_create_job(
+
+    script_binding = None
+    scope_value = build_scope(scope, job_type=job_type)
+    if job_type == 'script_run':
+        if not script_id:
+            raise ValueError('脚本执行作业必须选择已发布脚本')
+        script_binding = validate_script_binding(
+            scripts.get_script(script_id),
+            {target_id: device_platforms[target_id] for target_id in target_ids},
+            is_config=bool(is_config),
+        )
+        scope_value['is_config'] = bool(is_config)
+
+    payload = engine_create_job(
         job_type=job_type,
         task_name=task_name,
         created_by=created_by or 'system',
@@ -185,8 +245,26 @@ def create_job(
         concurrency_limit=_int_value(concurrency_limit, 5, minimum=1, maximum=200),
         retry_limit=_int_value(retry_limit, 0, minimum=0, maximum=10),
         timeout_seconds=_int_value(timeout_seconds, 300, minimum=10, maximum=86400),
-        scope=build_scope(scope, job_type=job_type),
+        scope=scope_value,
     )
+    if script_binding:
+        with engine_connection() as conn:
+            conn.execute(
+                'UPDATE jobs SET script_id = ?, script_sha256 = ? WHERE id = ?',
+                (
+                    script_binding['script_id'],
+                    script_binding['script_sha256'],
+                    str(payload.get('id') or ''),
+                ),
+            )
+            conn.commit()
+        payload.update({
+            'script_id': script_binding['script_id'],
+            'script_sha256': script_binding['script_sha256'],
+            'script_name': script_binding['script_name'],
+            'is_config': script_binding['is_config'],
+        })
+    return payload
 
 
 def cancel_job(job_id, *, requested_by):
@@ -351,6 +429,24 @@ def delete_inspection_schedule(schedule_id):
     return {'id': schedule_id, 'deleted': True}
 
 
+def validate_inspection_script(script_id):
+    """巡检检查项只能绑定已发布的 Shell 脚本。"""
+    from . import scripts as script_service
+
+    script_id = str(script_id or '').strip()
+    if not script_id:
+        return ''
+    try:
+        script = script_service.get_script(script_id)
+    except LookupError as exc:
+        raise ValueError('绑定的采集脚本不存在') from exc
+    if str(script.get('status') or '') != 'released':
+        raise ValueError('检查项只能绑定已发布脚本')
+    if str(script.get('script_type') or '') != 'shell':
+        raise ValueError('巡检采集脚本仅支持 Shell 类型')
+    return script_id
+
+
 def list_inspection_items(*, q='', category='', method='', vendor='', page=None, page_size=20):
     from netops.engine.services.inspection_service import list_inspection_items as engine_list
 
@@ -370,6 +466,8 @@ def create_inspection_item(data):
         raise ValueError(f'缺少必填字段: {", ".join(missing)}')
     for key in INSPECTION_ITEM_REQUIRED:
         payload[key] = str(payload[key]).strip()
+    if 'script_id' in payload:
+        payload['script_id'] = validate_inspection_script(payload['script_id'])
     if 'use_admin_creds' in payload:
         payload['use_admin_creds'] = _as_bool(payload['use_admin_creds'])
     return engine_create(payload)
@@ -381,6 +479,8 @@ def update_inspection_item(item_id, data):
     payload = _payload_fields(data or {}, INSPECTION_ITEM_FIELDS)
     if not payload:
         raise ValueError('没有可更新的字段')
+    if 'script_id' in payload:
+        payload['script_id'] = validate_inspection_script(payload['script_id'])
     if 'use_admin_creds' in payload:
         payload['use_admin_creds'] = _as_bool(payload['use_admin_creds'])
     updated = engine_update(item_id, payload)

@@ -81,12 +81,18 @@ class JobViewSet(NetopsServiceViewSet):
             retry_limit=data.get('retry_limit') or 0,
             timeout_seconds=data.get('timeout_seconds') or 300,
             scope=data.get('scope'),
+            script_id=data.get('script_id') or '',
+            is_config=data.get('is_config'),
         )
         mirror_event(
             request=request,
             action='job.create',
             title=f'创建自动化作业 {payload.get("id")}',
-            summary=f'{payload.get("task_name")} · {payload.get("job_type")}',
+            summary=' · '.join(filter(None, [
+                str(payload.get('task_name') or ''),
+                str(payload.get('job_type') or ''),
+                str(payload.get('script_name') or ''),
+            ])),
             resource_type='netops_job',
             resource_id=str(payload.get('id') or ''),
             resource_name=str(payload.get('task_name') or ''),

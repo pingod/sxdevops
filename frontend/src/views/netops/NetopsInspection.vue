@@ -159,7 +159,14 @@
               </template>
             </el-table-column>
             <el-table-column prop="category" label="分类" width="130" />
-            <el-table-column prop="method" label="方式" width="100" />
+            <el-table-column label="方式" width="130">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.method }}</span>
+                  <span v-if="row.script_id" class="netops-device-sub">脚本 {{ scriptName(row.script_id) }}</span>
+                </div>
+              </template>
+            </el-table-column>
             <el-table-column prop="vendor" label="厂商" width="120" />
             <el-table-column label="阈值" min-width="160">
               <template #default="{ row }">
@@ -289,6 +296,24 @@
             <el-option label="Shell" value="SHELL" />
           </el-select>
         </el-form-item>
+        <el-form-item v-if="itemDialog.form.method === 'SHELL'" label="采集脚本">
+          <el-select
+            v-model="itemDialog.form.script_id"
+            clearable
+            filterable
+            :loading="inspectionScriptLoading"
+            style="width: 100%"
+            placeholder="选择已发布的 Shell 脚本；留空则使用下方命令"
+          >
+            <el-option
+              v-for="item in inspectionScripts"
+              :key="item.id"
+              :label="`${item.name || item.id} · ${item.platform || '通用平台'}`"
+              :value="item.id"
+            />
+          </el-select>
+          <div class="netops-form-hint">绑定脚本后按脚本内容采集，脚本须为已发布状态且与设备平台匹配。</div>
+        </el-form-item>
         <el-form-item label="命令 / OID">
           <el-input v-model="itemDialog.form.command" placeholder="CLI 命令" />
           <el-input v-model="itemDialog.form.oid" placeholder="SNMP OID" style="margin-top: 8px" />
@@ -320,6 +345,7 @@ import {
   deleteInspectionItem,
   deleteInspectionSchedule,
   getInspectionRun,
+  listAutomationScripts,
   listInspectionItems,
   listInspectionRuns,
   listInspectionSchedules,
@@ -373,6 +399,27 @@ const runDialog = reactive({
 })
 const scheduleDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const itemDialog = reactive({ visible: false, id: '', saving: false, form: {} })
+const inspectionScripts = ref([])
+const inspectionScriptLoading = ref(false)
+
+function scriptName(scriptId) {
+  if (!scriptId) return ''
+  const found = inspectionScripts.value.find((item) => item.id === scriptId)
+  return found ? found.name || scriptId : scriptId
+}
+
+async function loadInspectionScripts() {
+  if (inspectionScripts.value.length || inspectionScriptLoading.value) return
+  inspectionScriptLoading.value = true
+  try {
+    const data = await listAutomationScripts({ status: 'released', script_type: 'shell', page_size: 100 })
+    inspectionScripts.value = data?.items || []
+  } catch {
+    inspectionScripts.value = []
+  } finally {
+    inspectionScriptLoading.value = false
+  }
+}
 
 const latestRun = computed(() => runs.value[0] || null)
 const latestAbnormal = computed(() => {
@@ -470,6 +517,7 @@ async function loadItems() {
     itemTotal.value = data?.total || 0
     itemFacets.value = data?.facets || {}
     loaded.items = true
+    if (items.value.some((item) => item.script_id)) loadInspectionScripts()
   } catch (error) {
     ElMessage.error(errorMessage(error, '加载检查项失败'))
   } finally {
@@ -635,6 +683,7 @@ function openItemDialog(row = null) {
         category: row.category || '',
         check_key: row.check_key || '',
         method: row.method || 'SNMP',
+        script_id: row.script_id || '',
         command: row.command || '',
         oid: row.oid || '',
         vendor: row.vendor || '',
@@ -649,6 +698,7 @@ function openItemDialog(row = null) {
         category: '',
         check_key: '',
         method: 'SNMP',
+        script_id: '',
         command: '',
         oid: '',
         vendor: '',
@@ -658,6 +708,7 @@ function openItemDialog(row = null) {
         description: '',
       }
   itemDialog.visible = true
+  loadInspectionScripts()
 }
 
 async function submitItem() {
@@ -676,6 +727,7 @@ async function submitItem() {
       category: form.category.trim(),
       check_key: form.check_key.trim(),
       method: form.method,
+      script_id: form.method === 'SHELL' ? (form.script_id || '') : '',
       command: form.command || '',
       oid: form.oid || '',
       vendor: form.vendor || '',

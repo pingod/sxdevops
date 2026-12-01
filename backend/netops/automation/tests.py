@@ -18,6 +18,7 @@ from netops.automation import (
     playbook_runs,
     playbooks,
     scheduled_jobs,
+    script_exec,
     scripts,
     services,
 )
@@ -982,6 +983,108 @@ class JobRunnerLoggingTests(SimpleTestCase):
             job_runner.TERMINAL_STATUSES,
             {'succeeded', 'partially_failed', 'failed', 'cancelled', 'timeout'},
         )
+
+
+class ScriptBindingTests(SimpleTestCase):
+    """脚本绑定作业与巡检：平台匹配、发布状态与执行快照。"""
+
+    def test_platform_matches_supports_universal_group_and_prefix(self):
+        self.assertTrue(scripts.platform_matches('', 'cisco_ios'))
+        self.assertTrue(scripts.platform_matches('all', 'linux'))
+        self.assertTrue(scripts.platform_matches('linux', 'ubuntu'))
+        self.assertTrue(scripts.platform_matches('cisco', 'cisco_ios'))
+        self.assertTrue(scripts.platform_matches('huawei', 'huawei_vrpv8'))
+        self.assertTrue(scripts.platform_matches('arista_eos', 'arista_eos'))
+        self.assertFalse(scripts.platform_matches('linux', 'cisco_ios'))
+        self.assertFalse(scripts.platform_matches('cisco', ''))
+
+    def test_validate_script_binding_records_release_snapshot(self):
+        content = '#!/bin/bash\necho ok\n'
+        binding = services.validate_script_binding(
+            {
+                'id': 'check_cpu', 'name': 'CPU 检查', 'status': 'released',
+                'script_type': 'shell', 'platform': 'linux', 'content': content,
+            },
+            {'dev1': 'ubuntu'},
+        )
+        self.assertEqual(binding['script_id'], 'check_cpu')
+        self.assertEqual(binding['script_name'], 'CPU 检查')
+        self.assertEqual(binding['script_type'], 'shell')
+        self.assertEqual(binding['script_sha256'], scripts.content_hash(content))
+        self.assertFalse(binding['is_config'])
+
+    def test_validate_script_binding_rejects_unreleased_script(self):
+        with self.assertRaisesMessage(ValueError, '只能执行已发布脚本'):
+            services.validate_script_binding(
+                {'id': 'draft', 'status': 'draft', 'content': 'echo 1'},
+                {'dev1': 'linux'},
+            )
+
+    def test_validate_script_binding_rejects_platform_mismatch(self):
+        with self.assertRaisesMessage(ValueError, '不匹配'):
+            services.validate_script_binding(
+                {
+                    'id': 'net', 'status': 'released', 'content': 'show version',
+                    'script_type': 'cli', 'platform': 'cisco',
+                },
+                {'dev1': 'huawei'},
+            )
+
+    def test_validate_script_binding_rejects_config_mode_for_shell(self):
+        with self.assertRaisesMessage(ValueError, '仅适用于 CLI'):
+            services.validate_script_binding(
+                {'id': 'sh', 'status': 'released', 'content': 'echo 1', 'script_type': 'shell'},
+                {'dev1': 'linux'},
+                is_config=True,
+            )
+
+    def test_create_job_rejects_script_for_non_script_job_type(self):
+        with self.assertRaisesMessage(ValueError, '只有脚本执行作业可以绑定脚本'):
+            services.create_job(
+                job_type='discovery', task_name='发现', targets=['dev1'],
+                created_by='tester', script_id='check_cpu',
+            )
+
+    def test_inspection_script_must_be_released_shell(self):
+        with mock.patch.object(scripts, 'get_script', return_value={
+            'id': 'check_cpu', 'status': 'released', 'script_type': 'shell',
+        }):
+            self.assertEqual(services.validate_inspection_script('check_cpu'), 'check_cpu')
+        self.assertEqual(services.validate_inspection_script(''), '')
+        with mock.patch.object(scripts, 'get_script', return_value={
+            'id': 'draft', 'status': 'draft', 'script_type': 'shell',
+        }), self.assertRaisesMessage(ValueError, '只能绑定已发布脚本'):
+            services.validate_inspection_script('draft')
+        with mock.patch.object(scripts, 'get_script', return_value={
+            'id': 'py', 'status': 'released', 'script_type': 'python',
+        }), self.assertRaisesMessage(ValueError, '仅支持 Shell'):
+            services.validate_inspection_script('py')
+
+    def test_script_exec_helpers(self):
+        self.assertTrue(script_exec.is_server_platform('linux'))
+        self.assertTrue(script_exec.is_server_platform('custom', 'server'))
+        self.assertFalse(script_exec.is_server_platform('cisco_ios'))
+        self.assertEqual(
+            script_exec.script_commands('show version\n\n# comment\n display clock \n'),
+            ['show version', 'display clock'],
+        )
+        output, closed = script_exec.parse_wrapped_output(
+            'login banner\n---NETOPS_BEGIN---\nCPU 10%\n---NETOPS_END---\nbye'
+        )
+        self.assertEqual(output, 'CPU 10%')
+        self.assertTrue(closed)
+        truncated, closed = script_exec.parse_wrapped_output(
+            '---NETOPS_BEGIN---\npartial output'
+        )
+        self.assertIn('不完整', truncated)
+        self.assertFalse(closed)
+        self.assertEqual(script_exec.parse_wrapped_output('plain'), ('plain', False))
+
+    def test_script_job_uses_django_executor(self):
+        executor = job_runner._target_executor({'job_type': 'script_run'})
+        self.assertIs(executor, script_exec.execute_script_target)
+        other = job_runner._target_executor({'job_type': 'discovery'})
+        self.assertNotEqual(getattr(other, '__name__', ''), 'execute_script_target')
 
 
 class AutomationWebSocketRoutingTests(SimpleTestCase):

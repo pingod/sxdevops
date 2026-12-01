@@ -36,6 +36,23 @@ PLATFORM_GROUPS = {
 }
 SERVER_PLATFORMS = ('linux', 'ubuntu', 'centos', 'debian', 'redhat', 'windows')
 
+
+def platform_matches(script_platform, device_platform):
+    """脚本平台是否适用于设备平台；脚本未声明平台时视为通用。"""
+    script_platform = str(script_platform or '').strip().lower()
+    device_platform = str(device_platform or '').strip().lower()
+    if not script_platform or script_platform in ('all', 'any', 'mixed'):
+        return True
+    if not device_platform:
+        return False
+    if device_platform == script_platform:
+        return True
+    group = PLATFORM_GROUPS.get(script_platform)
+    if group:
+        return device_platform in group
+    return device_platform.startswith(f'{script_platform}_') or device_platform.startswith(script_platform)
+
+
 CREATE_FIELDS = (
     'name', 'platform', 'description', 'content', 'script_type', 'category',
     'version', 'approver_username', 'parent_script_id',

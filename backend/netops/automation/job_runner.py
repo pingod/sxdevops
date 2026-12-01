@@ -18,6 +18,8 @@ logger = logging.getLogger('netops.automation')
 TERMINAL_STATUSES = {
     'succeeded', 'partially_failed', 'failed', 'cancelled', 'timeout',
 }
+MAX_OUTPUT_LINES = 400
+MAX_LOG_LINE = 2000
 
 
 def _result_digest(result):
@@ -60,9 +62,48 @@ def _log_entry(target, message, *, level='info', stream='stdout'):
     }
 
 
+def _output_entries(target, text, *, level='info'):
+    """把脚本输出拆成日志行；空行跳过，超长输出截断。"""
+    lines = str(text or '').splitlines()
+    entries = [
+        _log_entry(target, line[:MAX_LOG_LINE], level=level)
+        for line in lines[:MAX_OUTPUT_LINES]
+        if line.strip()
+    ]
+    if len(lines) > MAX_OUTPUT_LINES:
+        entries.append(_log_entry(
+            target,
+            f'输出超过 {MAX_OUTPUT_LINES} 行，其余已截断',
+            level='warning',
+        ))
+    return entries
+
+
+def _result_output_entries(target, result):
+    if not isinstance(result, dict):
+        return []
+    entries = _output_entries(
+        target, result.get('output') or result.get('stdout') or ''
+    )
+    stderr = result.get('stderr') or result.get('error') or ''
+    if str(stderr).strip():
+        entries.extend(_output_entries(target, stderr, level='warning'))
+    return entries
+
+
+def _target_executor(job):
+    """脚本作业使用 Django 侧执行器，其余沿用引擎 ``job_worker``。"""
+    if str(job.get('job_type') or '') == 'script_run':
+        from netops.automation.script_exec import execute_script_target
+
+        return execute_script_target
+    from netops.engine.services import job_worker as engine_worker
+
+    return engine_worker._execute_target
+
+
 def run_job(job_id):
     """执行单个作业直到目标耗尽或作业终止。"""
-    from netops.engine.services import job_worker as engine_worker
     from netops.engine.services.job_service import (
         claim_targets,
         complete_target,
@@ -90,12 +131,13 @@ def run_job(job_id):
             for target in targets
         ])
 
+        execute_target = _target_executor(job)
         entries = []
         with ThreadPoolExecutor(
             max_workers=workers, thread_name_prefix=f'netops-job-{job_id[:8]}'
         ) as executor:
             futures = {
-                executor.submit(engine_worker._execute_target, job, target): target
+                executor.submit(execute_target, job, target): target
                 for target in targets
             }
             for future in as_completed(futures):
@@ -105,8 +147,10 @@ def run_job(job_id):
                 try:
                     result = future.result(timeout=timeout)
                     if isinstance(result, dict) and result.get('success') is False:
+                        entries.extend(_result_output_entries(target, result))
                         raise RuntimeError(result.get('message') or '作业目标执行失败')
                     complete_target(target.get('id'), status='succeeded', result=result)
+                    entries.extend(_result_output_entries(target, result))
                     entries.append(_log_entry(
                         target,
                         f'执行完成 · 耗时 {elapsed:.1f}s · {_result_digest(result)}',
@@ -116,6 +160,9 @@ def run_job(job_id):
                         'Job %s target %s failed: %s',
                         job_id, target.get('target_id'), exc, exc_info=True,
                     )
+                    output = getattr(exc, 'output', '')
+                    if output:
+                        entries.extend(_output_entries(target, output, level='warning'))
                     try:
                         complete_target(
                             target.get('id'), status='failed', error_message=str(exc)

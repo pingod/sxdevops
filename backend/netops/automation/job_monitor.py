@@ -358,6 +358,8 @@ def _job_summary(job):
         'updated_at': _text(job.get('updated_at')),
         'error_summary': _text(job.get('error_summary')),
         'scope_json': _text(job.get('scope_json')) or '{}',
+        'script_id': _text(job.get('script_id')),
+        'script_sha256': _text(job.get('script_sha256')),
     }
 
 
