@@ -8,8 +8,9 @@ from rest_framework.response import Response
 
 from netops.core.audit import mirror_event
 from netops.core.db import engine_connection
-from netops.core.views import NetopsServiceViewSet, translate_engine_exception
+from netops.core.views import NetopsConflict, NetopsServiceViewSet, translate_engine_exception
 
+from . import rack_ops_service
 from . import services as helpers
 
 
@@ -410,10 +411,13 @@ class RackDeviceViewSet(NetopsServiceViewSet):
     rbac_permissions = {
         'list': 'netops.cmdb.view',
         'retrieve': 'netops.cmdb.view',
+        'ports': 'netops.cmdb.view',
+        'validate': 'netops.cmdb.view',
         'create': 'netops.cmdb.manage',
         'update': 'netops.cmdb.manage',
         'partial_update': 'netops.cmdb.manage',
         'destroy': 'netops.cmdb.manage',
+        'batch': 'netops.cmdb.manage',
     }
 
     def list(self, request):
@@ -427,6 +431,55 @@ class RackDeviceViewSet(NetopsServiceViewSet):
     def retrieve(self, request, pk=None):
         with engine_connection() as conn:
             payload = self.call_service('rack_service', 'get_rack_device', conn, pk)
+        return Response(payload)
+
+    @action(detail=True, methods=['get'])
+    def ports(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = _run(rack_ops_service.port_profile, conn, pk)
+        return Response(payload)
+
+    @action(detail=False, methods=['post'])
+    def validate(self, request):
+        allowed = (
+            'start_u', 'position', 'mount_kind', 'height_u', 'asset_id',
+            'exclude_device_id', 'location_note', 'placement_status',
+            'placement_source', 'dimension_status', 'model_key',
+            'require_asset_record',
+        )
+        payload = {key: request.data[key] for key in allowed if key in request.data}
+        payload['rack_id'] = str(request.data.get('rack_id') or '').strip()
+        payload['device_type_id'] = str(request.data.get('device_type_id') or '').strip()
+        if not payload['rack_id']:
+            raise ValidationError('必须指定机架')
+        if not payload['device_type_id']:
+            raise ValidationError('必须选择设备类型')
+        with engine_connection() as conn:
+            result = self.call_service(
+                'rack_placement_service', 'validate', conn, **payload,
+            )
+        return Response(result)
+
+    @action(detail=False, methods=['post'])
+    def batch(self, request):
+        dry_run = helpers.as_bool(request.data.get('dry_run'))
+        items = rack_ops_service.normalize_batch_items(request.data or {})
+        try:
+            with engine_connection() as conn:
+                payload = rack_ops_service.apply_batch(conn, items, dry_run=dry_run)
+        except rack_ops_service.RackBatchError as exc:
+            raise NetopsConflict({
+                'detail': str(exc),
+                'errors': exc.items,
+            }) from exc
+        mirror_event(
+            request,
+            action='netops.cmdb.rack_device.batch',
+            title='批量调整机架设备',
+            summary=f'处理 {len(payload.get("items") or [])} 条，dry_run={dry_run}',
+            resource_type='rack_device',
+            metadata={'dry_run': dry_run, 'count': len(payload.get('items') or [])},
+        )
         return Response(payload)
 
     def create(self, request):
@@ -477,10 +530,14 @@ class OdfViewSet(NetopsServiceViewSet):
         'list': 'netops.cmdb.view',
         'retrieve': 'netops.cmdb.view',
         'stats': 'netops.cmdb.view',
+        'trace': 'netops.cmdb.view',
+        'bindable_devices': 'netops.cmdb.view',
+        'device_interfaces': 'netops.cmdb.view',
         'create': 'netops.cmdb.manage',
         'update': 'netops.cmdb.manage',
         'partial_update': 'netops.cmdb.manage',
         'destroy': 'netops.cmdb.manage',
+        'ports': 'netops.cmdb.manage',
     }
 
     def list(self, request):
@@ -509,6 +566,70 @@ class OdfViewSet(NetopsServiceViewSet):
         with engine_connection() as conn:
             payload = self.call_service('odf_service', 'get_odf_stats', conn)
         return Response(payload)
+
+    @action(detail=False, methods=['get'])
+    def trace(self, request):
+        keyword = str(request.query_params.get('q') or '').strip()
+        if not keyword:
+            raise ValidationError('请输入端子、设备、接口、光缆或电路查询条件')
+        try:
+            limit = int(request.query_params.get('limit') or 100)
+        except (TypeError, ValueError):
+            limit = 100
+        with engine_connection() as conn:
+            items = self.call_service(
+                'odf_service', 'trace_odf_links', conn,
+                query=keyword, limit=limit,
+            )
+        return Response({'items': items, 'total': len(items)})
+
+    @action(detail=False, methods=['get'], url_path='bindable-devices')
+    def bindable_devices(self, request):
+        with engine_connection() as conn:
+            items = self.call_service(
+                'odf_service', 'lookup_bindable_devices', conn,
+                keyword=str(request.query_params.get('q') or '').strip(),
+                limit=80,
+            )
+        return Response({'items': items, 'total': len(items)})
+
+    @action(detail=False, methods=['get'], url_path='device-interfaces')
+    def device_interfaces(self, request):
+        device_id = str(request.query_params.get('device_id') or '').strip()
+        if not device_id:
+            raise ValidationError('必须指定 device_id')
+        with engine_connection() as conn:
+            items = self.call_service(
+                'odf_service', 'lookup_device_interfaces', conn, device_id,
+            )
+        return Response({'items': items, 'total': len(items)})
+
+    @action(detail=True, methods=['post'])
+    def ports(self, request, pk=None):
+        payload = helpers.payload_fields(request.data, helpers.ODF_PORT_FIELDS)
+        for field, message in (('tray_no', '必须指定托盘'), ('port_no', '必须指定端口')):
+            if payload.get(field) in (None, ''):
+                raise ValidationError(message)
+        try:
+            payload['tray_no'] = int(payload['tray_no'])
+            payload['port_no'] = int(payload['port_no'])
+        except (TypeError, ValueError):
+            raise ValidationError('托盘与端口必须是整数')
+        payload['updated_by'] = request.user.username
+        with engine_connection() as conn:
+            saved = self.call_service(
+                'odf_service', 'upsert_odf_port', conn, frame_id=pk, **payload,
+            )
+        mirror_event(
+            request,
+            action='netops.cmdb.odf.port.upsert',
+            title='登记 ODF 端子',
+            summary=f'{pk} 托盘 {payload["tray_no"]} 端口 {payload["port_no"]}',
+            resource_type='odf_port',
+            resource_id=str((saved[0] or {}).get('id') or '') if saved else '',
+            metadata={'status': payload.get('status') or 'occupied'},
+        )
+        return Response({'items': saved, 'total': len(saved)})
 
     def create(self, request):
         payload = helpers.payload_fields(request.data, helpers.ODF_FRAME_FIELDS)

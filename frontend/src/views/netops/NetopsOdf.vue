@@ -39,6 +39,10 @@
             <el-icon><RefreshRight /></el-icon>
             刷新
           </el-button>
+          <el-button @click="openTrace()">
+            <el-icon><Search /></el-icon>
+            链路追踪
+          </el-button>
           <el-button v-if="canManage" type="primary" @click="openDialog()">新建 ODF</el-button>
         </div>
       </div>
@@ -164,8 +168,9 @@
                     v-for="port in row.ports || []"
                     :key="port.port_code"
                     class="netops-port"
-                    :class="`netops-port--${port.status}`"
+                    :class="[`netops-port--${port.status}`, { 'netops-port--action': canManage }]"
                     :title="portTooltip(port)"
+                    @click.stop="canManage && openPortBind(row, port)"
                   >
                     {{ port.port_no }}
                   </span>
@@ -185,21 +190,177 @@
         </template>
       </div>
     </el-drawer>
+
+    <el-dialog v-model="bindDialog.visible" :title="`端子登记 · ${bindDialog.port?.port_code || ''}`" width="820px">
+      <el-form label-width="110px" :disabled="bindDialog.releasing">
+        <el-form-item label="状态">
+          <el-radio-group v-model="bindDialog.form.status">
+            <el-radio value="occupied">占用</el-radio>
+            <el-radio value="reserved">预留</el-radio>
+            <el-radio value="fault">故障</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="光纤 / 接口">
+          <div class="netops-form-pair">
+            <el-input v-model="bindDialog.form.fiber_type" placeholder="OS2" />
+            <el-input v-model="bindDialog.form.connector_type" placeholder="LC/UPC" />
+          </div>
+        </el-form-item>
+        <el-divider content-position="left">A 端</el-divider>
+        <el-form-item label="设备">
+          <el-select
+            v-model="bindDialog.form.a_device_id"
+            clearable
+            filterable
+            remote
+            :remote-method="searchBindDevices"
+            :loading="bindDialog.deviceLoading"
+            placeholder="搜索主机名 / IP / 机架"
+            style="width: 100%"
+            @change="(value) => onBindDeviceChange('a', value)"
+          >
+            <el-option
+              v-for="item in bindDialog.devices"
+              :key="item.id"
+              :label="`${item.hostname || item.id}${item.rack_name ? ` · ${item.rack_name}` : ''}`"
+              :value="item.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="接口">
+          <el-select v-model="bindDialog.form.a_interface_name" clearable filterable placeholder="选择接口" style="width: 100%">
+            <el-option v-for="item in bindDialog.aInterfaces" :key="item.interface_name" :label="item.interface_name" :value="item.interface_name" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="机架"><el-input v-model="bindDialog.form.a_rack_name" placeholder="自动带出，可手工修正" /></el-form-item>
+        <el-divider content-position="left">Z 端</el-divider>
+        <el-form-item label="类型">
+          <el-select v-model="bindDialog.form.z_endpoint_type" style="width: 100%">
+            <el-option label="设备" value="device" />
+            <el-option label="ODF" value="odf" />
+            <el-option label="其他 / 对端标签" value="other" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="bindDialog.form.z_endpoint_type === 'device'" label="设备">
+          <el-select
+            v-model="bindDialog.form.z_device_id"
+            clearable
+            filterable
+            remote
+            :remote-method="searchBindDevices"
+            :loading="bindDialog.deviceLoading"
+            placeholder="搜索主机名 / IP / 机架"
+            style="width: 100%"
+            @change="(value) => onBindDeviceChange('z', value)"
+          >
+            <el-option
+              v-for="item in bindDialog.devices"
+              :key="item.id"
+              :label="`${item.hostname || item.id}${item.rack_name ? ` · ${item.rack_name}` : ''}`"
+              :value="item.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="bindDialog.form.z_endpoint_type === 'device'" label="接口">
+          <el-select v-model="bindDialog.form.z_interface_name" clearable filterable placeholder="选择接口" style="width: 100%">
+            <el-option v-for="item in bindDialog.zInterfaces" :key="item.interface_name" :label="item.interface_name" :value="item.interface_name" />
+          </el-select>
+        </el-form-item>
+        <template v-else-if="bindDialog.form.z_endpoint_type === 'odf'">
+          <el-form-item label="对端 ODF">
+            <el-select v-model="bindDialog.form.z_odf_frame_id" clearable filterable placeholder="选择配线架" style="width: 100%">
+              <el-option v-for="item in frames" :key="item.id" :label="item.name" :value="item.id" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="对端端口"><el-input v-model="bindDialog.form.z_odf_port_code" placeholder="如 T01-P01" /></el-form-item>
+        </template>
+        <el-form-item v-else label="对端标签"><el-input v-model="bindDialog.form.z_peer_label" placeholder="外部链路 / 对端标识" /></el-form-item>
+        <el-form-item label="缆标 / 电路">
+          <div class="netops-form-pair">
+            <el-input v-model="bindDialog.form.cable_tag" placeholder="光缆标识" />
+            <el-input v-model="bindDialog.form.circuit_id" placeholder="电路编号" />
+          </div>
+        </el-form-item>
+        <el-form-item label="衰减 / 备注">
+          <div class="netops-form-pair">
+            <el-input-number v-model="bindDialog.form.attenuation_db" :precision="2" :step="0.1" :min="0" controls-position="right" style="width: 160px" />
+            <el-input v-model="bindDialog.form.remarks" placeholder="备注" />
+          </div>
+        </el-form-item>
+        <el-form-item label="双芯登记">
+          <el-checkbox v-model="bindDialog.form.pair_next">同时登记下一芯（TX/RX）</el-checkbox>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button v-if="bindDialog.port?.status && bindDialog.port.status !== 'idle'" :loading="bindDialog.releasing" @click="releasePort">释放端子</el-button>
+        <el-button @click="bindDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="bindDialog.saving" @click="savePortBind">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="traceDialog.visible" title="ODF 链路追踪" width="960px">
+      <div class="trace-toolbar">
+        <el-input
+          v-model="traceDialog.keyword"
+          clearable
+          placeholder="端子编码 / 设备 / 接口 / 光缆 / 电路"
+          style="width: 360px"
+          @keyup.enter="runTrace"
+        />
+        <el-button type="primary" :loading="traceDialog.loading" @click="runTrace">追踪</el-button>
+      </div>
+      <el-table v-loading="traceDialog.loading" :data="traceDialog.items" size="small" stripe max-height="460">
+        <el-table-column label="配线架 / 端子" min-width="170">
+          <template #default="{ row }">
+            <div class="netops-device-cell">
+              <span class="netops-device-name">{{ row.frame_name }}</span>
+              <span class="netops-device-sub">{{ row.port_code }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="portTagType(row.status)">{{ row.status }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="A 端" min-width="200">
+          <template #default="{ row }">
+            {{ [row.a_device_name, row.a_interface_name].filter(Boolean).join(' · ') || '-' }}
+            <div v-if="row.a_rack_name" class="netops-device-sub">{{ row.a_rack_name }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="Z 端" min-width="200">
+          <template #default="{ row }">
+            {{ [row.z_device_name, row.z_interface_name].filter(Boolean).join(' · ') || row.z_peer_label || row.z_odf_port_code || '-' }}
+          </template>
+        </el-table-column>
+        <el-table-column prop="cable_tag" label="光缆" width="120" />
+        <el-table-column prop="circuit_id" label="电路" width="130" />
+        <el-table-column label="衰减" width="80">
+          <template #default="{ row }">{{ row.attenuation_db ?? '-' }}</template>
+        </el-table-column>
+        <template #empty><el-empty description="未找到匹配的端子链路" :image-size="70" /></template>
+      </el-table>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Cpu, RefreshRight } from '@element-plus/icons-vue'
+import { Cpu, RefreshRight, Search } from '@element-plus/icons-vue'
 import {
   createOdfFrame,
   deleteOdfFrame,
   getOdfFrame,
   getOdfStats,
   listCmdbSites,
+  listOdfBindableDevices,
+  listOdfDeviceInterfaces,
   listOdfFrames,
+  traceOdfLinks,
   updateOdfFrame,
+  upsertOdfPort,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
 
@@ -214,6 +375,19 @@ const stats = ref({})
 const filters = reactive({ q: '', site_id: '', page: 1, page_size: 50 })
 const dialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const detail = reactive({ visible: false, loading: false, frame: null })
+const bindDialog = reactive({
+  visible: false,
+  saving: false,
+  releasing: false,
+  tray: null,
+  port: null,
+  devices: [],
+  deviceLoading: false,
+  aInterfaces: [],
+  zInterfaces: [],
+  form: {},
+})
+const traceDialog = reactive({ visible: false, loading: false, keyword: '', items: [] })
 
 function errorMessage(error, fallback) {
   return error?.response?.data?.detail || fallback
@@ -225,6 +399,164 @@ function portTooltip(port) {
   if (port.a_device_name) parts.push(`A: ${port.a_device_name} ${port.a_interface_name || ''}`)
   if (port.z_peer_label) parts.push(`Z: ${port.z_peer_label}`)
   return parts.filter(Boolean).join(' · ')
+}
+
+function portTagType(status) {
+  return { occupied: 'success', reserved: 'warning', fault: 'danger' }[status] || 'info'
+}
+
+async function searchBindDevices(keyword = '') {
+  bindDialog.deviceLoading = true
+  try {
+    const data = await listOdfBindableDevices({ q: keyword || '' })
+    bindDialog.devices = data?.items || []
+  } catch {
+    bindDialog.devices = []
+  } finally {
+    bindDialog.deviceLoading = false
+  }
+}
+
+async function loadBindInterfaces(side, deviceId) {
+  if (!deviceId) {
+    if (side === 'a') bindDialog.aInterfaces = []
+    else bindDialog.zInterfaces = []
+    return
+  }
+  try {
+    const data = await listOdfDeviceInterfaces({ device_id: deviceId })
+    const items = data?.items || []
+    if (side === 'a') bindDialog.aInterfaces = items
+    else bindDialog.zInterfaces = items
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载设备接口失败'))
+  }
+}
+
+function onBindDeviceChange(side, deviceId) {
+  const device = bindDialog.devices.find((item) => item.id === deviceId)
+  if (side === 'a') {
+    bindDialog.form.a_device_name = device?.hostname || ''
+    bindDialog.form.a_rack_name = device?.rack_name || ''
+    bindDialog.form.a_interface_name = ''
+    loadBindInterfaces('a', deviceId)
+  } else {
+    bindDialog.form.z_device_name = device?.hostname || ''
+    bindDialog.form.z_interface_name = ''
+    loadBindInterfaces('z', deviceId)
+  }
+}
+
+function openPortBind(tray, port) {
+  if (!canManage.value || !detail.frame?.id) return
+  bindDialog.tray = tray
+  bindDialog.port = port
+  bindDialog.form = {
+    tray_no: port.tray_no,
+    port_no: port.port_no,
+    status: port.status === 'idle' ? 'occupied' : port.status,
+    fiber_type: port.fiber_type || tray?.fiber_mode || 'OS2',
+    connector_type: port.connector_type || tray?.connector_type || 'LC/UPC',
+    a_device_id: port.a_device_id || '',
+    a_device_name: port.a_device_name || '',
+    a_interface_name: port.a_interface_name || '',
+    a_rack_name: port.a_rack_name || '',
+    z_endpoint_type: port.z_endpoint_type || 'device',
+    z_device_id: port.z_device_id || '',
+    z_device_name: port.z_device_name || '',
+    z_interface_name: port.z_interface_name || '',
+    z_odf_frame_id: port.z_odf_frame_id || '',
+    z_odf_port_code: port.z_odf_port_code || '',
+    z_peer_label: port.z_peer_label || '',
+    cable_tag: port.cable_tag || '',
+    circuit_id: port.circuit_id || '',
+    attenuation_db: port.attenuation_db ?? undefined,
+    remarks: port.remarks || '',
+    pair_next: false,
+  }
+  bindDialog.visible = true
+  searchBindDevices('')
+  if (bindDialog.form.a_device_id) loadBindInterfaces('a', bindDialog.form.a_device_id)
+  if (bindDialog.form.z_device_id) loadBindInterfaces('z', bindDialog.form.z_device_id)
+}
+
+async function savePortBind() {
+  const frameId = detail.frame?.id
+  if (!frameId) return
+  const form = bindDialog.form
+  const payload = {
+    ...form,
+    attenuation_db: form.attenuation_db === '' || form.attenuation_db == null
+      ? null
+      : Number(form.attenuation_db),
+  }
+  if (payload.z_endpoint_type !== 'device') {
+    payload.z_device_id = ''
+    payload.z_device_name = ''
+    payload.z_interface_name = ''
+  }
+  if (payload.z_endpoint_type !== 'odf') {
+    payload.z_odf_frame_id = ''
+    payload.z_odf_port_code = ''
+  }
+  if (payload.z_endpoint_type !== 'other') payload.z_peer_label = ''
+  bindDialog.saving = true
+  try {
+    await upsertOdfPort(frameId, payload)
+    ElMessage.success('端子已登记')
+    bindDialog.visible = false
+    await Promise.all([openDetail({ id: frameId }), loadStats()])
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '登记端子失败'))
+  } finally {
+    bindDialog.saving = false
+  }
+}
+
+async function releasePort() {
+  const frameId = detail.frame?.id
+  if (!frameId || !bindDialog.form) return
+  try {
+    await ElMessageBox.confirm('释放后该端子的 A/Z 端绑定信息将被清空，是否继续？', '释放端子', { type: 'warning' })
+  } catch {
+    return
+  }
+  bindDialog.releasing = true
+  try {
+    await upsertOdfPort(frameId, {
+      tray_no: bindDialog.form.tray_no,
+      port_no: bindDialog.form.port_no,
+      status: 'idle',
+    })
+    ElMessage.success('端子已释放')
+    bindDialog.visible = false
+    await Promise.all([openDetail({ id: frameId }), loadStats()])
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '释放端子失败'))
+  } finally {
+    bindDialog.releasing = false
+  }
+}
+
+function openTrace(keyword = '') {
+  traceDialog.keyword = keyword
+  traceDialog.items = []
+  traceDialog.visible = true
+}
+
+async function runTrace() {
+  const keyword = String(traceDialog.keyword || '').trim()
+  if (!keyword) return ElMessage.warning('请输入查询条件')
+  traceDialog.loading = true
+  try {
+    const data = await traceOdfLinks({ q: keyword, limit: 200 })
+    traceDialog.items = data?.items || []
+    if (!traceDialog.items.length) ElMessage.info('未找到匹配的端子链路')
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '链路追踪失败'))
+  } finally {
+    traceDialog.loading = false
+  }
 }
 
 async function loadFrames() {
@@ -419,6 +751,21 @@ onMounted(async () => {
 .netops-port--fault {
   background: var(--el-color-danger-light-7);
   color: var(--el-color-danger-dark-2);
+}
+
+.netops-port--action {
+  cursor: pointer;
+}
+
+.netops-port--action:hover {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 1px;
+}
+
+.trace-toolbar {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
 }
 
 .netops-pagination {

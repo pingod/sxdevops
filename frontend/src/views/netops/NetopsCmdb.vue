@@ -297,23 +297,84 @@
       </template>
     </el-dialog>
 
-    <el-drawer v-model="rackLayout.visible" :title="`机架布局 · ${rackLayout.rack?.name || ''}`" size="55%">
+    <el-drawer v-model="rackLayout.visible" :title="`机架布局 · ${rackLayout.rack?.name || ''}`" size="72%">
       <div v-loading="rackLayout.loading">
-        <el-descriptions :column="3" border size="small">
+        <el-descriptions :column="4" border size="small">
           <el-descriptions-item label="站点">{{ rackLayout.rack?.site_name || '-' }}</el-descriptions-item>
           <el-descriptions-item label="位置">{{ [rackLayout.rack?.floor, rackLayout.rack?.room, rackLayout.rack?.row].filter(Boolean).join(' / ') || '-' }}</el-descriptions-item>
           <el-descriptions-item label="U 数">{{ rackLayout.rack?.total_u || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="占用 / 可用">{{ rackLayout.rack?.total_used || 0 }} / {{ rackLayout.rack?.available_u || 0 }} U</el-descriptions-item>
+          <el-descriptions-item label="功率占用">{{ rackLayout.rack?.power_used_watts || 0 }} W</el-descriptions-item>
+          <el-descriptions-item label="功率上限">{{ rackLayout.rack?.power_capacity_watts || '-' }} W</el-descriptions-item>
+          <el-descriptions-item label="数据质量">{{ qualityLabel(rackLayout.rack?.data_quality?.status) }}</el-descriptions-item>
+          <el-descriptions-item label="布局版本">{{ rackLayout.rack?.meta?.layout_revision ?? '-' }}</el-descriptions-item>
         </el-descriptions>
+
         <div class="netops-drawer-toolbar">
-          <span class="netops-drawer-title netops-drawer-title--inline">机架设备</span>
+          <span class="netops-drawer-title netops-drawer-title--inline">U 位视图</span>
+          <span class="netops-device-sub">拖动设备到目标 U 位即可调整安装位置</span>
           <div class="netops-drawer-toolbar-spacer" />
+          <el-button v-if="canManage" size="small" @click="openBatchDialog">批量上架</el-button>
           <el-button v-if="canManage" type="primary" size="small" @click="openInstallDialog">上架设备</el-button>
         </div>
+
+        <div class="rack-u-grid">
+          <div v-for="row in rackRows" :key="row.u" class="rack-u-row">
+            <span class="rack-u-label">U{{ row.u }}</span>
+            <div
+              v-for="face in ['front', 'rear']"
+              :key="face"
+              class="rack-u-cell"
+              :class="{
+                'rack-u-cell--hover': dragHover === `${face}-${row.u}`,
+                'rack-u-cell--busy': row[face].length,
+              }"
+              @dragover.prevent="dragHover = `${face}-${row.u}`"
+              @dragleave="dragHover = ''"
+              @drop.prevent="dropDevice(row, face)"
+            >
+              <div
+                v-for="dev in row[face]"
+                :key="`${dev.id}-${row.u}`"
+                class="rack-device-chip"
+                :class="{ 'rack-device-chip--draggable': canManage, 'rack-device-chip--continues': Number(dev.start_u) !== row.u }"
+                :draggable="canManage"
+                @dragstart="onDragStart(dev)"
+                @dragend="onDragEnd"
+                @click="openPorts(dev)"
+              >
+                <template v-if="Number(dev.start_u) === row.u">
+                  {{ dev.name }}
+                  <span v-if="Number(dev.height_u) > 1" class="rack-device-chip-sub">{{ dev.height_u }}U</span>
+                </template>
+                <template v-else>↕</template>
+              </div>
+              <span v-if="!row[face].length" class="rack-u-empty">{{ face === 'front' ? '前' : '后' }}</span>
+            </div>
+          </div>
+        </div>
+        <el-empty v-if="!rackRows.length" description="机架未设置 U 数" :image-size="70" />
+
+        <template v-if="nonUDevices.length">
+          <h4 class="netops-drawer-title">非 U 位设备</h4>
+          <div class="rack-non-u">
+            <el-tag v-for="dev in nonUDevices" :key="dev.id" size="small" type="info">
+              {{ dev.name }} · {{ dev.mount_kind || 'unknown' }}
+            </el-tag>
+          </div>
+        </template>
+
+        <h4 class="netops-drawer-title">机架设备</h4>
         <el-table :data="rackLayout.devices" size="small" stripe>
           <el-table-column prop="name" label="设备" min-width="180" />
           <el-table-column prop="start_u" label="起始 U" width="90" />
           <el-table-column prop="height_u" label="高度" width="80" />
           <el-table-column prop="position" label="安装面" width="100" />
+          <el-table-column label="端口" width="90">
+            <template #default="{ row }">
+              <el-button link type="primary" size="small" @click="openPorts(row)">档案</el-button>
+            </template>
+          </el-table-column>
           <el-table-column prop="asset_id" label="资产 ID" min-width="150" />
           <el-table-column v-if="canManage" label="操作" width="90" fixed="right">
             <template #default="{ row }">
@@ -324,6 +385,93 @@
         </el-table>
       </div>
     </el-drawer>
+
+    <el-dialog v-model="batchDialog.visible" title="批量上架" width="920px">
+      <el-alert
+        v-if="batchDialog.errors.length"
+        type="error"
+        :closable="false"
+        show-icon
+        title="批量操作未执行"
+        style="margin-bottom: 12px"
+      >
+        <div v-for="item in batchDialog.errors" :key="`${item.index}-${item.error}`">
+          第 {{ item.index }} 条：{{ item.error }}{{ item.details?.message ? ` · ${item.details.message}` : '' }}
+        </div>
+      </el-alert>
+      <el-table :data="batchDialog.rows" size="small" stripe>
+        <el-table-column label="#" width="45">
+          <template #default="{ $index }">{{ $index + 1 }}</template>
+        </el-table-column>
+        <el-table-column label="设备名称" min-width="140">
+          <template #default="{ row }"><el-input v-model="row.name" placeholder="设备名称" /></template>
+        </el-table-column>
+        <el-table-column label="设备类型" min-width="170">
+          <template #default="{ row }">
+            <el-select v-model="row.device_type_id" filterable style="width: 100%" placeholder="选择类型">
+              <el-option v-for="item in deviceTypes" :key="item.id" :label="`${item.vendor || ''} ${item.model || ''}`.trim() || item.id" :value="item.id" />
+            </el-select>
+          </template>
+        </el-table-column>
+        <el-table-column label="起始 U" width="100">
+          <template #default="{ row }"><el-input-number v-model="row.start_u" :min="1" :max="rackLayout.rack?.total_u || 100" controls-position="right" style="width: 100%" /></template>
+        </el-table-column>
+        <el-table-column label="高度" width="90">
+          <template #default="{ row }"><el-input-number v-model="row.height_u" :min="1" :max="20" controls-position="right" style="width: 100%" /></template>
+        </el-table-column>
+        <el-table-column label="安装面" width="100">
+          <template #default="{ row }">
+            <el-select v-model="row.position" style="width: 100%">
+              <el-option label="前面" value="front" />
+              <el-option label="后面" value="rear" />
+            </el-select>
+          </template>
+        </el-table-column>
+        <el-table-column label="资产 ID" min-width="150">
+          <template #default="{ row }"><el-input v-model="row.asset_id" placeholder="用于幂等去重" /></template>
+        </el-table-column>
+        <el-table-column label="" width="60">
+          <template #default="{ $index }">
+            <el-button link type="danger" :disabled="batchDialog.rows.length <= 1" @click="batchDialog.rows.splice($index, 1)">移除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-button link type="primary" style="margin-top: 8px" @click="addBatchRow">+ 添加一行</el-button>
+      <template #footer>
+        <el-checkbox v-model="batchDialog.dryRun" style="margin-right: 12px">仅校验（不落库）</el-checkbox>
+        <el-button @click="batchDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="batchDialog.saving" @click="submitBatch">执行</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="portDialog.visible" :title="`端口档案 · ${portDialog.device?.name || ''}`" width="820px">
+      <div v-loading="portDialog.loading">
+        <el-descriptions :column="4" border size="small">
+          <el-descriptions-item label="端口总数">{{ portDialog.profile?.total_ports || 0 }}</el-descriptions-item>
+          <el-descriptions-item label="在线">{{ portDialog.profile?.up_count || 0 }}</el-descriptions-item>
+          <el-descriptions-item label="离线">{{ portDialog.profile?.down_count || 0 }}</el-descriptions-item>
+          <el-descriptions-item label="采样时间">{{ portDialog.profile?.sampled_at || '-' }}</el-descriptions-item>
+        </el-descriptions>
+        <el-table :data="portDialog.profile?.ports || []" size="small" stripe max-height="420" style="margin-top: 12px">
+          <el-table-column prop="name" label="接口" min-width="170" />
+          <el-table-column prop="short_name" label="简称" width="110" />
+          <el-table-column prop="port_type" label="类型" width="90" />
+          <el-table-column label="速率" width="100">
+            <template #default="{ row }">{{ row.speed_mbps ? `${row.speed_mbps} Mbps` : '-' }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="80">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.oper_status === 'up' ? 'success' : 'info'">{{ row.oper_status }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="入 / 出" width="150">
+            <template #default="{ row }">{{ formatBps(row.in_bps) }} / {{ formatBps(row.out_bps) }}</template>
+          </el-table-column>
+          <el-table-column prop="description" label="描述" min-width="160" />
+          <template #empty><el-empty description="暂无接口观测数据" :image-size="70" /></template>
+        </el-table>
+      </div>
+    </el-dialog>
 
     <el-dialog v-model="vlanDialog.visible" :title="vlanDialog.id ? '编辑 VLAN' : '新建 VLAN'" width="520px">
       <el-form label-width="90px">
@@ -424,6 +572,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { OfficeBuilding } from '@element-plus/icons-vue'
 import {
+  batchRackDevices,
   createCmdbDeviceType,
   createCmdbRack,
   createCmdbSite,
@@ -437,6 +586,7 @@ import {
   deleteCmdbVrf,
   deleteRackDevice,
   getCmdbRackLayout,
+  getRackDevicePorts,
   listCmdbDeviceTypes,
   listCmdbRacks,
   listCmdbSites,
@@ -447,6 +597,8 @@ import {
   updateCmdbSite,
   updateCmdbVlan,
   updateCmdbVrf,
+  updateRackDevice,
+  validateRackPlacement,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
 
@@ -485,9 +637,47 @@ const vrfDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const deviceTypeDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const installDialog = reactive({ visible: false, saving: false, form: {} })
 const rackLayout = reactive({ visible: false, loading: false, rack: null, devices: [] })
+const dragDeviceId = ref('')
+const dragHover = ref('')
+const batchDialog = reactive({ visible: false, saving: false, dryRun: false, errors: [], rows: [] })
+const portDialog = reactive({ visible: false, loading: false, device: null, profile: null })
+
+const rackRows = computed(() => {
+  const total = Number(rackLayout.rack?.total_u) || 0
+  const devices = (rackLayout.devices || []).filter(
+    (item) => (item.mount_kind || 'u_mount') === 'u_mount' && item.start_u,
+  )
+  const rows = []
+  for (let u = total; u >= 1; u -= 1) {
+    const cover = (face) => devices.filter((item) => {
+      const position = item.position === 'rear' ? 'rear' : 'front'
+      const start = Number(item.start_u)
+      const height = Math.max(1, Number(item.height_u) || 1)
+      return position === face && start <= u && u < start + height
+    })
+    rows.push({ u, front: cover('front'), rear: cover('rear') })
+  }
+  return rows
+})
+
+const nonUDevices = computed(() => (rackLayout.devices || []).filter(
+  (item) => (item.mount_kind || 'u_mount') !== 'u_mount',
+))
 
 function errorMessage(error, fallback) {
   return error?.response?.data?.detail || fallback
+}
+
+function qualityLabel(value) {
+  return { complete: '完整', partial: '部分缺失', invalid: '存在冲突', empty: '空机架' }[value] || value || '-'
+}
+
+function formatBps(value) {
+  const number = Number(value) || 0
+  if (number >= 1e9) return `${(number / 1e9).toFixed(2)} Gbps`
+  if (number >= 1e6) return `${(number / 1e6).toFixed(1)} Mbps`
+  if (number >= 1e3) return `${(number / 1e3).toFixed(1)} Kbps`
+  return `${number} bps`
 }
 
 function healthLabel(value) {
@@ -757,6 +947,119 @@ async function saveInstall() {
   }
 }
 
+function onDragStart(device) {
+  if (!canManage.value) return
+  dragDeviceId.value = device.id
+}
+
+function onDragEnd() {
+  dragDeviceId.value = ''
+  dragHover.value = ''
+}
+
+async function dropDevice(row, face) {
+  dragHover.value = ''
+  const deviceId = dragDeviceId.value
+  dragDeviceId.value = ''
+  if (!deviceId || !canManage.value) return
+  const device = (rackLayout.devices || []).find((item) => item.id === deviceId)
+  if (!device) return
+  if (Number(device.start_u) === row.u && (device.position || 'front') === face) return
+  try {
+    const check = await validateRackPlacement({
+      rack_id: rackLayout.rackId,
+      device_type_id: device.device_type_id,
+      start_u: row.u,
+      position: face,
+      height_u: device.height_u,
+      asset_id: device.asset_id || '',
+      exclude_device_id: device.id,
+    })
+    if (check?.valid === false) {
+      ElMessage.warning((check.errors || []).join('；') || '目标位置存在冲突')
+      return
+    }
+    await updateRackDevice(device.id, { start_u: row.u, position: face })
+    ElMessage.success(`${device.name} 已移动到 U${row.u}`)
+    await Promise.all([loadRackLayout(), loadRacks()])
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '调整设备位置失败'))
+  }
+}
+
+function batchBlankRow() {
+  return {
+    name: '',
+    device_type_id: deviceTypes.value[0]?.id || '',
+    start_u: 1,
+    height_u: 1,
+    position: 'front',
+    asset_id: '',
+  }
+}
+
+async function openBatchDialog() {
+  await ensureDeviceTypes()
+  batchDialog.rows = [batchBlankRow()]
+  batchDialog.errors = []
+  batchDialog.dryRun = false
+  batchDialog.visible = true
+}
+
+function addBatchRow() {
+  batchDialog.rows.push(batchBlankRow())
+}
+
+async function submitBatch() {
+  const items = batchDialog.rows
+    .filter((row) => String(row.name || '').trim() && row.device_type_id)
+    .map((row) => ({
+      action: 'install',
+      rack_id: rackLayout.rackId,
+      name: String(row.name).trim(),
+      device_type_id: row.device_type_id,
+      start_u: row.start_u,
+      height_u: row.height_u,
+      position: row.position,
+      asset_id: String(row.asset_id || '').trim(),
+      placement_source: 'manual',
+    }))
+  if (!items.length) return ElMessage.warning('请至少填写一条设备名称与类型')
+  batchDialog.saving = true
+  batchDialog.errors = []
+  try {
+    const data = await batchRackDevices({ items, dry_run: batchDialog.dryRun })
+    if (batchDialog.dryRun) {
+      ElMessage.success(`校验通过，共 ${data?.items?.length || 0} 条，未写入数据库`)
+    } else {
+      ElMessage.success(`已处理 ${data?.items?.length || 0} 条机架操作`)
+      batchDialog.visible = false
+      await Promise.all([loadRackLayout(), loadRacks()])
+    }
+  } catch (error) {
+    const payload = error?.response?.data || {}
+    batchDialog.errors = payload.errors || []
+    ElMessage.error(payload.detail || '批量上架失败')
+  } finally {
+    batchDialog.saving = false
+  }
+}
+
+async function openPorts(device) {
+  portDialog.visible = true
+  portDialog.loading = true
+  portDialog.device = device
+  portDialog.profile = null
+  try {
+    const data = await getRackDevicePorts(device.id)
+    portDialog.profile = data?.profile || null
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载端口档案失败'))
+  } finally {
+    portDialog.loading = false
+  }
+}
+
 async function removeRackDevice(row) {
   try {
     await ElMessageBox.confirm(`确认将设备「${row.name}」下架？`, '下架设备', { type: 'warning' })
@@ -954,5 +1257,87 @@ onMounted(async () => {
   display: flex;
   justify-content: flex-end;
   margin-top: 12px;
+}
+
+.rack-u-grid {
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  max-height: 420px;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.rack-u-row {
+  align-items: stretch;
+  display: grid;
+  gap: 6px;
+  grid-template-columns: 44px 1fr 1fr;
+  margin-bottom: 4px;
+}
+
+.rack-u-label {
+  align-items: center;
+  color: var(--el-text-color-secondary);
+  display: flex;
+  font-size: 12px;
+  justify-content: flex-end;
+  padding-right: 4px;
+}
+
+.rack-u-cell {
+  align-items: center;
+  background: var(--el-fill-color-lighter);
+  border: 1px dashed var(--el-border-color-lighter);
+  border-radius: 4px;
+  display: flex;
+  gap: 4px;
+  min-height: 24px;
+  padding: 2px 4px;
+}
+
+.rack-u-cell--busy {
+  background: var(--el-fill-color-light);
+  border-style: solid;
+}
+
+.rack-u-cell--hover {
+  background: var(--el-color-primary-light-9);
+  border-color: var(--el-color-primary);
+}
+
+.rack-u-empty {
+  color: var(--el-text-color-placeholder);
+  font-size: 11px;
+}
+
+.rack-device-chip {
+  background: var(--el-color-primary-light-8);
+  border-radius: 4px;
+  color: var(--el-color-primary-dark-2);
+  cursor: pointer;
+  font-size: 12px;
+  overflow: hidden;
+  padding: 1px 6px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rack-device-chip--draggable {
+  cursor: grab;
+}
+
+.rack-device-chip--continues {
+  opacity: 0.55;
+}
+
+.rack-device-chip-sub {
+  color: var(--el-text-color-secondary);
+  margin-left: 4px;
+}
+
+.rack-non-u {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 </style>

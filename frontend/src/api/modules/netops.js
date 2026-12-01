@@ -304,6 +304,9 @@ export const listRackDevices = (params = {}) => request.get('/netops/cmdb-rack-d
 export const createRackDevice = (data) => request.post('/netops/cmdb-rack-devices/', data)
 export const updateRackDevice = (id, data) => request.put(`/netops/cmdb-rack-devices/${id}/`, data)
 export const deleteRackDevice = (id) => request.delete(`/netops/cmdb-rack-devices/${id}/`)
+export const getRackDevicePorts = (id) => request.get(`/netops/cmdb-rack-devices/${id}/ports/`)
+export const validateRackPlacement = (data) => request.post('/netops/cmdb-rack-devices/validate/', data)
+export const batchRackDevices = (data) => request.post('/netops/cmdb-rack-devices/batch/', data)
 
 export const listOdfFrames = (params = {}) => request.get('/netops/cmdb-odf/', { params })
 export const getOdfFrame = (id) => request.get(`/netops/cmdb-odf/${id}/`)
@@ -311,6 +314,10 @@ export const getOdfStats = () => request.get('/netops/cmdb-odf/stats/')
 export const createOdfFrame = (data) => request.post('/netops/cmdb-odf/', data)
 export const updateOdfFrame = (id, data) => request.put(`/netops/cmdb-odf/${id}/`, data)
 export const deleteOdfFrame = (id, params = {}) => request.delete(`/netops/cmdb-odf/${id}/`, { params })
+export const traceOdfLinks = (params = {}) => request.get('/netops/cmdb-odf/trace/', { params })
+export const listOdfBindableDevices = (params = {}) => request.get('/netops/cmdb-odf/bindable-devices/', { params })
+export const listOdfDeviceInterfaces = (params = {}) => request.get('/netops/cmdb-odf/device-interfaces/', { params })
+export const upsertOdfPort = (id, data) => request.post(`/netops/cmdb-odf/${id}/ports/`, data)
 
 // Wave 5：作业中心
 export const listAutomationJobs = (params = {}) => request.get('/netops/automation/jobs/', { params })

@@ -39,9 +39,9 @@ RACK_DEVICE_CREATE_FIELDS = (
     'placement_source', 'dimension_status', 'location_note', 'model_key',
 )
 RACK_DEVICE_UPDATE_FIELDS = (
-    'name', 'start_u', 'position', 'status', 'serial_number', 'asset_id',
-    'mount_kind', 'height_u', 'placement_status', 'placement_source',
-    'dimension_status', 'location_note', 'model_key',
+    'name', 'rack_id', 'device_type_id', 'start_u', 'position', 'status',
+    'serial_number', 'asset_id', 'mount_kind', 'height_u', 'placement_status',
+    'placement_source', 'dimension_status', 'location_note', 'model_key',
 )
 
 ODF_FRAME_FIELDS = (
@@ -52,6 +52,13 @@ ODF_FRAME_FIELDS = (
 ODF_FRAME_UPDATE_FIELDS = (
     'name', 'site_id', 'frame_code', 'vendor', 'model', 'floor', 'room', 'row',
     'rack_id', 'connector_type', 'fiber_mode', 'status', 'remarks',
+)
+ODF_PORT_FIELDS = (
+    'tray_no', 'port_no', 'status', 'fiber_type', 'connector_type',
+    'a_device_id', 'a_device_name', 'a_interface_name', 'a_rack_name',
+    'z_endpoint_type', 'z_device_id', 'z_device_name', 'z_interface_name',
+    'z_odf_frame_id', 'z_odf_port_code', 'z_peer_label', 'cable_tag',
+    'circuit_id', 'attenuation_db', 'remarks', 'pair_next',
 )
 
 PREFIX_CREATE_FIELDS = (

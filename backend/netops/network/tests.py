@@ -10,7 +10,7 @@ from rest_framework.test import APIRequestFactory
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
-from netops.network import services
+from netops.network import rack_ops_service, services
 from netops.network.urls import router
 from netops.network.views import SubnetViewSet
 
@@ -95,6 +95,50 @@ class PayloadHelperTests(SimpleTestCase):
         self.assertFalse(services.as_bool('0'))
         self.assertFalse(services.as_bool(None))
         self.assertTrue(services.as_bool(None, default=True))
+
+
+class RackBatchTests(SimpleTestCase):
+    def test_normalize_requires_items(self):
+        with self.assertRaisesRegex(ValueError, '非空数组'):
+            rack_ops_service.normalize_batch_items({'items': []})
+
+    def test_normalize_rejects_unknown_action(self):
+        with self.assertRaisesRegex(ValueError, '不支持'):
+            rack_ops_service.normalize_batch_items({'items': [{'action': 'drop'}]})
+
+    def test_normalize_keeps_whitelisted_fields(self):
+        items = rack_ops_service.normalize_batch_items({
+            'items': [{'action': 'install', 'name': 'sw1', 'rack_id': 'r1',
+                       'device_type_id': 't1', 'start_u': 10, 'unknown': 'x'}],
+        })
+        self.assertEqual(items[0]['_index'], 1)
+        self.assertEqual(items[0]['name'], 'sw1')
+        self.assertNotIn('unknown', items[0])
+
+    def test_same_placement_is_idempotent(self):
+        existing = {'rack_id': 'r1', 'device_type_id': 't1', 'start_u': 10,
+                    'position': 'front', 'mount_kind': 'u_mount', 'height_u': 2,
+                    'name': 'sw1'}
+        self.assertTrue(rack_ops_service._same_placement(
+            existing, {'rack_id': 'r1', 'start_u': 10, 'position': 'front'},
+        ))
+        self.assertFalse(rack_ops_service._same_placement(
+            existing, {'rack_id': 'r1', 'start_u': 12},
+        ))
+
+
+class RackOpsRouteTests(SimpleTestCase):
+    def test_batch_route_is_reversible(self):
+        url = reverse('netops-cmdb-rack-device-batch')
+        self.assertEqual(url, '/api/netops/cmdb-rack-devices/batch/')
+
+    def test_ports_route_is_reversible(self):
+        url = reverse('netops-cmdb-rack-device-ports', kwargs={'pk': 'rd-1'})
+        self.assertEqual(url, '/api/netops/cmdb-rack-devices/rd-1/ports/')
+
+    def test_odf_ports_route_is_reversible(self):
+        url = reverse('netops-cmdb-odf-ports', kwargs={'pk': 'frame-1'})
+        self.assertEqual(url, '/api/netops/cmdb-odf/frame-1/ports/')
 
 
 class FakeCursor:
