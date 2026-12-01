@@ -32,7 +32,7 @@
       <div class="section-toolbar">
         <div class="toolbar-head">
           <span class="toolbar-title">模板中心</span>
-          <span class="toolbar-desc">模板参数由 Jinja2 变量自动推断；渲染结果仅用于预览，不会下发到设备。</span>
+          <span class="toolbar-desc">模板参数由 Jinja2 变量自动推断；已发布模板可预览渲染或直接下发到设备。</span>
         </div>
         <div class="workbench-card-actions">
           <el-button :loading="loading" @click="load">
@@ -97,6 +97,13 @@
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openDetail(row)">详情</el-button>
             <el-button v-if="canManage" link type="primary" size="small" @click="openRender(row)">渲染</el-button>
+            <el-button
+              v-if="canManage && row.status === 'published'"
+              link
+              type="danger"
+              size="small"
+              @click="openPush(row)"
+            >下发</el-button>
             <el-dropdown v-if="lifecycleActions(row).length" trigger="click" @command="(command) => handleLifecycle(command, row)">
               <el-button link type="primary" size="small">
                 更多<el-icon class="el-icon--right"><ArrowDown /></el-icon>
@@ -266,6 +273,132 @@
       </div>
     </el-dialog>
 
+    <el-dialog v-model="pushVisible" :title="`配置下发 · ${pushTemplate?.name || ''}`" width="980px" destroy-on-close>
+      <el-alert
+        type="warning"
+        :closable="false"
+        show-icon
+        title="直接下发会在目标设备上以配置模式执行渲染后的命令；请核对参数与设备范围，并确认模板已发布。"
+        style="margin-bottom: 12px"
+      />
+      <div class="netops-detail-meta">
+        <el-tag size="small" type="success">已发布</el-tag>
+        <el-tag size="small" :type="riskTagType(pushTemplate?.risk_level)">风险 {{ riskLabel(pushTemplate?.risk_level) }}</el-tag>
+        <span>{{ pushTemplate?.vendor || '-' }} / {{ pushTemplate?.platform_family || '-' }}</span>
+        <span>版本 {{ pushTemplate?.current_version || '-' }}</span>
+      </div>
+      <el-alert
+        v-if="pushHasSecret"
+        type="error"
+        :closable="false"
+        show-icon
+        title="该模板包含敏感参数，渲染结果会脱敏，不能直接下发；请改用 Playbook 或受控凭据流程。"
+        style="margin-bottom: 12px"
+      />
+      <el-form label-width="110px">
+        <el-form-item label="目标设备">
+          <el-select
+            v-model="pushDeviceIds"
+            multiple
+            filterable
+            remote
+            reserve-keyword
+            :remote-method="searchPushDevices"
+            :loading="pushDevicesLoading"
+            :multiple-limit="20"
+            placeholder="搜索主机名 / IP，最多 20 台"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="device in pushDevices"
+              :key="device.id"
+              :label="`${device.hostname || device.id}（${device.ip_address || '-'}）`"
+              :value="device.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-for="field in pushSchema" :key="field.name" :label="field.label || field.name">
+          <el-switch v-if="field.type === 'boolean'" v-model="pushValues[field.name]" />
+          <el-input-number
+            v-else-if="field.type === 'integer' || field.type === 'vlan_id' || field.type === 'asn'"
+            v-model="pushValues[field.name]"
+            :min="field.validation_rules?.min ?? 0"
+            :max="field.validation_rules?.max ?? 2147483647"
+            controls-position="right"
+            style="width: 100%"
+          />
+          <el-select v-else-if="field.options?.length" v-model="pushValues[field.name]" style="width: 100%">
+            <el-option v-for="option in field.options" :key="option.value ?? option" :label="option.label ?? option" :value="option.value ?? option" />
+          </el-select>
+          <el-input
+            v-else
+            v-model="pushValues[field.name]"
+            :type="field.allow_multiline || field.type === 'command_block' ? 'textarea' : 'text'"
+            :rows="field.allow_multiline || field.type === 'command_block' ? 3 : undefined"
+            :placeholder="field.placeholder || ''"
+          />
+          <div v-if="field.description" class="netops-field-desc">{{ field.description }}</div>
+        </el-form-item>
+        <el-form-item label="保存配置">
+          <el-checkbox v-model="pushSave">下发后保存启动配置</el-checkbox>
+        </el-form-item>
+        <el-form-item label="风险确认">
+          <el-checkbox v-model="pushConfirm">我确认在所选设备执行渲染后的配置命令</el-checkbox>
+        </el-form-item>
+      </el-form>
+      <div class="netops-push-actions">
+        <el-button
+          type="danger"
+          :loading="pushing"
+          :disabled="!pushConfirm || !pushDeviceIds.length || pushHasSecret"
+          @click="runPush"
+        >执行下发</el-button>
+        <span class="netops-form-hint">单次最多 20 台；逐台独立连接，单台失败不影响其余设备。</span>
+      </div>
+      <template v-if="pushResult.items?.length">
+        <div class="netops-section-title">本次结果</div>
+        <el-table :data="pushResult.items" size="small" stripe>
+          <el-table-column prop="hostname" label="设备" min-width="150" />
+          <el-table-column label="状态" width="90">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.status === 'success' ? 'success' : 'danger'">
+                {{ row.status === 'success' ? '成功' : '失败' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="已保存" width="80">
+            <template #default="{ row }">{{ row.saved ? '是' : '否' }}</template>
+          </el-table-column>
+          <el-table-column prop="error" label="错误" min-width="200" />
+        </el-table>
+      </template>
+      <div class="netops-section-title">最近下发记录</div>
+      <el-table v-loading="pushRunsLoading" :data="pushRuns" size="small" stripe max-height="240">
+        <el-table-column prop="hostname" label="设备" min-width="150" />
+        <el-table-column prop="template_version" label="版本" width="90" />
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.status === 'success' ? 'success' : (row.status === 'running' ? 'warning' : 'danger')">
+              {{ row.status === 'success' ? '成功' : (row.status === 'running' ? '执行中' : '失败') }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="保存" width="70">
+          <template #default="{ row }">{{ row.saved ? '是' : '否' }}</template>
+        </el-table-column>
+        <el-table-column prop="error" label="错误" min-width="180" />
+        <el-table-column label="操作人" width="110">
+          <template #default="{ row }">{{ row.created_by || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="时间" width="170">
+          <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="暂无下发记录" :image-size="60" />
+        </template>
+      </el-table>
+    </el-dialog>
+
     <el-dialog v-model="reviewVisible" :title="`模板审批 · ${reviewTarget?.name || ''}`" width="560px" destroy-on-close>
       <el-form label-width="90px">
         <el-form-item label="审批结论">
@@ -345,8 +478,11 @@ import {
   deleteConfigTemplate,
   getConfigTemplate,
   listConfigTemplates,
+  listConfigTemplatePushRuns,
   listConfigTemplateVersions,
+  listDevices,
   publishConfigTemplate,
+  pushConfigTemplate,
   renderConfigTemplate,
   reviewConfigTemplate,
   submitConfigTemplate,
@@ -387,6 +523,19 @@ const renderTemplateData = ref(null)
 const renderValues = ref({})
 const renderResult = ref({})
 
+const pushVisible = ref(false)
+const pushing = ref(false)
+const pushTemplate = ref(null)
+const pushValues = ref({})
+const pushDeviceIds = ref([])
+const pushDevices = ref([])
+const pushDevicesLoading = ref(false)
+const pushSave = ref(false)
+const pushConfirm = ref(false)
+const pushResult = ref({})
+const pushRuns = ref([])
+const pushRunsLoading = ref(false)
+
 const reviewVisible = ref(false)
 const reviewing = ref(false)
 const reviewTarget = ref(null)
@@ -419,6 +568,10 @@ const averageQuality = computed(() => {
 const vendors = computed(() => [...new Set(rows.value.map((row) => row.vendor).filter(Boolean))])
 const categories = computed(() => [...new Set(rows.value.map((row) => row.category).filter(Boolean))])
 const renderSchema = computed(() => renderTemplateData.value?.variable_schema || [])
+const pushSchema = computed(() => pushTemplate.value?.variable_schema || [])
+const pushHasSecret = computed(() =>
+  pushSchema.value.some((field) => field.is_secret || ['password', 'secret'].includes(String(field.type || '').toLowerCase())),
+)
 
 function isOfficial(row) {
   return Boolean(row?.is_official) || row?.source_type === 'official'
@@ -730,7 +883,7 @@ async function openDetail(row) {
   }
 }
 
-function resetRenderValues(template) {
+function resetParameterValues(template, target) {
   const values = { ...(template.example_values || {}) }
   for (const field of template.variable_schema || []) {
     if (values[field.name] === undefined && field.default_value !== undefined && field.default_value !== null) {
@@ -742,7 +895,69 @@ function resetRenderValues(template) {
       else values[field.name] = ''
     }
   }
-  renderValues.value = values
+  target.value = values
+}
+
+function resetRenderValues(template) {
+  resetParameterValues(template, renderValues)
+}
+
+async function searchPushDevices(keyword = '') {
+  pushDevicesLoading.value = true
+  try {
+    const data = await listDevices({ search: keyword, page_size: 50 })
+    pushDevices.value = data?.items || []
+  } finally {
+    pushDevicesLoading.value = false
+  }
+}
+
+async function loadPushRuns(templateId) {
+  pushRunsLoading.value = true
+  try {
+    const data = await listConfigTemplatePushRuns(templateId, { limit: 50 })
+    pushRuns.value = data?.items || []
+  } finally {
+    pushRunsLoading.value = false
+  }
+}
+
+async function openPush(row) {
+  pushVisible.value = true
+  pushResult.value = {}
+  pushDeviceIds.value = []
+  pushSave.value = false
+  pushConfirm.value = false
+  const template = await getConfigTemplate(row.id)
+  pushTemplate.value = template
+  resetParameterValues(template, pushValues)
+  await Promise.all([searchPushDevices(''), loadPushRuns(row.id)])
+}
+
+async function runPush() {
+  if (!pushTemplate.value || !pushConfirm.value || !pushDeviceIds.value.length) return
+  if (pushHasSecret.value) {
+    ElMessage.error('包含敏感参数的模板不支持直接下发')
+    return
+  }
+  pushing.value = true
+  try {
+    const result = await pushConfigTemplate(pushTemplate.value.id, {
+      device_ids: pushDeviceIds.value,
+      parameters: pushValues.value,
+      save: pushSave.value,
+      confirm: true,
+    })
+    pushResult.value = result
+    if (result.failed) {
+      ElMessage.warning(`下发完成：成功 ${result.succeeded || 0} 台，失败 ${result.failed} 台`)
+    } else {
+      ElMessage.success(`下发成功 ${result.succeeded || 0} 台`)
+    }
+    await loadPushRuns(pushTemplate.value.id)
+  } finally {
+    pushing.value = false
+  }
 }
 
 async function openRender(row) {
@@ -776,6 +991,18 @@ onMounted(load)
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.netops-push-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.netops-form-hint {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 
 .netops-template-name {

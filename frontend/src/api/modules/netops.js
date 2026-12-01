@@ -102,6 +102,8 @@ export const deleteConfigTemplate = (id) => request.delete(`/netops/config-templ
 export const validateConfigTemplate = (data) => request.post('/netops/config-templates/validate/', data)
 export const validateConfigTemplateParameters = (id, data) => request.post(`/netops/config-templates/${id}/validate-parameters/`, data)
 export const renderConfigTemplate = (id, data) => request.post(`/netops/config-templates/${id}/render/`, data)
+export const pushConfigTemplate = (id, data) => request.post(`/netops/config-templates/${id}/push/`, data)
+export const listConfigTemplatePushRuns = (id, params = {}) => request.get(`/netops/config-templates/${id}/push-runs/`, { params })
 export const listConfigTemplateVersions = (id) => request.get(`/netops/config-templates/${id}/versions/`)
 export const createConfigTemplateVersion = (id, data = {}) => request.post(`/netops/config-templates/${id}/versions/`, data)
 export const getConfigTemplateVersion = (id, version) => request.get(`/netops/config-templates/${id}/versions/${encodeURIComponent(version)}/`)

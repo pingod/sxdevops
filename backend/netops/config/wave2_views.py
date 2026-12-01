@@ -16,6 +16,7 @@ from . import (
     diff_service,
     drift_notifications,
     drift_service,
+    push_service,
     search_service,
     template_service,
     textfsm_service,
@@ -418,6 +419,8 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
         'validate': 'netops.config.view',
         'validate_parameters': 'netops.config.view',
         'render': 'netops.config.manage',
+        'push': 'netops.config.manage',
+        'push_runs': 'netops.config.view',
         'versions': 'netops.config.view',
         'version_detail': 'netops.config.view',
         'submit': 'netops.config.manage',
@@ -522,6 +525,37 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
             resource_type='netops.config.template',
             resource_id=pk,
         )
+        return Response(result)
+
+    @action(detail=True, methods=['post'])
+    def push(self, request, pk=None):
+        with engine_connection() as conn:
+            result = _run(
+                push_service.push_template,
+                conn, pk, request.data or {}, actor=request.user.username,
+            )
+        mirror_event(
+            request,
+            action='netops.config.template.push',
+            title=f'直接下发配置模板 {pk}',
+            resource_type='netops.config.template',
+            resource_id=pk,
+            metadata={
+                'devices': len(result.get('items') or []),
+                'succeeded': result.get('succeeded') or 0,
+                'failed': result.get('failed') or 0,
+                'saved': bool(result.get('save')),
+            },
+        )
+        return Response(result)
+
+    @action(detail=True, methods=['get'], url_path='push-runs')
+    def push_runs(self, request, pk=None):
+        with engine_connection() as conn:
+            result = _run(
+                push_service.list_push_runs,
+                conn, pk, request.query_params.get('limit') or 50,
+            )
         return Response(result)
 
     @action(detail=True, methods=['get', 'post'])

@@ -15,6 +15,7 @@ from netops.config import (
     diff_service,
     drift_notifications,
     drift_service,
+    push_service,
     runner,
     search_service,
     template_service,
@@ -983,3 +984,221 @@ class EngineExceptionMappingTests(SimpleTestCase):
         self.assertIsInstance(
             translate_engine_exception(PermissionError('只读模板')), PermissionDenied,
         )
+
+class _PushCursor:
+    def __init__(self, rows=None, rowcount=1):
+        self._rows = list(rows or [])
+        self.rowcount = rowcount
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return list(self._rows)
+
+
+class _PushConn:
+    """设备查询返回固定行，其余语句按成功写入处理。"""
+
+    def __init__(self, device=None, rows=None):
+        self.device = device
+        self.rows = rows or []
+        self.statements = []
+        self.commits = 0
+
+    def execute(self, sql, params=()):
+        self.statements.append((' '.join(sql.split()), params))
+        if 'FROM devices' in sql:
+            return _PushCursor([self.device] if self.device else [])
+        if 'FROM netops_config_template_push_runs' in sql:
+            return _PushCursor(self.rows)
+        return _PushCursor([], rowcount=1)
+
+    def commit(self):
+        self.commits += 1
+
+
+class ConfigTemplatePushTests(SimpleTestCase):
+    def _template(self, **overrides):
+        data = {
+            'id': 'tpl-1',
+            'name': 'VLAN 模板',
+            'status': 'published',
+            'current_version': '1.2',
+            'variable_schema': [],
+        }
+        data.update(overrides)
+        return data
+
+    def test_push_requires_confirmation(self):
+        with self.assertRaisesMessage(ValueError, 'confirm'):
+            push_service.push_template(_PushConn(), 'tpl-1', {'device_ids': ['d1']})
+
+    def test_push_rejects_unpublished_template(self):
+        conn = _PushConn()
+        with mock.patch.object(
+            template_service, 'get_template',
+            return_value=self._template(status='approved'),
+        ):
+            with self.assertRaisesMessage(push_service.PushUnsupported, '已发布'):
+                push_service.push_template(
+                    conn, 'tpl-1', {'device_ids': ['d1'], 'confirm': True},
+                )
+
+    def test_push_limits_device_count(self):
+        with self.assertRaisesMessage(ValueError, '20'):
+            push_service.push_template(
+                _PushConn(), 'tpl-1',
+                {'device_ids': [f'd{i}' for i in range(21)], 'confirm': True},
+            )
+
+    def test_push_rejects_secret_parameters(self):
+        template = self._template(variable_schema=[
+            {'name': 'password', 'type': 'password', 'is_secret': True},
+        ])
+        with mock.patch.object(template_service, 'get_template', return_value=template):
+            with self.assertRaisesMessage(push_service.PushUnsupported, '敏感参数'):
+                push_service.push_template(
+                    _PushConn(), 'tpl-1', {'device_ids': ['d1'], 'confirm': True},
+                )
+
+    def test_push_rejects_failed_render(self):
+        template = self._template()
+        with mock.patch.object(template_service, 'get_template', return_value=template), \
+                mock.patch.object(
+                    template_service, 'render',
+                    return_value={'success': False, 'errors': [{'message': 'x'}]},
+                ):
+            with self.assertRaisesMessage(push_service.PushUnsupported, '渲染'):
+                push_service.push_template(
+                    _PushConn(), 'tpl-1', {'device_ids': ['d1'], 'confirm': True},
+                )
+
+    def test_push_runs_each_device_and_records_history(self):
+        conn = _PushConn(device={
+            'id': 'd1', 'hostname': 'sw-1', 'vendor': 'cisco', 'platform': 'cisco_ios',
+        })
+        rendered = {
+            'success': True,
+            'errors': [],
+            'rendered_output': 'vlan 100\n name test',
+            'risk_level': 'low',
+        }
+        with mock.patch.object(
+            template_service, 'get_template', return_value=self._template(),
+        ), mock.patch.object(template_service, 'render', return_value=rendered), \
+                mock.patch.object(
+                    push_service, '_push_one',
+                    return_value={'platform': 'cisco_ios', 'saved': True},
+                ) as push_one:
+            result = push_service.push_template(
+                conn, 'tpl-1',
+                {'device_ids': ['d1', 'd2'], 'confirm': True, 'save': True},
+                actor='tester',
+            )
+
+        self.assertEqual(push_one.call_count, 2)
+        self.assertEqual(result['succeeded'], 2)
+        self.assertEqual(result['failed'], 0)
+        self.assertEqual(result['save'], True)
+        self.assertEqual(len(result['rendered_hash']), 64)
+        inserts = [item for item in conn.statements if 'INSERT INTO netops_config_template_push_runs' in item[0]]
+        updates = [item for item in conn.statements if item[0].startswith('UPDATE netops_config_template_push_runs')]
+        self.assertEqual(len(inserts), 2)
+        self.assertEqual(len(updates), 2)
+        self.assertIn('tpl-1', inserts[0][1])
+        self.assertTrue(any('success' in item[1] for item in updates))
+
+    def test_push_failure_is_isolated_per_device(self):
+        conn = _PushConn(device={'id': 'd1', 'hostname': 'sw-1'})
+        rendered = {'success': True, 'errors': [], 'rendered_output': 'vlan 100'}
+        with mock.patch.object(
+            template_service, 'get_template', return_value=self._template(),
+        ), mock.patch.object(template_service, 'render', return_value=rendered), \
+                mock.patch.object(
+                    push_service, '_push_one',
+                    side_effect=[RuntimeError('ssh 超时'), {'saved': False}],
+                ):
+            result = push_service.push_template(
+                conn, 'tpl-1', {'device_ids': ['d1', 'd2'], 'confirm': True},
+            )
+
+        self.assertEqual(result['succeeded'], 1)
+        self.assertEqual(result['failed'], 1)
+        self.assertEqual(result['items'][0]['error'], 'ssh 超时')
+        failed_updates = [
+            item for item in conn.statements
+            if item[0].startswith('UPDATE netops_config_template_push_runs') and 'failed' in item[1]
+        ]
+        self.assertEqual(len(failed_updates), 1)
+
+    def test_push_marks_missing_device_failed(self):
+        conn = _PushConn(device=None)
+        rendered = {'success': True, 'errors': [], 'rendered_output': 'vlan 100'}
+        with mock.patch.object(
+            template_service, 'get_template', return_value=self._template(),
+        ), mock.patch.object(template_service, 'render', return_value=rendered):
+            result = push_service.push_template(
+                conn, 'tpl-1', {'device_ids': ['missing'], 'confirm': True},
+            )
+
+        self.assertEqual(result['failed'], 1)
+        self.assertIn('设备不存在', result['items'][0]['error'])
+        self.assertFalse(any('INSERT INTO netops_config_template_push_runs' in item[0] for item in conn.statements))
+
+    def test_push_one_saves_configuration(self):
+        class FakeDriver:
+            def __init__(self):
+                self.configs = []
+                self.commands = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def send_config(self, lines):
+                self.configs = lines
+                return mock.Mock(success=True, error='')
+
+            def send_command(self, command):
+                self.commands.append(command)
+                return mock.Mock(success=True, error='')
+
+        driver = FakeDriver()
+        with mock.patch.object(
+            push_service, '_connection_info',
+            return_value={'ip_address': '10.0.0.1', 'platform': 'cisco_ios'},
+        ), mock.patch(
+            'netops.engine.drivers.factory.DriverFactory.get_driver',
+            return_value=driver,
+        ):
+            outcome = push_service._push_one(
+                {'id': 'd1'}, ['vlan 100'], save=True,
+            )
+
+        self.assertEqual(driver.configs, ['vlan 100'])
+        self.assertEqual(driver.commands, ['write memory'])
+        self.assertEqual(outcome, {'platform': 'cisco_ios', 'saved': True})
+
+    def test_push_one_rejects_unsupported_save_platform(self):
+        with mock.patch.object(
+            push_service, '_connection_info',
+            return_value={'ip_address': '10.0.0.1', 'platform': 'unknown_os'},
+        ):
+            with self.assertRaisesMessage(push_service.PushUnsupported, '保存启动配置'):
+                push_service._push_one({'id': 'd1'}, ['x'], save=True)
+
+    def test_list_push_runs_returns_rows_and_validates_limit(self):
+        conn = _PushConn(rows=[{'id': 'r1', 'status': 'success'}])
+        result = push_service.list_push_runs(conn, 'tpl-1', limit='10')
+        self.assertEqual(result['items'][0]['id'], 'r1')
+        with self.assertRaisesMessage(ValueError, 'limit'):
+            push_service.list_push_runs(conn, 'tpl-1', limit='abc')
+
+    def test_push_permissions(self):
+        from netops.config.wave2_views import ConfigTemplateViewSet
+
+        self.assertEqual(ConfigTemplateViewSet.rbac_permissions['push'], 'netops.config.manage')
+        self.assertEqual(ConfigTemplateViewSet.rbac_permissions['push_runs'], 'netops.config.view')
