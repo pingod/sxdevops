@@ -10,9 +10,9 @@ from rest_framework.response import Response
 
 from netops.core.audit import mirror_event
 from netops.core.db import engine_connection
-from netops.core.views import NetopsServiceViewSet, translate_engine_exception
+from netops.core.views import NetopsAPIView, NetopsServiceViewSet, translate_engine_exception
 
-from . import alert_service, capacity_service, services, wan_ops
+from . import alert_service, capacity_service, host_resources, services, wan_ops
 
 
 def _run(function, *args, **kwargs):
@@ -79,6 +79,59 @@ class MonitoringViewSet(NetopsServiceViewSet):
         with engine_connection() as conn:
             payload = _run(services.history, conn, range_hours)
         return Response(payload)
+
+
+def _host_range_hours(request):
+    try:
+        value = int(request.query_params.get('range_hours') or 24)
+    except (TypeError, ValueError):
+        raise ValidationError('range_hours 必须是 1–168 的整数')
+    if not 1 <= value <= 168:
+        raise ValidationError('range_hours 必须是 1–168 的整数')
+    return value
+
+
+class HostResourceView(NetopsAPIView):
+    """宿主机资源当前快照与历史趋势。"""
+
+    netops_module = 'monitoring'
+    required_permissions = ('netops.monitoring.view',)
+
+    def get(self, request):
+        range_hours = _host_range_hours(request)
+        with engine_connection() as conn:
+            payload = _run(host_resources.payload, conn, range_hours)
+        return Response(payload)
+
+
+class HostResourceRecordView(NetopsAPIView):
+    """手动记录一条宿主机资源采样；调度进程另有每分钟采样。"""
+
+    netops_module = 'monitoring'
+    required_permissions = ('netops.monitoring.manage',)
+
+    def post(self, request):
+        with engine_connection() as conn:
+            snapshot = _run(host_resources.record_snapshot, conn)
+        mirror_event(
+            request,
+            action='netops.monitoring.host_resource_record',
+            title='宿主机资源采样',
+            summary=f"状态：{snapshot.get('status')}",
+            result='success',
+            severity='info',
+            resource_type='netops.host',
+            resource_id='host-resource',
+            resource_name=snapshot.get('hostname') or '宿主机',
+            metadata={
+                'status': snapshot.get('status'),
+                'cpu_percent': snapshot.get('cpu_percent'),
+                'memory_percent': snapshot.get('memory_percent'),
+                'disk_percent': snapshot.get('disk_percent'),
+                'database_ok': snapshot.get('database_ok'),
+            },
+        )
+        return Response(snapshot, status=status.HTTP_201_CREATED)
 
 
 class AlertViewSet(NetopsServiceViewSet):

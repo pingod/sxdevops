@@ -114,6 +114,107 @@
       </el-table>
     </div>
 
+    <div class="workbench-card release-content-card netops-host-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
+          <span class="toolbar-title">主机资源</span>
+          <span class="toolbar-desc">
+            {{ host.current?.hostname || '宿主机' }} · {{ host.current ? formatTime(host.current.updated_at) : '暂无采样' }}
+            <template v-if="host.current && host.current.metrics_available === false"> · 未安装 psutil，CPU/内存指标不可用</template>
+          </span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-select v-model="hostRange" style="width: 130px" @change="loadHostResources">
+            <el-option label="最近 1 小时" :value="1" />
+            <el-option label="最近 24 小时" :value="24" />
+            <el-option label="最近 7 天" :value="168" />
+          </el-select>
+          <el-button :loading="hostRecording" @click="recordHostSample">
+            <el-icon><RefreshRight /></el-icon>
+            记录采样
+          </el-button>
+        </div>
+      </div>
+
+      <div v-loading="hostLoading">
+        <div class="netops-host-metrics">
+          <div class="netops-host-metric" :class="`is-${host.current?.status || 'unknown'}`">
+            <span class="netops-host-metric-label">CPU</span>
+            <span class="netops-host-metric-value">{{ formatPercent(host.current?.cpu_percent) }}</span>
+            <span class="netops-host-metric-hint">关注 {{ host.thresholds.cpu_percent?.warn ?? '-' }}% · 严重 {{ host.thresholds.cpu_percent?.critical ?? '-' }}%</span>
+          </div>
+          <div class="netops-host-metric" :class="`is-${host.current?.status || 'unknown'}`">
+            <span class="netops-host-metric-label">内存</span>
+            <span class="netops-host-metric-value">{{ formatPercent(host.current?.memory_percent) }}</span>
+            <span class="netops-host-metric-hint">{{ formatGigabytes(host.current?.memory_used_gb) }} / {{ formatGigabytes(host.current?.memory_total_gb) }}</span>
+          </div>
+          <div class="netops-host-metric" :class="`is-${host.current?.status || 'unknown'}`">
+            <span class="netops-host-metric-label">磁盘</span>
+            <span class="netops-host-metric-value">{{ formatPercent(host.current?.disk_percent) }}</span>
+            <span class="netops-host-metric-hint">剩余 {{ formatGigabytes(host.current?.disk_free_gb) }}</span>
+          </div>
+          <div class="netops-host-metric" :class="`is-${host.current?.status || 'unknown'}`">
+            <span class="netops-host-metric-label">负载 / 运行时长</span>
+            <span class="netops-host-metric-value">{{ host.current?.load_1m ?? '-' }}</span>
+            <span class="netops-host-metric-hint">已运行 {{ host.current?.uptime_hours ?? '-' }} 小时 · 进程 {{ formatMegabytes(host.current?.process_memory_mb) }}</span>
+          </div>
+        </div>
+
+        <el-alert
+          v-if="host.current && host.current.status !== 'healthy'"
+          :type="host.current.status === 'critical' ? 'error' : 'warning'"
+          :closable="false"
+          show-icon
+          :title="hostStatusSummary"
+          style="margin: 12px 0"
+        />
+
+        <div v-if="host.alerts.length" class="netops-host-alert-list">
+          <el-tag
+            v-for="alert in host.alerts.slice(0, 5)"
+            :key="alert.id"
+            :type="alert.severity === 'critical' ? 'danger' : 'warning'"
+            size="small"
+          >
+            {{ alert.title }} · {{ alert.message }}
+          </el-tag>
+        </div>
+
+        <el-table :data="host.series" size="small" stripe max-height="280">
+          <el-table-column label="时间" width="180">
+            <template #default="{ row }">{{ formatTime(row.ts) }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="100">
+            <template #default="{ row }">
+              <el-tag size="small" :type="hostStatusTagType(row.status)">{{ hostStatusLabel(row.status) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="CPU" width="90">
+            <template #default="{ row }">{{ formatPercent(row.cpu_percent) }}</template>
+          </el-table-column>
+          <el-table-column label="内存" width="90">
+            <template #default="{ row }">{{ formatPercent(row.memory_percent) }}</template>
+          </el-table-column>
+          <el-table-column label="磁盘" width="90">
+            <template #default="{ row }">{{ formatPercent(row.disk_percent) }}</template>
+          </el-table-column>
+          <el-table-column label="负载" width="90">
+            <template #default="{ row }">{{ row.load_1m ?? '-' }}</template>
+          </el-table-column>
+          <el-table-column label="数据库" min-width="100">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.database_ok ? 'success' : 'danger'">
+                {{ row.database_ok ? '连接正常' : '连接异常' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <template #empty>
+            <el-empty description="暂无宿主机采样" :image-size="70" />
+          </template>
+        </el-table>
+      </div>
+    </div>
+
     <el-drawer v-model="detailVisible" :title="`设备健康 · ${detail.device?.hostname || ''}`" size="62%">
       <div v-loading="detailLoading">
         <div class="netops-detail-toolbar">
@@ -178,7 +279,13 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { Monitor, RefreshRight } from '@element-plus/icons-vue'
-import { getMonitoringDevice, getMonitoringOverview } from '@/api/modules/netops'
+import { ElMessage } from 'element-plus'
+import {
+  getHostResources,
+  getMonitoringDevice,
+  getMonitoringOverview,
+  recordHostResource,
+} from '@/api/modules/netops'
 
 const loading = ref(false)
 const overview = ref({
@@ -194,6 +301,21 @@ const availabilityFilter = ref('')
 const detailVisible = ref(false)
 const detailLoading = ref(false)
 const detail = ref({ device: null, interfaces: [], trend: { series: [] } })
+
+const host = ref({ current: null, series: [], alerts: [], thresholds: {} })
+const hostRange = ref(24)
+const hostLoading = ref(false)
+const hostRecording = ref(false)
+
+const hostStatusSummary = computed(() => {
+  const status = host.value.current?.status
+  if (status === 'critical') {
+    return host.value.current?.database_ok === false
+      ? '数据库连通性检查失败，请立即检查数据库服务。'
+      : '宿主机资源已超过严重阈值。'
+  }
+  return '宿主机资源已超过关注阈值。'
+})
 
 const filteredDevices = computed(() => {
   const keyword = search.value.trim().toLowerCase()
@@ -254,6 +376,54 @@ function formatBps(value) {
   return `${number.toFixed(0)} bps`
 }
 
+function formatPercent(value) {
+  if (value === null || value === undefined || value === '') return '-'
+  return `${Number(value).toFixed(1)}%`
+}
+
+function formatGigabytes(value) {
+  if (value === null || value === undefined) return '-'
+  return `${Number(value).toFixed(2)} GB`
+}
+
+function formatMegabytes(value) {
+  if (value === null || value === undefined) return '-'
+  return `${Number(value).toFixed(1)} MB`
+}
+
+function hostStatusTagType(status) {
+  return { healthy: 'success', degraded: 'warning', critical: 'danger' }[status] || 'info'
+}
+
+function hostStatusLabel(status) {
+  return { healthy: '正常', degraded: '关注', critical: '严重' }[status] || '未知'
+}
+
+async function loadHostResources() {
+  hostLoading.value = true
+  try {
+    const data = await getHostResources({ range_hours: hostRange.value })
+    host.value = data || { current: null, series: [], alerts: [], thresholds: {} }
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '宿主机资源加载失败')
+  } finally {
+    hostLoading.value = false
+  }
+}
+
+async function recordHostSample() {
+  hostRecording.value = true
+  try {
+    await recordHostResource()
+    ElMessage.success('已记录一条宿主机资源采样')
+    await loadHostResources()
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '宿主机资源采样失败')
+  } finally {
+    hostRecording.value = false
+  }
+}
+
 async function load() {
   loading.value = true
   try {
@@ -276,7 +446,10 @@ async function openDevice(row) {
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  loadHostResources()
+})
 </script>
 
 <style scoped>
@@ -333,5 +506,57 @@ onMounted(load)
 
 .netops-drawer-title {
   margin: 18px 0 10px;
+}
+
+.netops-host-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.netops-host-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 10px;
+  background: var(--el-fill-color-blank);
+}
+
+.netops-host-metric.is-degraded {
+  border-color: var(--el-color-warning-light-5);
+}
+
+.netops-host-metric.is-critical {
+  border-color: var(--el-color-danger-light-5);
+}
+
+.netops-host-metric-label {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.netops-host-metric-value {
+  font-size: 22px;
+  font-weight: 600;
+}
+
+.netops-host-metric-hint {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.netops-host-alert-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+@media (max-width: 1100px) {
+  .netops-host-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 </style>

@@ -195,6 +195,21 @@ class Command(BaseCommand):
             misfire_grace_time=120,
         )
 
+    def _register_host_resource_sampler(self, scheduler):
+        """每分钟记录宿主机资源采样，供监控总览的当前状态与趋势使用。"""
+        from netops.monitoring.host_resources import sample_once
+
+        scheduler.add_job(
+            sample_once,
+            'interval',
+            minutes=1,
+            id='netops_host_resource_sampler',
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=120,
+        )
+
     async def _run(self, *, refresh_seconds, once):
         from netops.engine.core.scheduler_manager import scheduler
         from netops.engine.services.scheduler_service import sync_scheduler_jobs
@@ -209,6 +224,7 @@ class Command(BaseCommand):
         self._register_incident_sync(scheduler)
         self._register_tacacs_collection(scheduler)
         self._register_report_subscriptions(scheduler)
+        self._register_host_resource_sampler(scheduler)
         job_count = len(scheduler.get_jobs())
         self.stdout.write(f'netops scheduler 同步完成，任务数: {job_count}')
         if once:

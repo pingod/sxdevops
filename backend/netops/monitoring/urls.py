@@ -1,4 +1,5 @@
 """监控、告警、拓扑、WAN 与容量路由。"""
+from django.urls import path
 from rest_framework.routers import DefaultRouter
 
 from .alert_config_views import AlertConfigViewSet, NotificationChannelViewSet
@@ -7,6 +8,8 @@ from .telemetry_views import TelemetryViewSet
 from .views import (
     AlertViewSet,
     CapacityViewSet,
+    HostResourceRecordView,
+    HostResourceView,
     MonitoringViewSet,
     TopologyViewSet,
     WanLinkViewSet,
@@ -26,4 +29,16 @@ router.register(
     basename='netops-notification-channel',
 )
 
-urlpatterns = [*router.urls]
+urlpatterns = [
+    path(
+        'monitoring/host-resources/',
+        HostResourceView.as_view(),
+        name='netops-monitoring-host-resource',
+    ),
+    path(
+        'monitoring/host-resources/record/',
+        HostResourceRecordView.as_view(),
+        name='netops-monitoring-host-resource-record',
+    ),
+    *router.urls,
+]
