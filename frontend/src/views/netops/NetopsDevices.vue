@@ -39,6 +39,10 @@
             <el-icon><RefreshRight /></el-icon>
             刷新
           </el-button>
+          <el-button v-if="canManage" @click="openImport">
+            <el-icon><Upload /></el-icon>
+            批量导入
+          </el-button>
           <el-button v-if="canManage" type="primary" @click="openDialog()">
             <el-icon><Plus /></el-icon>
             新增设备
@@ -83,9 +87,10 @@
           <template #default="{ row }">{{ credentialName(row.credential_id) }}</template>
         </el-table-column>
         <el-table-column prop="lifecycle_status" label="生命周期" width="110" />
-        <el-table-column label="操作" width="190" fixed="right">
+        <el-table-column label="操作" width="250" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openDetail(row)">详情</el-button>
+            <el-button link type="primary" size="small" @click="openConnectivity(row)">连通性</el-button>
             <el-button v-if="canManage" link type="primary" size="small" @click="openDialog(row)">编辑</el-button>
             <el-button v-if="canManage" link type="danger" size="small" @click="remove(row)">删除</el-button>
           </template>
@@ -180,6 +185,88 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="importVisible" title="批量导入设备" width="780px" destroy-on-close>
+      <div class="netops-import-hint">
+        使用 UTF-8 CSV，主机名与管理 IP 必填，单次最多 2000 行；重复设备可选择跳过或更新既有台账。
+      </div>
+      <div class="netops-import-toolbar">
+        <el-button :loading="templateLoading" @click="downloadTemplate">下载模板</el-button>
+        <el-upload
+          v-model:file-list="importFiles"
+          :auto-upload="false"
+          :limit="1"
+          accept=".csv"
+          :on-change="onImportFileChange"
+          :on-remove="onImportFileRemove"
+          :on-exceed="onImportExceed"
+        >
+          <el-button>选择 CSV 文件</el-button>
+        </el-upload>
+      </div>
+      <el-form label-width="100px" class="netops-import-options">
+        <el-form-item label="重复设备">
+          <el-radio-group v-model="importOptions.on_duplicate">
+            <el-radio value="skip">跳过已存在设备</el-radio>
+            <el-radio value="update">更新已存在设备</el-radio>
+          </el-radio-group>
+        </el-form-item>
+      </el-form>
+      <div v-if="importResult" class="netops-import-result">
+        <el-alert
+          :type="importResult.failed ? 'warning' : 'success'"
+          :closable="false"
+          show-icon
+          :title="importSummary"
+        />
+        <div v-if="importResult.errors?.length" class="netops-import-error-head">
+          <span>失败明细</span>
+          <el-button link type="primary" size="small" @click="downloadImportErrors">下载错误清单</el-button>
+        </div>
+        <el-table v-if="importResult.errors?.length" :data="importResult.errors" size="small" max-height="240">
+          <el-table-column prop="row" label="行号" width="70" />
+          <el-table-column prop="hostname" label="主机名" min-width="120" />
+          <el-table-column prop="ip_address" label="管理 IP" width="130" />
+          <el-table-column prop="message" label="原因" min-width="240" show-overflow-tooltip />
+        </el-table>
+      </div>
+      <template #footer>
+        <el-button @click="importVisible = false">关闭</el-button>
+        <el-button :disabled="!importFile" :loading="importSaving === 'dry'" @click="submitImport(true)">仅校验</el-button>
+        <el-button type="primary" :disabled="!importFile" :loading="importSaving === 'run'" @click="submitImport(false)">开始导入</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="connectivityVisible" :title="`连通性测试 · ${connectivityDevice.hostname || connectivityDevice.ip_address || ''}`" width="680px" destroy-on-close>
+      <div class="netops-connectivity-toolbar">
+        <el-radio-group v-model="connectivityMode" @change="runConnectivity">
+          <el-radio value="quick">快速（ICMP + TCP）</el-radio>
+          <el-radio value="deep">深度（ICMP + TCP + SSH）</el-radio>
+          <el-radio value="snmp">SNMP</el-radio>
+        </el-radio-group>
+        <el-button :loading="connectivityLoading" @click="runConnectivity">开始测试</el-button>
+      </div>
+      <el-alert
+        v-if="connectivityResult"
+        :type="connectivityResult.success ? 'success' : 'error'"
+        :closable="false"
+        show-icon
+        :title="connectivityResult.message"
+      />
+      <el-table v-if="connectivityResult" :data="connectivityResult.stages" size="small" class="netops-connectivity-stages">
+        <el-table-column prop="label" label="阶段" width="150" />
+        <el-table-column label="结果" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.ok ? 'success' : 'danger'">{{ row.ok ? '通过' : '失败' }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="detail" label="详情" min-width="260" show-overflow-tooltip />
+        <el-table-column label="耗时" width="90">
+          <template #default="{ row }">{{ row.latency_ms != null ? `${row.latency_ms} ms` : '-' }}</template>
+        </el-table-column>
+      </el-table>
+      <div v-if="connectivityResult?.checked_at" class="netops-connectivity-time">测试时间：{{ formatTime(connectivityResult.checked_at) }}</div>
+    </el-dialog>
+
     <el-drawer v-model="detailVisible" :title="detail.hostname || '设备详情'" size="640px">
       <el-descriptions :column="2" border size="small">
         <el-descriptions-item label="管理 IP">{{ detail.ip_address || '-' }}</el-descriptions-item>
@@ -191,6 +278,13 @@
         <el-descriptions-item label="站点">{{ detail.site || '-' }}</el-descriptions-item>
         <el-descriptions-item label="生命周期">{{ detail.lifecycle_status || '-' }}</el-descriptions-item>
       </el-descriptions>
+
+      <div class="netops-detail-section">
+        <div class="netops-detail-head">
+          <span>连通性</span>
+          <el-button link type="primary" size="small" @click="openConnectivity(detail)">测试 SSH / SNMP / 端口</el-button>
+        </div>
+      </div>
 
       <div class="netops-detail-section">
         <div class="netops-detail-head">
@@ -223,18 +317,21 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Monitor, Plus, RefreshRight } from '@element-plus/icons-vue'
+import { Monitor, Plus, RefreshRight, Upload } from '@element-plus/icons-vue'
 import {
   createDevice,
   deleteDevice,
+  downloadDeviceImportTemplate,
   getDevice,
   getDeviceSummary,
   getDeviceTags,
+  importDevices,
   listCredentials,
   listDeviceInterfaces,
   listDevices,
   listTagDefinitions,
   setDeviceTags,
+  testDeviceConnectivity,
   updateDevice,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
@@ -273,6 +370,26 @@ const interfaceTotal = ref(0)
 const tagDefinitions = ref([])
 const selectedTagIds = ref([])
 const tagSaving = ref(false)
+
+const importVisible = ref(false)
+const importFiles = ref([])
+const importFile = ref(null)
+const importOptions = ref({ on_duplicate: 'skip' })
+const importResult = ref(null)
+const importSaving = ref('')
+const templateLoading = ref(false)
+const importSummary = computed(() => {
+  const result = importResult.value
+  if (!result) return ''
+  const prefix = result.dry_run ? '校验完成' : '导入完成'
+  return `${prefix}：共 ${result.total} 行，新增 ${result.created}，更新 ${result.updated}，跳过 ${result.skipped}，失败 ${result.failed}`
+})
+
+const connectivityVisible = ref(false)
+const connectivityDevice = ref({})
+const connectivityMode = ref('quick')
+const connectivityLoading = ref(false)
+const connectivityResult = ref(null)
 
 function defaultForm() {
   return {
@@ -399,6 +516,113 @@ async function saveTags() {
   }
 }
 
+function downloadBlob(blob, filename) {
+  const url = window.URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  window.URL.revokeObjectURL(url)
+}
+
+function openImport() {
+  importVisible.value = true
+  importFiles.value = []
+  importFile.value = null
+  importOptions.value = { on_duplicate: 'skip' }
+  importResult.value = null
+}
+
+function onImportFileChange(file) {
+  importFile.value = file?.raw || null
+  importFiles.value = file ? [file] : []
+  importResult.value = null
+}
+
+function onImportFileRemove() {
+  importFile.value = null
+  importResult.value = null
+}
+
+function onImportExceed() {
+  ElMessage.warning('一次只能选择一个 CSV 文件，请先移除已选文件。')
+}
+
+async function downloadTemplate() {
+  templateLoading.value = true
+  try {
+    const blob = await downloadDeviceImportTemplate()
+    downloadBlob(blob, 'netops-device-import-template.csv')
+  } finally {
+    templateLoading.value = false
+  }
+}
+
+async function submitImport(dryRun) {
+  if (!importFile.value) return
+  importSaving.value = dryRun ? 'dry' : 'run'
+  try {
+    const result = await importDevices(importFile.value, {
+      ...importOptions.value,
+      dry_run: dryRun ? 'true' : 'false',
+    })
+    importResult.value = result
+    if (!dryRun) {
+      await load()
+      if (!result.failed) ElMessage.success('设备导入完成')
+    }
+  } finally {
+    importSaving.value = ''
+  }
+}
+
+function csvCell(value) {
+  return `"${String(value ?? '').replace(/"/g, '""')}"`
+}
+
+function downloadImportErrors() {
+  const errors = importResult.value?.errors || []
+  if (!errors.length) return
+  const lines = [
+    ['行号', '主机名', '管理 IP', '字段', '原因'],
+    ...errors.map((item) => [item.row, item.hostname, item.ip_address, item.field, item.message]),
+  ]
+  const csv = `﻿${lines.map((line) => line.map(csvCell).join(',')).join('\n')}`
+  downloadBlob(
+    new Blob([csv], { type: 'text/csv;charset=utf-8' }),
+    `device-import-errors-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '')}.csv`,
+  )
+}
+
+async function openConnectivity(row) {
+  if (!row?.id) return
+  connectivityDevice.value = row
+  connectivityMode.value = 'quick'
+  connectivityResult.value = null
+  connectivityVisible.value = true
+  await runConnectivity()
+}
+
+async function runConnectivity() {
+  if (!connectivityDevice.value?.id || connectivityLoading.value) return
+  connectivityLoading.value = true
+  try {
+    connectivityResult.value = await testDeviceConnectivity(
+      connectivityDevice.value.id,
+      connectivityMode.value,
+    )
+  } finally {
+    connectivityLoading.value = false
+  }
+}
+
+function formatTime(value) {
+  if (!value) return '-'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return date.toLocaleString('zh-CN', { hour12: false })
+}
+
 onMounted(async () => {
   await Promise.all([load(), loadOptions()])
 })
@@ -422,5 +646,52 @@ onMounted(async () => {
   margin-bottom: 8px;
   font-weight: 600;
   color: var(--el-text-color-primary);
+}
+
+.netops-import-hint {
+  margin-bottom: 12px;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.netops-import-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.netops-import-options {
+  margin-top: 12px;
+}
+
+.netops-import-result {
+  margin-top: 8px;
+}
+
+.netops-import-error-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 14px 0 6px;
+  font-weight: 600;
+}
+
+.netops-connectivity-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.netops-connectivity-stages {
+  margin-top: 12px;
+}
+
+.netops-connectivity-time {
+  margin-top: 10px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
 }
 </style>

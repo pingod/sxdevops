@@ -1,11 +1,13 @@
 """凭据、网络设备、接口与标签的 DRF 接口（Wave 1）。"""
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import uuid
 
-from django.db import IntegrityError
+from django.db import DatabaseError, IntegrityError, transaction
 from django.db.models import Count, Q
+from django.http import HttpResponse
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, ValidationError
@@ -15,6 +17,14 @@ from netops.core.audit import mirror_event, mirror_failure
 from netops.core.db import engine_connection
 from netops.core.views import NetopsServiceViewSet
 
+from .device_tools import (
+    build_probe_result,
+    icmp_probe,
+    parse_device_import,
+    plan_import,
+    tcp_probe,
+    template_csv,
+)
 from .models import Device, Interface
 
 CREDENTIAL_FIELDS = (
@@ -46,19 +56,23 @@ def _payload_fields(data, allowed):
     return {key: data[key] for key in allowed if key in data}
 
 
-def _credential_ids_exist(ids):
-    """校验引用的凭据存在；引擎连接不可用时直接拒绝写入。"""
-    wanted = {value for value in ids if value}
+def _credential_ids_found(ids):
+    wanted = {str(value) for value in ids if value}
     if not wanted:
-        return
+        return set()
     placeholders = ', '.join('?' for _ in wanted)
     with engine_connection() as conn:
         rows = conn.execute(
             f'SELECT id FROM credentials WHERE id IN ({placeholders})',
             tuple(sorted(wanted)),
         ).fetchall()
-    found = {row['id'] if hasattr(row, 'keys') else row[0] for row in rows}
-    missing = wanted - found
+    return {row['id'] if hasattr(row, 'keys') else row[0] for row in rows}
+
+
+def _credential_ids_exist(ids):
+    """校验引用的凭据存在；引擎连接不可用时直接拒绝写入。"""
+    wanted = {value for value in ids if value}
+    missing = wanted - _credential_ids_found(wanted)
     if missing:
         raise ValidationError(f'凭据不存在: {", ".join(sorted(missing))}')
 
@@ -109,6 +123,94 @@ def _device_tags(device_id):
             return tag_service.get_device_tags(conn, device_id)
     except Exception:  # noqa: BLE001 - 标签失败不影响设备详情
         return []
+
+
+def _stage(key, label, ok, detail, latency_ms=None):
+    value = {'key': key, 'label': label, 'ok': bool(ok), 'detail': detail}
+    if latency_ms is not None:
+        value['latency_ms'] = latency_ms
+    return value
+
+
+def _device_row(device_id):
+    with engine_connection() as conn:
+        row = conn.execute('SELECT * FROM devices WHERE id = ?', (device_id,)).fetchone()
+    return dict(row) if row else {}
+
+
+def _resolved_credentials(device_row):
+    from netops.engine.services.vault_service import resolve_device_credentials
+
+    return resolve_device_credentials(dict(device_row))
+
+
+def _ssh_stage(device, device_row):
+    credentials = _resolved_credentials(device_row)
+    username = credentials.get('username') or ''
+    password = credentials.get('password') or ''
+    if not username or not password:
+        return _stage('ssh', 'SSH 登录', False, '设备缺少可用的 SSH 用户名或密码。')
+    from netops.engine.services.automation_service import AutomationService
+
+    info = {
+        'hostname': device.hostname,
+        'ip_address': device.ip_address,
+        'username': username,
+        'password': password,
+        'platform': device.platform or '',
+        'vendor': device.vendor or '',
+        'device_category': device.device_category or '',
+        'port': device.management_port or 22,
+        'ssh_algorithm_profile': device_row.get('ssh_algorithm_profile') or '',
+    }
+    try:
+        ok, error = AutomationService().check_connectivity(info)
+    except Exception as exc:  # noqa: BLE001 - 对用户只返回摘要
+        ok, error = False, str(exc)
+    if ok:
+        return _stage('ssh', 'SSH 登录', True, '认证成功并执行了只读探测命令。')
+    return _stage('ssh', 'SSH 登录', False, (error or 'SSH 认证失败。')[:500])
+
+
+def _snmp_stage(device, device_row):
+    credentials = _resolved_credentials(device_row)
+    version = str(credentials.get('snmp_credential_type') or '').lower()
+    if version == 'snmpv3':
+        community = {
+            'username': credentials.get('snmp_username') or '',
+            'auth_password': credentials.get('snmp_auth_password') or '',
+            'auth_protocol': credentials.get('snmp_auth_protocol') or '',
+            'priv_password': credentials.get('snmp_priv_password') or '',
+            'priv_protocol': credentials.get('snmp_priv_protocol') or '',
+            'context_name': credentials.get('snmp_context_name') or '',
+            'security_level': credentials.get('snmp_security_level') or '',
+        }
+        snmp_version = '3'
+        if not community['username']:
+            return _stage('snmp', 'SNMP 查询', False, '设备缺少 SNMPv3 用户名。')
+    else:
+        community = credentials.get('snmp_community') or ''
+        snmp_version = '2c'
+        if not community:
+            return _stage('snmp', 'SNMP 查询', False, '设备缺少可用的 SNMP 团体名或凭据。')
+    from netops.engine.services.snmp_service import _snmp_get_versioned
+
+    try:
+        value = asyncio.run(_snmp_get_versioned(
+            device.ip_address,
+            community,
+            '1.3.6.1.2.1.1.5.0',
+            device.snmp_port or 161,
+            snmp_version,
+        ))
+    except Exception as exc:  # noqa: BLE001
+        value = None
+        detail = str(exc)
+    else:
+        detail = 'SNMP sysName 返回为空或超时。'
+    if value:
+        return _stage('snmp', 'SNMP 查询', True, f'sysName = {value}')
+    return _stage('snmp', 'SNMP 查询', False, detail[:500])
 
 
 class CredentialViewSet(NetopsServiceViewSet):
@@ -221,6 +323,9 @@ class DeviceViewSet(NetopsServiceViewSet):
         'summary': 'netops.device.view',
         'interfaces': 'netops.device.view',
         'tags': 'netops.device.view',
+        'connectivity': 'netops.device.view',
+        'import_devices': 'netops.device.manage',
+        'import_template': 'netops.device.view',
         'create': 'netops.device.manage',
         'update': 'netops.device.manage',
         'partial_update': 'netops.device.manage',
@@ -394,6 +499,198 @@ class DeviceViewSet(NetopsServiceViewSet):
             'offline': total - online,
             'platforms': platforms,
         })
+
+    @action(detail=False, methods=['get'], url_path='import/template')
+    def import_template(self, request):
+        response = HttpResponse(
+            template_csv().encode('utf-8-sig'),
+            content_type='text/csv; charset=utf-8',
+        )
+        response['Content-Disposition'] = (
+            'attachment; filename="netops-device-import-template.csv"'
+        )
+        return response
+
+    @action(detail=False, methods=['post'], url_path='import')
+    def import_devices(self, request):
+        upload = request.FILES.get('file')
+        content = upload.read() if upload else request.data.get('content')
+        if not content:
+            raise ValidationError('请上传 CSV 文件或提供 content 字段。')
+        try:
+            records, errors = parse_device_import(content)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+
+        credential_fields = ('credential_id', 'admin_credential_id', 'snmp_credential_id')
+        wanted_credentials = {
+            str(record.get(field) or '')
+            for record in records
+            for field in credential_fields
+            if record.get(field)
+        }
+        found_credentials = _credential_ids_found(wanted_credentials)
+        valid_records = []
+        for record in records:
+            missing = [
+                field for field in credential_fields
+                if record.get(field) and record[field] not in found_credentials
+            ]
+            if missing:
+                errors.append({
+                    'row': record['row'],
+                    'field': missing[0],
+                    'message': f'引用的凭据不存在: {", ".join(record[field] for field in missing)}。',
+                    'hostname': record.get('hostname', ''),
+                    'ip_address': record.get('ip_address', ''),
+                })
+            else:
+                valid_records.append(record)
+
+        hostnames = [record['hostname'].lower() for record in valid_records]
+        addresses = [record['ip_address'] for record in valid_records]
+        existing = Device.objects.using('netops').filter(
+            Q(hostname__in=[record['hostname'] for record in valid_records])
+            | Q(ip_address__in=addresses)
+        ).values('id', 'hostname', 'ip_address')
+        existing_by_hostname = {}
+        existing_by_ip = {}
+        for row in existing:
+            existing_by_hostname[str(row['hostname'] or '').lower()] = row['id']
+            existing_by_ip[str(row['ip_address'] or '')] = row['id']
+
+        on_duplicate = str(request.data.get('on_duplicate') or 'skip').strip().lower()
+        try:
+            actions, plan_errors = plan_import(
+                valid_records,
+                existing_by_hostname,
+                existing_by_ip,
+                on_duplicate=on_duplicate,
+            )
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        errors.extend(plan_errors)
+        dry_run = str(request.data.get('dry_run') or '').strip().lower() in {'1', 'true', 'yes'}
+
+        created = updated = skipped = 0
+        items = []
+        for action in actions:
+            record = action['record']
+            fields = {
+                key: value for key, value in record.items()
+                if key in DEVICE_WRITE_FIELDS
+            }
+            device_id = action['device_id']
+            try:
+                if action['action'] == 'create':
+                    if not dry_run:
+                        device = Device(id=f'dev-{uuid.uuid4().hex[:12]}', **fields)
+                        device.save(using='netops', force_insert=True)
+                        device_id = device.id
+                    created += 1
+                elif action['action'] == 'update':
+                    if not dry_run:
+                        with transaction.atomic(using='netops'):
+                            Device.objects.using('netops').filter(pk=device_id).update(**fields)
+                    updated += 1
+                else:
+                    skipped += 1
+            except (IntegrityError, DatabaseError) as exc:
+                errors.append({
+                    'row': record['row'],
+                    'field': '',
+                    'message': f'保存失败: {str(exc)[:300]}',
+                    'hostname': record.get('hostname', ''),
+                    'ip_address': record.get('ip_address', ''),
+                })
+                continue
+            items.append({
+                'row': record['row'],
+                'action': action['action'],
+                'device_id': device_id,
+                'hostname': record.get('hostname', ''),
+                'ip_address': record.get('ip_address', ''),
+            })
+
+        processed_rows = {action['row'] for action in actions}
+        processed_rows |= {error.get('row') for error in errors if error.get('row')}
+        failed_rows = len({error.get('row') for error in errors if error.get('row')})
+        if not dry_run:
+            mirror_event(
+                request,
+                action='netops.device.import',
+                title=f'批量导入网络设备（新增 {created}，更新 {updated}，跳过 {skipped}）',
+                resource_type='netops.device_batch',
+                metadata={
+                    'created': created,
+                    'updated': updated,
+                    'skipped': skipped,
+                    'failed': failed_rows,
+                    'on_duplicate': on_duplicate,
+                },
+            )
+        return Response({
+            'dry_run': dry_run,
+            'total': len(processed_rows),
+            'created': created,
+            'updated': updated,
+            'skipped': skipped,
+            'failed': failed_rows,
+            'errors': errors,
+            'items': items,
+        })
+
+    @action(detail=True, methods=['post'])
+    def connectivity(self, request, pk=None):
+        mode = str(request.data.get('mode') or 'quick').strip().lower()
+        if mode not in {'quick', 'deep', 'snmp'}:
+            raise ValidationError('mode 只接受 quick、deep 或 snmp。')
+        device = Device.objects.filter(pk=pk).first()
+        if not device:
+            raise NotFound('设备不存在。')
+        try:
+            ipaddress.ip_address(device.ip_address or '')
+        except ValueError as exc:
+            raise ValidationError('设备管理 IP 不合法，无法测试连通性。') from exc
+
+        stages = []
+        if mode in {'quick', 'deep'}:
+            stages.append(icmp_probe(device.ip_address))
+            stages.append(tcp_probe(device.ip_address, device.management_port or 22))
+            tcp_ok = bool(stages[-1] and stages[-1].get('ok'))
+            if mode == 'deep':
+                if tcp_ok:
+                    stages.append(_ssh_stage(device, _device_row(device.id)))
+                else:
+                    stages.append(_stage(
+                        'ssh', 'SSH 登录', False,
+                        'TCP 端口不可达，已跳过 SSH 登录校验。',
+                    ))
+        else:
+            stages.append(_snmp_stage(device, _device_row(device.id)))
+
+        result = build_probe_result(
+            {'id': device.id, 'hostname': device.hostname, 'ip_address': device.ip_address},
+            mode,
+            stages,
+        )
+        mirror_event(
+            request,
+            action='netops.device.connectivity',
+            title=f'连通性测试 {device.hostname or device.ip_address}（{mode}）',
+            resource_type='netops.device',
+            resource_id=device.id,
+            resource_name=device.hostname,
+            metadata={
+                'mode': mode,
+                'success': result['success'],
+                'stages': [
+                    {'key': stage['key'], 'ok': stage['ok']}
+                    for stage in result['stages']
+                ],
+            },
+        )
+        return Response(result)
 
     @action(detail=True, methods=['get'])
     def interfaces(self, request, pk=None):

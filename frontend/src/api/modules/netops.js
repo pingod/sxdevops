@@ -21,6 +21,18 @@ export const createDevice = (data) => request.post('/netops/devices/', data)
 export const updateDevice = (id, data) => request.put(`/netops/devices/${id}/`, data)
 export const deleteDevice = (id) => request.delete(`/netops/devices/${id}/`)
 export const getDeviceSummary = (params = {}) => request.get('/netops/devices/summary/', { params })
+export const downloadDeviceImportTemplate = () => request.get('/netops/devices/import/template/', { responseType: 'blob' })
+export const importDevices = (file, options = {}) => {
+  const data = new FormData()
+  data.append('file', file)
+  Object.entries(options).forEach(([key, value]) => data.append(key, String(value)))
+  return request.post('/netops/devices/import/', data, { timeout: 120000 })
+}
+export const testDeviceConnectivity = (id, mode = 'quick') => request.post(
+  `/netops/devices/${id}/connectivity/`,
+  { mode },
+  { timeout: 60000 },
+)
 export const listDeviceInterfaces = (id, params = {}) => request.get(`/netops/devices/${id}/interfaces/`, { params })
 export const getDeviceTags = (id) => request.get(`/netops/devices/${id}/tags/`)
 export const setDeviceTags = (id, tagIds) => request.put(`/netops/devices/${id}/tags/`, { tag_ids: tagIds })
