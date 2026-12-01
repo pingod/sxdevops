@@ -16,6 +16,7 @@ from . import cmdb_mapping_service
 from . import locator_ops_service
 from . import odf_ops
 from . import rack_ops_service
+from . import rack_quality_ops
 from . import reconciliation_ops_service
 from . import services as helpers
 
@@ -47,6 +48,14 @@ def _query(request, name, default=''):
 
 def _auth_context(view, request):
     return helpers.audit_context(request.user, request)
+
+
+def _load_rack(view, conn, rack_id):
+    """读取机架；不存在时返回 404 而不是空问题页。"""
+    try:
+        return view.call_service('rack_service', 'get_rack', conn, rack_id)
+    except ValidationError as exc:
+        raise NotFound(f'机架不存在：{rack_id}') from exc
 
 
 def _space_target_id(request):
@@ -175,6 +184,30 @@ class SiteViewSet(NetopsServiceViewSet):
         return Response(result)
 
 
+def _quality_page(view, conn, request, rack_id=''):
+    """按过滤条件读取机架数据质量问题并补充对象名称。"""
+    filters = _run(rack_quality_ops.normalize_filters, request.query_params)
+    page, page_size = _paged(request, 20, 500)
+    scope_id = rack_id or filters['rack_id'] or ''
+    if scope_id:
+        _load_rack(view, conn, scope_id)
+    result = view.call_service(
+        'rack_data_quality_service', 'list_issues', conn,
+        rack_id=scope_id,
+        status=filters['status'],
+        issue_code=filters['issue_code'] or '',
+        entity_type=filters['entity_type'] or '',
+        severity=filters['severity'] or '',
+        page=page,
+        page_size=page_size,
+    )
+    summary = view.call_service(
+        'rack_data_quality_service', 'summarize', conn, rack_id=scope_id,
+    )
+    rack_quality_ops.describe_issues(conn, result.get('items') or [])
+    return {**result, 'summary': summary}
+
+
 class RackViewSet(NetopsServiceViewSet):
     netops_module = 'cmdb'
     rbac_permissions = {
@@ -183,6 +216,8 @@ class RackViewSet(NetopsServiceViewSet):
         'layout': 'netops.cmdb.view',
         'hall': 'netops.cmdb.view',
         'stats': 'netops.cmdb.view',
+        'quality_issues': 'netops.cmdb.view',
+        'audit_quality': 'netops.cmdb.manage',
         'create': 'netops.cmdb.manage',
         'update': 'netops.cmdb.manage',
         'partial_update': 'netops.cmdb.manage',
@@ -234,6 +269,35 @@ class RackViewSet(NetopsServiceViewSet):
             )
         return Response(payload)
 
+    @action(detail=True, methods=['get'], url_path='quality-issues')
+    def quality_issues(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = _quality_page(self, conn, request, pk)
+        return Response(payload)
+
+    @action(detail=True, methods=['post'], url_path='quality-issues/audit')
+    def audit_quality(self, request, pk=None):
+        with engine_connection() as conn:
+            rack = _load_rack(self, conn, pk)
+            payload = self.call_service(
+                'rack_data_quality_service', 'audit_rack', conn, pk, commit=True,
+            )
+        mirror_event(
+            request, action='netops.cmdb.rack_quality.audit',
+            title='审计机架数据质量',
+            summary=(
+                f"{rack.get('name') or pk} · 发现 "
+                f"{payload.get('issues_detected') or 0} 项"
+            ),
+            resource_type='rack', resource_id=pk,
+            resource_name=str(rack.get('name') or ''),
+            metadata={
+                'checked_devices': payload.get('checked_devices') or 0,
+                'issues_detected': payload.get('issues_detected') or 0,
+            },
+        )
+        return Response(payload)
+
     def create(self, request):
         payload = helpers.payload_fields(request.data, helpers.RACK_FIELDS)
         if not payload.get('name'):
@@ -271,6 +335,90 @@ class RackViewSet(NetopsServiceViewSet):
             resource_type='rack', resource_id=pk,
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class RackQualityViewSet(NetopsServiceViewSet):
+    """机架数据质量：问题列表、全量/范围审计与问题处置。"""
+
+    netops_module = 'cmdb'
+    rbac_permissions = {
+        'list': 'netops.cmdb.view',
+        'audit': 'netops.cmdb.manage',
+        'resolve': 'netops.cmdb.manage',
+    }
+
+    def list(self, request):
+        with engine_connection() as conn:
+            payload = _quality_page(self, conn, request)
+        return Response(payload)
+
+    @action(detail=False, methods=['post'])
+    def audit(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        rack_id = str(
+            data.get('rack_id') or request.query_params.get('rack_id') or ''
+        ).strip()[:128]
+        rack = None
+        with engine_connection() as conn:
+            if rack_id:
+                rack = _load_rack(self, conn, rack_id)
+            payload = self.call_service(
+                'rack_data_quality_service', 'audit_all', conn,
+                rack_ids=(rack_id,) if rack_id else None,
+                commit=True,
+            )
+        mirror_event(
+            request, action='netops.cmdb.rack_quality.audit',
+            title='执行机架数据质量审计',
+            summary=(
+                f"检查机架 {payload.get('racks_checked') or 0} 个，"
+                f"发现 {payload.get('issues_detected') or 0} 项"
+            ),
+            resource_type='rack', resource_id=rack_id,
+            resource_name=str((rack or {}).get('name') or ''),
+            metadata={
+                'racks_checked': payload.get('racks_checked') or 0,
+                'rack_devices_checked': payload.get('rack_devices_checked') or 0,
+                'physical_assets_checked': payload.get('physical_assets_checked') or 0,
+                'issues_detected': payload.get('issues_detected') or 0,
+            },
+        )
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['put'],
+        url_path=r'issues/(?P<issue_id>[^/.]+)/resolve',
+    )
+    def resolve(self, request, issue_id=None):
+        data = request.data if isinstance(request.data, dict) else {}
+        note = _run(rack_quality_ops.normalize_note, data.get('resolution_note'))
+        user = self.netops_user()
+        with engine_connection() as conn:
+            try:
+                self.call_service(
+                    'rack_data_quality_service', 'get_issue', conn, issue_id,
+                )
+            except ValidationError as exc:
+                raise NotFound('机架数据质量问题不存在') from exc
+            issue = self.call_service(
+                'rack_data_quality_service', 'resolve_issue', conn, issue_id,
+                resolved_by=str(user.get('username') or ''),
+                resolution_note=note,
+                commit=True,
+            )
+        mirror_event(
+            request, action='netops.cmdb.rack_quality.resolve',
+            title='处置机架数据质量问题',
+            summary=f"{issue.get('issue_code') or ''} · {issue.get('entity_id') or ''}",
+            resource_type='rack_quality_issue', resource_id=str(issue_id),
+            resource_name=str(issue.get('issue_code') or ''),
+            metadata={
+                'entity_type': issue.get('entity_type') or '',
+                'entity_id': issue.get('entity_id') or '',
+                'resolution_note': note,
+            },
+        )
+        return Response(issue)
 
 
 class VrfViewSet(NetopsServiceViewSet):

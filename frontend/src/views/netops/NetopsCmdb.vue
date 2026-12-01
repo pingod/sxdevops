@@ -134,6 +134,86 @@
           </div>
         </el-tab-pane>
 
+        <el-tab-pane label="数据质量" name="rackQuality">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-select v-model="rackQualityFilters.status" style="width: 130px" @change="resetRackQuality">
+                <el-option label="未解决" value="open" />
+                <el-option label="已解决" value="resolved" />
+                <el-option label="全部" value="all" />
+              </el-select>
+              <el-select v-model="rackQualityFilters.severity" clearable placeholder="级别" style="width: 120px">
+                <el-option label="严重" value="error" />
+                <el-option label="提醒" value="warning" />
+              </el-select>
+              <el-select v-model="rackQualityFilters.issue_code" clearable placeholder="问题类型" style="width: 190px">
+                <el-option v-for="item in qualityIssueCodeOptions" :key="item.value" :label="item.label" :value="item.value" />
+              </el-select>
+              <el-select v-model="rackQualityFilters.rack_id" clearable filterable placeholder="机架" style="width: 200px">
+                <el-option v-for="item in racks" :key="item.id" :label="item.name || item.id" :value="item.id" />
+              </el-select>
+              <el-button type="primary" @click="resetRackQuality">查询</el-button>
+              <span class="netops-device-sub">
+                未解决 {{ rackQuality.summary.open || 0 }} · 合计 {{ rackQuality.summary.total || 0 }}
+                · 严重 {{ rackQuality.summary.by_severity?.error || 0 }}
+              </span>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button v-if="canManage" :loading="loading.rackQuality" @click="runRackQualityAudit">执行审计</el-button>
+            </div>
+          </div>
+          <el-table v-loading="loading.rackQuality" :data="rackQuality.items" stripe>
+            <el-table-column label="问题" min-width="210">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ qualityCodeLabel(row.issue_code) }}</span>
+                  <span class="netops-device-sub">{{ row.issue_code }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="级别" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.severity === 'error' ? 'danger' : 'warning'">
+                  {{ row.severity === 'error' ? '严重' : '提醒' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="对象" min-width="220">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.entity_name || row.entity_id }}</span>
+                  <span class="netops-device-sub">
+                    {{ entityTypeLabel(row.entity_type) }}{{ row.rack_name ? ` · ${row.rack_name}` : '' }}
+                  </span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="详情" min-width="220">
+              <template #default="{ row }">{{ formatQualityDetails(row.details) }}</template>
+            </el-table-column>
+            <el-table-column label="发现时间" width="165">
+              <template #default="{ row }">{{ formatDateTime(row.detected_at) }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.status === 'resolved' ? 'success' : 'warning'" effect="plain">
+                  {{ row.status === 'resolved' ? '已解决' : '未解决' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="110" fixed="right">
+              <template #default="{ row }">
+                <el-button v-if="canManage && row.status === 'open'" link type="primary" @click="openQualityDialog(row)">处置</el-button>
+                <span v-else-if="row.status === 'resolved'" class="netops-device-sub">{{ row.resolved_by || '已处理' }}</span>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无数据质量问题" :image-size="80" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination v-model:current-page="rackQualityFilters.page" v-model:page-size="rackQualityFilters.page_size" :total="rackQuality.total" :page-sizes="[20, 50, 100]" layout="total, sizes, prev, pager, next" @current-change="loadRackQuality" @size-change="resetRackQuality" />
+          </div>
+        </el-tab-pane>
+
         <el-tab-pane label="VLAN" name="vlans">
           <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
             <div class="workbench-toolbar-left">
@@ -315,6 +395,8 @@
           <span class="netops-drawer-title netops-drawer-title--inline">U 位视图</span>
           <span class="netops-device-sub">拖动设备到目标 U 位即可调整安装位置</span>
           <div class="netops-drawer-toolbar-spacer" />
+          <el-button size="small" @click="openRackQualityFromDrawer">数据质量</el-button>
+          <el-button v-if="canManage" size="small" :loading="rackLayout.auditing" @click="auditCurrentRackQuality">审计本机架</el-button>
           <el-button v-if="canManage" size="small" @click="openBatchDialog">批量上架</el-button>
           <el-button v-if="canManage" type="primary" size="small" @click="openInstallDialog">上架设备</el-button>
         </div>
@@ -669,6 +751,35 @@
         <el-button type="primary" :loading="installDialog.saving" @click="saveInstall">上架</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="qualityDialog.visible" title="处置数据质量问题" width="540px">
+      <div class="netops-device-cell">
+        <span class="netops-device-name">{{ qualityCodeLabel(qualityDialog.row?.issue_code) }}</span>
+        <span class="netops-device-sub">
+          {{ qualityDialog.row?.entity_name || qualityDialog.row?.entity_id }}
+          {{ qualityDialog.row?.rack_name ? ` · ${qualityDialog.row.rack_name}` : '' }}
+        </span>
+      </div>
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        style="margin: 12px 0"
+        title="标记解决只关闭该问题记录，不会修改机架、设备或资产数据；请先在台账中修复后再关闭。"
+      />
+      <el-input
+        v-model="qualityDialog.note"
+        type="textarea"
+        :rows="3"
+        maxlength="2000"
+        show-word-limit
+        placeholder="处置说明（写入问题记录与事件墙）"
+      />
+      <template #footer>
+        <el-button @click="qualityDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="qualityDialog.saving" @click="saveQualityResolve">标记已解决</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -677,6 +788,8 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { OfficeBuilding } from '@element-plus/icons-vue'
 import {
+  auditRackQuality,
+  auditRackQualityByRack,
   batchRackDevices,
   createCmdbDeviceType,
   createCmdbRack,
@@ -698,6 +811,8 @@ import {
   listCmdbSites,
   listCmdbVlans,
   listCmdbVrfs,
+  listRackQualityIssues,
+  resolveRackQualityIssue,
   updateCmdbDeviceType,
   updateCmdbRack,
   updateCmdbSite,
@@ -713,8 +828,8 @@ const canManage = computed(() => authStore.hasPermission('netops.cmdb.manage'))
 
 const activeTab = ref('sites')
 const stats = reactive({ sites: 0, racks: 0, vlans: 0, vrfs: 0 })
-const loading = reactive({ sites: false, racks: false, vlans: false, vrfs: false, deviceTypes: false })
-const loaded = reactive({ racks: false, vlans: false, vrfs: false, deviceTypes: false })
+const loading = reactive({ sites: false, racks: false, vlans: false, vrfs: false, deviceTypes: false, rackQuality: false })
+const loaded = reactive({ racks: false, vlans: false, vrfs: false, deviceTypes: false, rackQuality: false })
 
 const sites = ref([])
 const siteTotal = ref(0)
@@ -736,13 +851,33 @@ const deviceTypes = ref([])
 const deviceTypeTotal = ref(0)
 const deviceTypeFilters = reactive({ q: '', page: 1, page_size: 50 })
 
+const rackQuality = reactive({
+  items: [], total: 0,
+  summary: { total: 0, open: 0, by_code: {}, by_severity: {} },
+})
+const rackQualityFilters = reactive({
+  status: 'open', severity: '', issue_code: '', rack_id: '', page: 1, page_size: 20,
+})
+const qualityIssueCodeOptions = [
+  { value: 'ASSET_NOT_FOUND', label: '关联资产不存在' },
+  { value: 'DEVICE_TYPE_NOT_FOUND', label: '设备类型不存在' },
+  { value: 'DUPLICATE_ASSET_INSTALLATION', label: '同一资产重复上架' },
+  { value: 'LEGACY_LOCATION_CONFLICT', label: '旧位置投影冲突' },
+  { value: 'POWER_FIELD_CONFLICT', label: '功率字段不一致' },
+  { value: 'RACK_NOT_FOUND', label: '关联机架不存在' },
+  { value: 'RACK_TYPE_NOT_FOUND', label: '机架类型不存在' },
+  { value: 'SITE_SCOPE_MISSING', label: '站点范围缺失' },
+  { value: 'UNKNOWN_HEIGHT', label: '设备高度未知' },
+]
+const qualityDialog = reactive({ visible: false, saving: false, row: null, note: '' })
+
 const siteDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const rackDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const vlanDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const vrfDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const deviceTypeDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const installDialog = reactive({ visible: false, saving: false, form: {} })
-const rackLayout = reactive({ visible: false, loading: false, rack: null, devices: [] })
+const rackLayout = reactive({ visible: false, loading: false, auditing: false, rack: null, devices: [] })
 const dragDeviceId = ref('')
 const dragHover = ref('')
 const batchDialog = reactive({ visible: false, saving: false, dryRun: false, errors: [], rows: [] })
@@ -793,6 +928,30 @@ function errorMessage(error, fallback) {
 
 function qualityLabel(value) {
   return { complete: '完整', partial: '部分缺失', invalid: '存在冲突', empty: '空机架' }[value] || value || '-'
+}
+
+function qualityCodeLabel(value) {
+  return qualityIssueCodeOptions.find((item) => item.value === value)?.label || value || '-'
+}
+
+function entityTypeLabel(value) {
+  return { rack: '机架', rack_device: '机架设备', physical_asset: '资产' }[value] || value || '-'
+}
+
+function formatQualityDetails(details) {
+  if (!details || typeof details !== 'object') return '-'
+  const text = Object.entries(details)
+    .map(([key, value]) => `${key}: ${typeof value === 'object' && value !== null ? JSON.stringify(value) : value}`)
+    .join('；')
+  if (!text) return '-'
+  return text.length > 160 ? `${text.slice(0, 160)}…` : text
+}
+
+function formatDateTime(value) {
+  if (!value) return '-'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return String(value)
+  return date.toLocaleString('zh-CN', { hour12: false })
 }
 
 function formatBps(value) {
@@ -899,6 +1058,125 @@ async function onTabChange(name) {
   if (name === 'vlans' && !loaded.vlans) return loadVlans()
   if (name === 'vrfs' && !loaded.vrfs) return loadVrfs()
   if (name === 'deviceTypes' && !loaded.deviceTypes) return loadDeviceTypes()
+  if (name === 'rackQuality') {
+    if (!loaded.racks) loadRacks()
+    if (!loaded.rackQuality) loadRackQuality()
+  }
+}
+
+async function loadRackQuality() {
+  loading.rackQuality = true
+  try {
+    const params = {
+      status: rackQualityFilters.status,
+      page: rackQualityFilters.page,
+      page_size: rackQualityFilters.page_size,
+    }
+    if (rackQualityFilters.severity) params.severity = rackQualityFilters.severity
+    if (rackQualityFilters.issue_code) params.issue_code = rackQualityFilters.issue_code
+    if (rackQualityFilters.rack_id) params.rack_id = rackQualityFilters.rack_id
+    const data = await listRackQualityIssues(params)
+    rackQuality.items = data?.items || []
+    rackQuality.total = data?.total || 0
+    rackQuality.summary = data?.summary || { total: 0, open: 0, by_code: {}, by_severity: {} }
+    loaded.rackQuality = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载机架数据质量问题失败'))
+  } finally {
+    loading.rackQuality = false
+  }
+}
+
+function resetRackQuality() {
+  rackQualityFilters.page = 1
+  loadRackQuality()
+}
+
+async function runRackQualityAudit() {
+  const scope = rackQualityFilters.rack_id
+  try {
+    await ElMessageBox.confirm(
+      scope
+        ? '将对当前筛选的机架重新执行数据质量审计，只更新问题清单，不修改机架或资产数据。'
+        : '将对全部机架重新执行数据质量审计，只更新问题清单，不修改机架或资产数据。',
+      '执行机架数据质量审计',
+      { type: 'warning', confirmButtonText: '执行审计' },
+    )
+  } catch {
+    return
+  }
+  loading.rackQuality = true
+  try {
+    const payload = await auditRackQuality(scope ? { rack_id: scope } : {})
+    ElMessage.success(
+      `审计完成：检查机架 ${payload?.racks_checked || 0} 个，发现 ${payload?.issues_detected || 0} 项`,
+    )
+    rackQualityFilters.page = 1
+    await loadRackQuality()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '执行机架数据质量审计失败'))
+  } finally {
+    loading.rackQuality = false
+  }
+}
+
+function openQualityDialog(row) {
+  qualityDialog.row = row
+  qualityDialog.note = ''
+  qualityDialog.visible = true
+}
+
+async function saveQualityResolve() {
+  const note = qualityDialog.note.trim()
+  if (!note) return ElMessage.warning('请填写处置说明')
+  qualityDialog.saving = true
+  try {
+    await resolveRackQualityIssue(qualityDialog.row.id, { resolution_note: note })
+    ElMessage.success('问题已标记为已解决')
+    qualityDialog.visible = false
+    await loadRackQuality()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '处置数据质量问题失败'))
+  } finally {
+    qualityDialog.saving = false
+  }
+}
+
+function openRackQualityFromDrawer() {
+  rackQualityFilters.rack_id = rackLayout.rack?.id || ''
+  rackQualityFilters.status = 'open'
+  rackQualityFilters.page = 1
+  rackLayout.visible = false
+  activeTab.value = 'rackQuality'
+  loadRackQuality()
+}
+
+async function auditCurrentRackQuality() {
+  const rack = rackLayout.rack
+  if (!rack?.id) return
+  try {
+    await ElMessageBox.confirm(
+      `确认审计机架「${rack.name || rack.id}」的数据质量？只更新问题清单，不修改机架或资产数据。`,
+      '审计本机架',
+      { type: 'warning', confirmButtonText: '审计' },
+    )
+  } catch {
+    return
+  }
+  rackLayout.auditing = true
+  try {
+    const payload = await auditRackQualityByRack(rack.id)
+    ElMessage.success(`审计完成，发现 ${payload?.issues_detected || 0} 项问题`)
+    rackQualityFilters.rack_id = rack.id
+    rackQualityFilters.status = 'open'
+    rackQualityFilters.page = 1
+    loaded.rackQuality = false
+    await loadRackQuality()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '审计机架数据质量失败'))
+  } finally {
+    rackLayout.auditing = false
+  }
 }
 
 async function loadDeviceTypes() {
