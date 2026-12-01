@@ -280,6 +280,14 @@ export const updateIpamAddress = (id, data) => request.put(`/netops/ipam-address
 export const deleteIpamAddress = (id) => request.delete(`/netops/ipam-addresses/${id}/`)
 export const releaseIpamAddress = (id) => request.post(`/netops/ipam-addresses/${id}/release/`)
 export const listIpamInventory = (params = {}) => request.get('/netops/ipam-inventory/', { params })
+export const previewSubnetAddressSpace = (id, data) => request.post(`/netops/ipam-subnets/${id}/address-space/preview/`, data)
+export const applySubnetAddressSpace = (id, data) => request.post(`/netops/ipam-subnets/${id}/address-space/`, data)
+export const previewSubnetAddressSpaceBatch = (data) => request.post('/netops/ipam-subnets/address-space/batch/preview/', data)
+export const applySubnetAddressSpaceBatch = (data) => request.post('/netops/ipam-subnets/address-space/batch/', data)
+export const getSubnetGatewayCandidates = (id, params = {}) => request.get(`/netops/ipam-subnets/${id}/gateway-candidates/`, { params })
+export const listInterfacePrefixCandidates = (params = {}) => request.get('/netops/ipam-interface-prefixes/', { params })
+export const previewInterfacePrefixImport = (data) => request.post('/netops/ipam-interface-prefixes/preview/', data)
+export const generateInterfacePrefixes = (data) => request.post('/netops/ipam-interface-prefixes/generate/', data)
 
 // Wave 4：IPAM 对账与 IP 定位
 export const listReconciliationRuns = (params = {}) => request.get('/netops/reconciliation/', { params })

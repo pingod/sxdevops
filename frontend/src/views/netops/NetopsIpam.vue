@@ -40,6 +40,8 @@
             刷新
           </el-button>
           <el-button v-if="canManage" @click="openSpaceDialog()">新建地址空间</el-button>
+          <el-button v-if="canManage" :disabled="!subnetSelection.length" @click="openBatchSpaceDialog">批量归位</el-button>
+          <el-button @click="openImportDialog">接口前缀导入</el-button>
           <el-button v-if="canManage" type="primary" @click="openSubnetDialog()">新建前缀</el-button>
         </div>
       </div>
@@ -64,7 +66,8 @@
         </div>
       </div>
 
-      <el-table v-loading="loading.subnets" :data="subnets" stripe @row-click="openSubnetDrawer">
+      <el-table v-loading="loading.subnets" :data="subnets" row-key="id" stripe @row-click="openSubnetDrawer" @selection-change="onSubnetSelectionChange">
+        <el-table-column v-if="canManage" type="selection" width="44" :selectable="isPendingPrefix" />
         <el-table-column label="前缀" min-width="220">
           <template #default="{ row }">
             <div class="netops-device-cell">
@@ -101,9 +104,10 @@
             <span class="netops-device-sub">{{ row.registered_ips || 0 }} / {{ row.total_ips || 0 }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="170" fixed="right">
+        <el-table-column label="操作" width="230" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click.stop="openSubnetDrawer(row)">地址</el-button>
+            <el-button v-if="canManage" link type="primary" size="small" @click.stop="openSpaceMoveDialog(row)">迁空间</el-button>
             <el-button v-if="canManage" link type="primary" size="small" @click.stop="openSubnetDialog(row)">编辑</el-button>
             <el-button v-if="canManage" link type="danger" size="small" @click.stop="removeSubnet(row)">删除</el-button>
           </template>
@@ -136,6 +140,7 @@
             <el-option label="保留" value="reserved" />
           </el-select>
           <el-button @click="loadAddresses">查询</el-button>
+          <el-button @click="openGatewayDialog">网关候选</el-button>
           <div class="netops-drawer-toolbar-spacer" />
           <el-button v-if="canManage" @click="openAllocateDialog">自动分配</el-button>
           <el-button v-if="canManage" type="primary" @click="openAddressDialog">登记地址</el-button>
@@ -262,6 +267,204 @@
         <el-button type="primary" :loading="allocateDialog.saving" @click="allocateAddress">分配</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="spaceMoveDialog.visible" :title="spaceMoveDialog.mode === 'batch' ? '批量归位地址空间' : '迁移前缀地址空间'" width="760px" top="6vh">
+      <el-alert
+        v-if="spaceMoveDialog.mode === 'batch'"
+        title="批量归位只处理尚未绑定地址空间的前缀；已绑定前缀请在列表中逐条迁移。"
+        type="info"
+        :closable="false"
+        show-icon
+      />
+      <div v-else class="netops-space-summary">
+        {{ spaceMoveDialog.row?.prefix }} · 当前 {{ spaceMoveDialog.row?.address_space_name || '未绑定' }}
+      </div>
+      <el-form label-width="100px" class="netops-space-form">
+        <el-form-item label="目标空间">
+          <el-select v-model="spaceMoveDialog.targetSpaceId" filterable style="width: 100%">
+            <el-option v-for="item in spaces" :key="item.id" :label="item.name" :value="item.id" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <div class="netops-drawer-toolbar">
+        <el-button :loading="spaceMoveDialog.loading" :disabled="!spaceMoveDialog.targetSpaceId" @click="runSpacePreview">预览影响</el-button>
+        <el-tag v-if="spaceMoveDialog.preview" :type="spaceMoveDialog.preview.can_confirm ? 'success' : 'warning'">
+          {{ spaceMoveDialog.preview.can_confirm ? '可执行' : '存在阻断项' }}
+        </el-tag>
+        <span v-if="spaceMoveDialog.preview" class="netops-device-sub">
+          影响地址 {{ spaceImpact('ip_addresses') }} · 地址池 {{ spaceImpact('pools') }}
+        </span>
+      </div>
+      <template v-if="spaceMoveDialog.preview">
+        <el-alert
+          v-for="(blocker, index) in spaceMoveDialog.preview.blockers || []"
+          :key="`${blocker.code}-${index}`"
+          :title="`${blocker.prefix ? blocker.prefix + ' · ' : ''}${blocker.message}`"
+          type="warning"
+          :closable="false"
+          show-icon
+        />
+        <el-table v-if="spaceMoveDialog.mode === 'batch'" :data="spaceMoveDialog.preview.items || []" size="small" stripe class="netops-space-table">
+          <el-table-column prop="prefix" label="前缀" min-width="150" />
+          <el-table-column label="当前空间" min-width="150">
+            <template #default="{ row }">{{ spaceLabel(row.current_address_space_id) }}</template>
+          </el-table-column>
+          <el-table-column label="可执行" width="90">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.can_confirm ? 'success' : 'warning'">{{ row.can_confirm ? '是' : '否' }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="阻断项" min-width="240">
+            <template #default="{ row }">
+              <span class="netops-device-sub">{{ (row.blockers || []).map((item) => item.message).join('；') || '-' }}</span>
+            </template>
+          </el-table-column>
+        </el-table>
+      </template>
+      <template #footer>
+        <el-button @click="spaceMoveDialog.visible = false">取消</el-button>
+        <el-button v-if="canManage" type="primary" :loading="spaceMoveDialog.saving" :disabled="!spaceMoveDialog.preview?.can_confirm" @click="applySpaceMove">确认迁移</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="importDialog.visible" title="从接口预览导入前缀" width="920px" top="5vh">
+      <div class="netops-drawer-toolbar">
+        <el-select v-model="importDialog.status" style="width: 140px" @change="applyImportFilters">
+          <el-option label="待创建" value="to_create" />
+          <el-option label="已存在" value="existing" />
+          <el-option label="归属待确认" value="scope_pending" />
+          <el-option label="全部" value="all" />
+        </el-select>
+        <el-input v-model="importDialog.q" clearable placeholder="搜索前缀 / 设备 / 接口" style="width: 240px" @keyup.enter="applyImportFilters" />
+        <el-button type="primary" @click="applyImportFilters">查询</el-button>
+        <div class="netops-drawer-toolbar-spacer" />
+        <span class="netops-device-sub">已选 {{ importDialog.selected.length }} 项</span>
+      </div>
+      <el-table
+        v-loading="importDialog.loading"
+        :data="importDialog.rows"
+        row-key="candidate_id"
+        size="small"
+        stripe
+        max-height="280"
+        @selection-change="onImportSelectionChange"
+      >
+        <el-table-column type="selection" width="44" />
+        <el-table-column prop="prefix" label="前缀" width="150" />
+        <el-table-column label="站点" min-width="120">
+          <template #default="{ row }">{{ siteLabel(row.site_id) }}</template>
+        </el-table-column>
+        <el-table-column label="地址空间" min-width="150">
+          <template #default="{ row }">{{ spaceLabel(row.address_space_id) }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="110">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.status === 'to_create' ? 'success' : row.status === 'existing' ? 'info' : 'warning'">
+              {{ candidateStatusLabel(row.status) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="接口 / IP" width="110">
+          <template #default="{ row }">{{ row.interface_count || 0 }} / {{ row.ip_count || 0 }}</template>
+        </el-table-column>
+        <el-table-column label="示例接口" min-width="220">
+          <template #default="{ row }">
+            <span class="netops-device-sub">{{ (row.interfaces || []).map((item) => `${item.device_name || item.device_id} ${item.interface_name}`).join('；') || '-' }}</span>
+          </template>
+        </el-table-column>
+      </el-table>
+      <div class="netops-pagination">
+        <el-pagination
+          v-model:current-page="importDialog.page"
+          v-model:page-size="importDialog.page_size"
+          :total="importDialog.total"
+          :page-sizes="[20, 50, 100]"
+          small
+          layout="total, sizes, prev, pager, next"
+          @current-change="loadImportCandidates"
+          @size-change="applyImportFilters"
+        />
+      </div>
+      <el-form v-if="importDialog.scopePending" label-width="110px" class="netops-space-form">
+        <el-form-item label="待确认归属">
+          <el-select v-model="importDialog.targetSpaceId" clearable filterable style="width: 260px">
+            <el-option v-for="item in spaces" :key="item.id" :label="item.name" :value="item.id" />
+          </el-select>
+          <span class="netops-device-sub">仅应用于所选“归属待确认”候选</span>
+        </el-form-item>
+      </el-form>
+      <div class="netops-drawer-toolbar">
+        <el-button :loading="importDialog.previewing" :disabled="!importDialog.selected.length" @click="runImportPreview">预览导入</el-button>
+        <el-button v-if="canManage" type="primary" :loading="importDialog.saving" :disabled="!importDialog.preview?.can_generate" @click="runImportGenerate">确认导入</el-button>
+        <span v-if="importDialog.preview" class="netops-device-sub">
+          新建前缀 {{ importDialog.preview.new_prefix_count || 0 }} · 新建地址 {{ importDialog.preview.new_address_count || 0 }} · 已有地址 {{ importDialog.preview.existing_address_count || 0 }}
+        </span>
+      </div>
+      <template v-if="importDialog.preview">
+        <el-alert
+          v-for="(blocker, index) in importDialog.preview.blockers || []"
+          :key="`import-blocker-${index}`"
+          :title="blocker.message || String(blocker)"
+          type="warning"
+          :closable="false"
+          show-icon
+        />
+        <el-table :data="importDialog.preview.groups || []" size="small" stripe max-height="220">
+          <el-table-column prop="prefix" label="前缀" width="150" />
+          <el-table-column prop="status" label="状态" width="100" />
+          <el-table-column label="接口 / IP" width="110">
+            <template #default="{ row }">{{ row.interface_count || 0 }} / {{ row.ip_count || 0 }}</template>
+          </el-table-column>
+          <el-table-column label="来源候选" width="110">
+            <template #default="{ row }">{{ row.source_count || 0 }}</template>
+          </el-table-column>
+          <el-table-column label="示例接口" min-width="240">
+            <template #default="{ row }">
+              <span class="netops-device-sub">{{ (row.interfaces || []).map((item) => `${item.device_name || item.device_id} ${item.interface_name}`).join('；') || '-' }}</span>
+            </template>
+          </el-table-column>
+        </el-table>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="gatewayDialog.visible" title="前缀网关候选" width="780px">
+      <div class="netops-drawer-toolbar">
+        <el-input v-model="gatewayDialog.gatewayIp" clearable placeholder="网关 IP（可选，用于精确匹配）" style="width: 260px" @keyup.enter="loadGatewayCandidates" />
+        <el-button :loading="gatewayDialog.loading" @click="loadGatewayCandidates">刷新候选</el-button>
+      </div>
+      <el-alert
+        v-if="gatewayDialog.data"
+        :title="gatewayStatusLabel(gatewayDialog.data.status)"
+        :type="gatewayDialog.data.status === 'matched' ? 'success' : gatewayDialog.data.status === 'no_candidate' ? 'info' : 'warning'"
+        :closable="false"
+        show-icon
+      />
+      <el-descriptions v-if="gatewayDialog.data?.selected" :column="2" border size="small" class="netops-space-table">
+        <el-descriptions-item label="设备">{{ gatewayDialog.data.selected.device_name || gatewayDialog.data.selected.device_id }}</el-descriptions-item>
+        <el-descriptions-item label="接口">{{ gatewayDialog.data.selected.interface_name }}</el-descriptions-item>
+        <el-descriptions-item label="地址">{{ gatewayDialog.data.selected.address }}</el-descriptions-item>
+        <el-descriptions-item label="归属">{{ gatewayDialog.data.selected.scope_status === 'resolved' ? '已解析' : '待确认' }}</el-descriptions-item>
+      </el-descriptions>
+      <el-table v-loading="gatewayDialog.loading" :data="gatewayDialog.data?.endpoints || []" size="small" stripe max-height="320">
+        <el-table-column label="设备" min-width="150">
+          <template #default="{ row }">{{ row.device_name || row.device_id }}</template>
+        </el-table-column>
+        <el-table-column prop="interface_name" label="接口" min-width="150" />
+        <el-table-column prop="address" label="地址" width="140" />
+        <el-table-column label="归属" width="100">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.scope_status === 'resolved' ? 'success' : 'warning'">{{ row.scope_status === 'resolved' ? '已解析' : '待确认' }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="上下文" min-width="160">
+          <template #default="{ row }">{{ row.context_type || '-' }} {{ row.local_context_key || '' }}</template>
+        </el-table-column>
+        <template #empty><el-empty description="暂无网关候选" :image-size="70" /></template>
+      </el-table>
+      <template #footer>
+        <el-button @click="gatewayDialog.visible = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -271,16 +474,24 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { LocationInformation, RefreshRight } from '@element-plus/icons-vue'
 import {
   allocateSubnetAddress,
+  applySubnetAddressSpace,
+  applySubnetAddressSpaceBatch,
   createIpamAddressSpace,
   createIpamSubnet,
   createSubnetAddress,
   deleteIpamSubnet,
   deleteIpamAddress,
+  generateInterfacePrefixes,
+  getSubnetGatewayCandidates,
   listCmdbSites,
   listCmdbVrfs,
+  listInterfacePrefixCandidates,
   listIpamAddressSpaces,
   listIpamSubnets,
   listSubnetAddresses,
+  previewInterfacePrefixImport,
+  previewSubnetAddressSpace,
+  previewSubnetAddressSpaceBatch,
   releaseIpamAddress,
   updateIpamSubnet,
 } from '@/api/modules/netops'
@@ -314,6 +525,40 @@ const subnetDialog = reactive({ visible: false, id: '', saving: false, form: {} 
 const addressDialog = reactive({ visible: false, saving: false, form: {} })
 const allocateDialog = reactive({ visible: false, saving: false, form: {} })
 
+const subnetSelection = ref([])
+const spaceMoveDialog = reactive({
+  visible: false,
+  mode: 'single',
+  row: null,
+  targetSpaceId: '',
+  preview: null,
+  loading: false,
+  saving: false,
+})
+const importDialog = reactive({
+  visible: false,
+  loading: false,
+  previewing: false,
+  saving: false,
+  status: 'to_create',
+  q: '',
+  page: 1,
+  page_size: 20,
+  total: 0,
+  rows: [],
+  selected: [],
+  scopePending: false,
+  targetSpaceId: '',
+  preview: null,
+  idempotencyKey: '',
+})
+const gatewayDialog = reactive({
+  visible: false,
+  loading: false,
+  gatewayIp: '',
+  data: null,
+})
+
 const pageRegisteredIps = computed(() => subnets.value.reduce((sum, row) => sum + Number(row.registered_ips || 0), 0))
 const pageUtilization = computed(() => {
   if (!subnets.value.length) return 0
@@ -325,6 +570,248 @@ const pageUtilization = computed(() => {
 
 function statusLabel(value) {
   return { active: '启用', container: '容器', reserved: '保留', inactive: '停用' }[value] || value || '-'
+}
+
+function candidateStatusLabel(value) {
+  return { to_create: '待创建', existing: '已存在', scope_pending: '归属待确认' }[value] || value || '-'
+}
+
+function gatewayStatusLabel(value) {
+  return {
+    matched: '已匹配唯一网关候选',
+    ambiguous: '存在多个网关候选，请人工确认',
+    scope_pending: '候选存在但地址空间待确认',
+    no_candidate: '当前快照中没有匹配候选',
+    needs_site: '前缀未绑定站点，无法查询网关候选',
+  }[value] || value || '-'
+}
+
+function siteLabel(id) {
+  if (!id) return '-'
+  return sites.value.find((item) => item.id === id)?.site_name || String(id)
+}
+
+function spaceLabel(id) {
+  if (!id) return '未绑定'
+  return spaces.value.find((item) => item.id === id)?.name || String(id)
+}
+
+function isPendingPrefix(row) {
+  return !row.address_space_id
+}
+
+function onSubnetSelectionChange(rows) {
+  subnetSelection.value = rows
+}
+
+function spaceImpact(key) {
+  const preview = spaceMoveDialog.preview
+  if (!preview) return 0
+  if (spaceMoveDialog.mode === 'batch') return preview.totals?.[key] ?? 0
+  return preview.impact?.[key] ?? 0
+}
+
+function openSpaceMoveDialog(row) {
+  spaceMoveDialog.mode = 'single'
+  spaceMoveDialog.row = row
+  spaceMoveDialog.targetSpaceId = ''
+  spaceMoveDialog.preview = null
+  spaceMoveDialog.visible = true
+}
+
+function openBatchSpaceDialog() {
+  if (!subnetSelection.value.length) return
+  spaceMoveDialog.mode = 'batch'
+  spaceMoveDialog.row = null
+  spaceMoveDialog.targetSpaceId = ''
+  spaceMoveDialog.preview = null
+  spaceMoveDialog.visible = true
+}
+
+async function runSpacePreview() {
+  if (!spaceMoveDialog.targetSpaceId) return
+  spaceMoveDialog.loading = true
+  try {
+    if (spaceMoveDialog.mode === 'batch') {
+      spaceMoveDialog.preview = await previewSubnetAddressSpaceBatch({
+        address_space_id: spaceMoveDialog.targetSpaceId,
+        prefix_ids: subnetSelection.value.map((row) => row.id),
+      })
+    } else {
+      const payload = { address_space_id: spaceMoveDialog.targetSpaceId }
+      if (spaceMoveDialog.row?.tenant_id) payload.tenant_id = spaceMoveDialog.row.tenant_id
+      spaceMoveDialog.preview = await previewSubnetAddressSpace(spaceMoveDialog.row.id, payload)
+    }
+  } catch (error) {
+    spaceMoveDialog.preview = null
+    ElMessage.error(errorMessage(error, '预览地址空间影响失败'))
+  } finally {
+    spaceMoveDialog.loading = false
+  }
+}
+
+async function applySpaceMove() {
+  const preview = spaceMoveDialog.preview
+  if (!preview?.can_confirm) return
+  spaceMoveDialog.saving = true
+  try {
+    if (spaceMoveDialog.mode === 'batch') {
+      await applySubnetAddressSpaceBatch({
+        address_space_id: spaceMoveDialog.targetSpaceId,
+        expected_target_revision: preview.expected_target_revision,
+        confirmed: true,
+        items: (preview.items || []).map((item) => ({
+          prefix_id: item.prefix_id,
+          expected_updated_at: item.expected_updated_at,
+          expected_revision: item.expected_revision,
+        })),
+      })
+    } else {
+      const row = spaceMoveDialog.row
+      const payload = {
+        address_space_id: spaceMoveDialog.targetSpaceId,
+        expected_updated_at: preview.expected_updated_at,
+        expected_revision: preview.expected_revision,
+        confirmed: true,
+      }
+      if (row?.tenant_id) payload.tenant_id = row.tenant_id
+      await applySubnetAddressSpace(row.id, payload)
+      if (subnetDrawer.subnet?.id === row.id) {
+        subnetDrawer.subnet = {
+          ...subnetDrawer.subnet,
+          address_space_id: spaceMoveDialog.targetSpaceId,
+          address_space_name: spaceLabel(spaceMoveDialog.targetSpaceId),
+          scope_status: 'resolved',
+        }
+      }
+    }
+    ElMessage.success('地址空间已更新')
+    spaceMoveDialog.visible = false
+    subnetSelection.value = []
+    await Promise.all([loadSubnets(), loadOptions()])
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '更新地址空间失败'))
+  } finally {
+    spaceMoveDialog.saving = false
+  }
+}
+
+function openImportDialog() {
+  importDialog.visible = true
+  importDialog.status = 'to_create'
+  importDialog.q = ''
+  importDialog.page = 1
+  importDialog.rows = []
+  importDialog.total = 0
+  importDialog.selected = []
+  importDialog.scopePending = false
+  importDialog.targetSpaceId = ''
+  importDialog.preview = null
+  importDialog.idempotencyKey = `ui-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  loadImportCandidates()
+}
+
+async function loadImportCandidates() {
+  importDialog.loading = true
+  try {
+    const params = {
+      page: importDialog.page,
+      page_size: importDialog.page_size,
+      status: importDialog.status || 'all',
+    }
+    if (importDialog.q) params.q = importDialog.q
+    const data = await listInterfacePrefixCandidates(params)
+    importDialog.rows = data?.candidates || []
+    importDialog.total = data?.filtered_count || 0
+    importDialog.selected = []
+    importDialog.scopePending = false
+    importDialog.preview = null
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载接口前缀候选失败'))
+  } finally {
+    importDialog.loading = false
+  }
+}
+
+function applyImportFilters() {
+  importDialog.page = 1
+  importDialog.preview = null
+  loadImportCandidates()
+}
+
+function onImportSelectionChange(rows) {
+  importDialog.selected = rows
+  importDialog.scopePending = rows.some((row) => row.status === 'scope_pending')
+  importDialog.preview = null
+}
+
+function importOverrides() {
+  const overrides = {}
+  if (!importDialog.targetSpaceId) return overrides
+  importDialog.selected.forEach((row) => {
+    if (row.status === 'scope_pending') {
+      overrides[row.candidate_id] = importDialog.targetSpaceId
+    }
+  })
+  return overrides
+}
+
+async function runImportPreview() {
+  if (!importDialog.selected.length) return
+  importDialog.previewing = true
+  try {
+    importDialog.preview = await previewInterfacePrefixImport({
+      candidate_ids: importDialog.selected.map((row) => row.candidate_id),
+      address_space_overrides: importOverrides(),
+    })
+  } catch (error) {
+    importDialog.preview = null
+    ElMessage.error(errorMessage(error, '预览接口前缀导入失败'))
+  } finally {
+    importDialog.previewing = false
+  }
+}
+
+async function runImportGenerate() {
+  if (!importDialog.preview?.can_generate) return
+  importDialog.saving = true
+  try {
+    const data = await generateInterfacePrefixes({
+      candidate_ids: importDialog.selected.map((row) => row.candidate_id),
+      address_space_overrides: importOverrides(),
+      idempotency_key: importDialog.idempotencyKey,
+    })
+    ElMessage.success(`已创建 ${data?.created_prefixes || 0} 个前缀、${data?.created_addresses || 0} 个地址`)
+    importDialog.visible = false
+    await Promise.all([loadSubnets(), loadOptions()])
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '导入接口前缀失败'))
+  } finally {
+    importDialog.saving = false
+  }
+}
+
+async function openGatewayDialog() {
+  if (!subnetDrawer.subnet) return
+  gatewayDialog.visible = true
+  gatewayDialog.gatewayIp = subnetDrawer.subnet.gateway || ''
+  gatewayDialog.data = null
+  await loadGatewayCandidates()
+}
+
+async function loadGatewayCandidates() {
+  if (!subnetDrawer.subnet) return
+  gatewayDialog.loading = true
+  try {
+    const params = {}
+    if (gatewayDialog.gatewayIp) params.gateway_ip = gatewayDialog.gatewayIp
+    gatewayDialog.data = await getSubnetGatewayCandidates(subnetDrawer.subnet.id, params)
+  } catch (error) {
+    gatewayDialog.data = null
+    ElMessage.error(errorMessage(error, '加载网关候选失败'))
+  } finally {
+    gatewayDialog.loading = false
+  }
 }
 
 function errorMessage(error, fallback) {
@@ -591,6 +1078,20 @@ onMounted(async () => {
 .netops-pagination {
   display: flex;
   justify-content: flex-end;
+  margin-top: 12px;
+}
+
+.netops-space-summary {
+  margin: 12px 0;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+}
+
+.netops-space-form {
+  margin-top: 12px;
+}
+
+.netops-space-table {
   margin-top: 12px;
 }
 </style>

@@ -12,7 +12,12 @@ os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 from netops import features
 from netops.network import rack_ops_service, services
 from netops.network.urls import router
-from netops.network.views import SubnetViewSet
+from netops.network.views import (
+    SubnetViewSet,
+    _id_list,
+    _revision_value,
+    _space_overrides,
+)
 
 
 class NetworkRouteTests(SimpleTestCase):
@@ -22,7 +27,8 @@ class NetworkRouteTests(SimpleTestCase):
             'cmdb-sites', 'cmdb-racks', 'cmdb-vrfs', 'cmdb-vlans',
             'cmdb-device-types', 'cmdb-rack-devices', 'cmdb-odf',
             'ipam-address-spaces', 'ipam-subnets', 'ipam-addresses',
-            'ipam-inventory', 'reconciliation', 'ip-locator',
+            'ipam-interface-prefixes', 'ipam-inventory', 'reconciliation',
+            'ip-locator',
         })
 
     def test_app_is_installed(self):
@@ -32,6 +38,42 @@ class NetworkRouteTests(SimpleTestCase):
     def test_subnet_address_route_is_reversible(self):
         url = reverse('netops-ipam-subnet-addresses', kwargs={'pk': 'prefix-1'})
         self.assertEqual(url, '/api/netops/ipam-subnets/prefix-1/addresses/')
+
+    def test_address_space_routes_are_reversible(self):
+        self.assertEqual(
+            reverse('netops-ipam-subnet-address-space-preview', kwargs={'pk': 'p1'}),
+            '/api/netops/ipam-subnets/p1/address-space/preview/',
+        )
+        self.assertEqual(
+            reverse('netops-ipam-subnet-address-space-apply', kwargs={'pk': 'p1'}),
+            '/api/netops/ipam-subnets/p1/address-space/',
+        )
+        self.assertEqual(
+            reverse('netops-ipam-subnet-address-space-batch-preview'),
+            '/api/netops/ipam-subnets/address-space/batch/preview/',
+        )
+        self.assertEqual(
+            reverse('netops-ipam-subnet-address-space-batch-apply'),
+            '/api/netops/ipam-subnets/address-space/batch/',
+        )
+        self.assertEqual(
+            reverse('netops-ipam-subnet-gateway-candidates', kwargs={'pk': 'p1'}),
+            '/api/netops/ipam-subnets/p1/gateway-candidates/',
+        )
+
+    def test_interface_prefix_routes_are_reversible(self):
+        self.assertEqual(
+            reverse('netops-ipam-interface-prefix-list'),
+            '/api/netops/ipam-interface-prefixes/',
+        )
+        self.assertEqual(
+            reverse('netops-ipam-interface-prefix-preview'),
+            '/api/netops/ipam-interface-prefixes/preview/',
+        )
+        self.assertEqual(
+            reverse('netops-ipam-interface-prefix-generate'),
+            '/api/netops/ipam-interface-prefixes/generate/',
+        )
 
     def test_reconciliation_finding_action_route_is_reversible(self):
         url = reverse(
@@ -95,6 +137,25 @@ class PayloadHelperTests(SimpleTestCase):
         self.assertFalse(services.as_bool('0'))
         self.assertFalse(services.as_bool(None))
         self.assertTrue(services.as_bool(None, default=True))
+
+
+class AddressSpacePayloadTests(SimpleTestCase):
+    def test_id_list_rejects_duplicates(self):
+        with self.assertRaisesRegex(Exception, '重复'):
+            _id_list({'prefix_ids': ['p1', 'p1']}, 'prefix_ids')
+
+    def test_id_list_requires_values_when_requested(self):
+        with self.assertRaisesRegex(Exception, '不能为空'):
+            _id_list({'candidate_ids': []}, 'candidate_ids', required=True)
+
+    def test_space_overrides_rejects_incomplete_pairs(self):
+        with self.assertRaisesRegex(Exception, '覆盖'):
+            _space_overrides({'address_space_overrides': {'c1': ''}})
+
+    def test_revision_value_rejects_non_positive(self):
+        with self.assertRaisesRegex(Exception, '大于等于 1'):
+            _revision_value(0)
+        self.assertEqual(_revision_value('3'), 3)
 
 
 class RackBatchTests(SimpleTestCase):

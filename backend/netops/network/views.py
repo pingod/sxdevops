@@ -41,6 +41,64 @@ def _auth_context(view, request):
     return helpers.audit_context(request.user, request)
 
 
+def _space_target_id(request):
+    target = str(request.data.get('address_space_id') or '').strip()
+    if not target:
+        raise ValidationError('address_space_id 不能为空')
+    return target
+
+
+def _id_list(data, key, *, required=False):
+    raw = data.get(key)
+    if raw is None:
+        raw = []
+    if not isinstance(raw, list):
+        raise ValidationError(f'{key} 必须是数组')
+    values = []
+    seen = set()
+    for item in raw:
+        value = str(item or '').strip()
+        if not value:
+            continue
+        if value in seen:
+            raise ValidationError(f'{key} 不能包含重复项')
+        seen.add(value)
+        values.append(value)
+    if required and not values:
+        raise ValidationError(f'{key} 不能为空')
+    return values
+
+
+def _revision_value(raw, field='expected_revision'):
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise ValidationError(f'{field} 必须是整数')
+    if value < 1:
+        raise ValidationError(f'{field} 必须大于等于 1')
+    return value
+
+
+def _expected_revision(data):
+    return _revision_value(data.get('expected_revision'))
+
+
+def _space_overrides(data):
+    raw = data.get('address_space_overrides')
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValidationError('address_space_overrides 必须是对象')
+    overrides = {}
+    for key, value in raw.items():
+        key_text = str(key or '').strip()
+        value_text = str(value or '').strip()
+        if not key_text or not value_text:
+            raise ValidationError('地址空间覆盖必须包含候选 ID 和地址空间 ID')
+        overrides[key_text] = value_text
+    return overrides
+
+
 class SiteViewSet(NetopsServiceViewSet):
     netops_module = 'cmdb'
     rbac_permissions = {
@@ -734,6 +792,11 @@ class SubnetViewSet(NetopsServiceViewSet):
         'partial_update': 'netops.ipam.manage',
         'destroy': 'netops.ipam.manage',
         'allocate': 'netops.ipam.manage',
+        'address_space_preview': 'netops.ipam.view',
+        'address_space_apply': 'netops.ipam.manage',
+        'address_space_batch_preview': 'netops.ipam.view',
+        'address_space_batch_apply': 'netops.ipam.manage',
+        'gateway_candidates': 'netops.ipam.view',
     }
 
     def get_permissions(self):
@@ -874,6 +937,178 @@ class SubnetViewSet(NetopsServiceViewSet):
             summary=str(row.get('prefix') or ''), resource_type='prefix', resource_id=pk,
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=['post'], url_path='address-space/preview')
+    def address_space_preview(self, request, pk=None):
+        target_space_id = _space_target_id(request)
+        with engine_connection() as conn:
+            row = _run(helpers.get_prefix_detail, conn, pk)
+        if not row:
+            raise NotFound('前缀不存在')
+        mode = 'move' if str(row.get('address_space_id') or '').strip() else 'resolve'
+        function = (
+            'preview_prefix_address_space_move'
+            if mode == 'move'
+            else 'preview_prefix_address_space'
+        )
+        payload = self.call_service(
+            'ipam_address_space_service', function, pk,
+            address_space_id=target_space_id,
+            security_tenant_id=str(request.data.get('tenant_id') or '').strip() or None,
+        )
+        if payload is None:
+            raise NotFound('前缀不存在')
+        return Response({**payload, 'mode': mode})
+
+    @action(detail=True, methods=['post'], url_path='address-space')
+    def address_space_apply(self, request, pk=None):
+        target_space_id = _space_target_id(request)
+        expected_updated_at = str(request.data.get('expected_updated_at') or '').strip()
+        if not expected_updated_at:
+            raise ValidationError('expected_updated_at 不能为空，请先预览')
+        expected_revision = _expected_revision(request.data)
+        with engine_connection() as conn:
+            row = _run(helpers.get_prefix_detail, conn, pk)
+        if not row:
+            raise NotFound('前缀不存在')
+        mode = 'move' if str(row.get('address_space_id') or '').strip() else 'resolve'
+        function = (
+            'move_prefix_address_space' if mode == 'move'
+            else 'resolve_prefix_address_space'
+        )
+        payload = self.call_service(
+            'ipam_address_space_service', function, pk,
+            address_space_id=target_space_id,
+            expected_updated_at=expected_updated_at,
+            expected_revision=expected_revision,
+            confirmed=helpers.as_bool(request.data.get('confirmed')),
+            security_tenant_id=str(request.data.get('tenant_id') or '').strip() or None,
+            audit_context=_auth_context(self, request),
+        )
+        mirror_event(
+            request, action='netops.ipam.prefix.address_space', title='迁移前缀地址空间',
+            summary=str(row.get('prefix') or ''),
+            resource_type='prefix', resource_id=pk,
+        )
+        return Response({**payload, 'mode': mode})
+
+    @action(detail=False, methods=['post'], url_path='address-space/batch/preview')
+    def address_space_batch_preview(self, request):
+        prefix_ids = _id_list(request.data, 'prefix_ids', required=True)
+        payload = self.call_service(
+            'ipam_address_space_service', 'preview_prefix_address_space_batch',
+            prefix_ids,
+            address_space_id=_space_target_id(request),
+            security_tenant_id=str(request.data.get('tenant_id') or '').strip() or None,
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['post'], url_path='address-space/batch')
+    def address_space_batch_apply(self, request):
+        raw_items = request.data.get('items')
+        if not isinstance(raw_items, list) or not raw_items:
+            raise ValidationError('items 不能为空')
+        items = []
+        for raw in raw_items:
+            if not isinstance(raw, dict):
+                raise ValidationError('items 每一项必须是对象')
+            items.append({
+                'prefix_id': str(raw.get('prefix_id') or '').strip(),
+                'expected_updated_at': str(raw.get('expected_updated_at') or '').strip(),
+                'expected_revision': _revision_value(raw.get('expected_revision')),
+            })
+        payload = self.call_service(
+            'ipam_address_space_service', 'resolve_prefix_address_space_batch',
+            items,
+            address_space_id=_space_target_id(request),
+            expected_target_revision=_revision_value(
+                request.data.get('expected_target_revision'),
+                'expected_target_revision',
+            ),
+            confirmed=helpers.as_bool(request.data.get('confirmed')),
+            security_tenant_id=str(request.data.get('tenant_id') or '').strip() or None,
+            audit_context=_auth_context(self, request),
+        )
+        mirror_event(
+            request, action='netops.ipam.prefix.space_batch',
+            title='批量归位前缀地址空间', summary=f'{len(items)} 个前缀',
+            resource_type='prefix',
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['get'], url_path='gateway-candidates')
+    def gateway_candidates(self, request, pk=None):
+        with engine_connection() as conn:
+            row = _run(helpers.get_prefix_detail, conn, pk)
+        if not row:
+            raise NotFound('前缀不存在')
+        payload = self.call_service(
+            'ipam_service', 'get_prefix_gateway_candidates',
+            prefix=str(row.get('prefix') or ''),
+            site_id=str(row.get('site_id') or '').strip() or None,
+            tenant_id=str(
+                request.query_params.get('tenant_id') or helpers.DEFAULT_TENANT
+            ).strip(),
+            gateway_ip=_query(request, 'gateway_ip') or None,
+            address_space_id=str(row.get('address_space_id') or '').strip() or None,
+        )
+        return Response(payload)
+
+
+class InterfacePrefixViewSet(NetopsServiceViewSet):
+    netops_module = 'ipam'
+    rbac_permissions = {
+        'list': 'netops.ipam.view',
+        'preview': 'netops.ipam.view',
+        'generate': 'netops.ipam.manage',
+    }
+
+    def list(self, request):
+        page, page_size = _paged(request, default_size=25)
+        payload = self.call_service(
+            'ipam_service', 'preview_interface_prefixes',
+            page=page, page_size=page_size,
+            status=_query(request, 'status', 'all') or 'all',
+            q=_query(request, 'q') or _query(request, 'search'),
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['post'])
+    def preview(self, request):
+        payload = self.call_service(
+            'ipam_service', 'preview_interface_prefix_import',
+            _id_list(request.data, 'candidate_ids', required=True),
+            address_space_overrides=_space_overrides(request.data),
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['post'])
+    def generate(self, request):
+        candidate_ids = _id_list(request.data, 'candidate_ids')
+        all_pending = helpers.as_bool(request.data.get('all_pending'))
+        if not candidate_ids and not all_pending:
+            raise ValidationError('请提供 candidate_ids，或显式设置 all_pending=true')
+        kwargs = {
+            'all_pending': all_pending,
+            'address_space_overrides': _space_overrides(request.data),
+            'audit_context': _auth_context(self, request),
+            'idempotency_key': str(request.data.get('idempotency_key') or '').strip() or None,
+            'idempotency_tenant_id': (
+                str(request.data.get('tenant_id') or '').strip() or None
+            ),
+        }
+        if candidate_ids:
+            kwargs['candidate_ids'] = candidate_ids
+        payload = self.call_service(
+            'ipam_service', 'generate_interface_prefixes', **kwargs
+        )
+        mirror_event(
+            request, action='netops.ipam.prefix.import',
+            title='从接口预览导入 IP 前缀',
+            summary=f"创建 {payload.get('created_prefixes', 0)} 个前缀",
+            resource_type='prefix',
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
 
 
 class AddressViewSet(NetopsServiceViewSet):

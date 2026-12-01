@@ -5,6 +5,7 @@ from .views import (
     AddressSpaceViewSet,
     AddressViewSet,
     DeviceTypeViewSet,
+    InterfacePrefixViewSet,
     IpInventoryViewSet,
     IpLocatorViewSet,
     OdfViewSet,
@@ -28,6 +29,10 @@ router.register('cmdb-odf', OdfViewSet, basename='netops-cmdb-odf')
 router.register('ipam-address-spaces', AddressSpaceViewSet, basename='netops-ipam-space')
 router.register('ipam-subnets', SubnetViewSet, basename='netops-ipam-subnet')
 router.register('ipam-addresses', AddressViewSet, basename='netops-ipam-address')
+router.register(
+    'ipam-interface-prefixes', InterfacePrefixViewSet,
+    basename='netops-ipam-interface-prefix',
+)
 router.register('ipam-inventory', IpInventoryViewSet, basename='netops-ipam-inventory')
 router.register('reconciliation', ReconciliationViewSet, basename='netops-reconciliation')
 router.register('ip-locator', IpLocatorViewSet, basename='netops-ip-locator')
