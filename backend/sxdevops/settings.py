@@ -575,6 +575,10 @@ os.environ.setdefault(
     'STORAGE_SPOOL_ROOT',
     os.getenv('NETOPS_SPOOL_ROOT', str(BASE_DIR / 'netops' / 'data' / 'spool')),
 )
+NETOPS_CHANGE_ATTACHMENT_ROOT = os.getenv(
+    'NETOPS_CHANGE_ATTACHMENT_ROOT',
+    str(BASE_DIR / 'netops' / 'data' / 'change_order_attachments'),
+).strip()
 _netops_librenms_hosts = os.getenv('NETOPS_LIBRENMS_ALLOWED_HOSTS', '').strip()
 if _netops_librenms_hosts:
     os.environ.setdefault('LIBRENMS_ALLOWED_HOSTS', _netops_librenms_hosts)

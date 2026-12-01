@@ -108,6 +108,7 @@ def _payload(data, partial=False):
 
 def list_orders(params, user):
     params = params if isinstance(params, dict) else {}
+    bookmarked = str(params.get('bookmarked') or '').strip().lower() in {'1', 'true', 'yes'}
     with _connection() as conn:
         items, total = _engine().list_change_orders(
             conn,
@@ -117,6 +118,7 @@ def list_orders(params, user):
             priority=_text(params.get('priority'), 'priority', 32),
             search=_text(params.get('search'), 'search', 200),
             order_type=_text(params.get('order_type'), 'order_type', 32),
+            bookmarked_by=_user_id(user) if bookmarked else '',
             requester_id=_user_id(user),
             tenant_id=_tenant(user),
         )
@@ -217,10 +219,22 @@ def transition_order(order_id, data, user):
             raise ValueError('提交初审前必须指定初审人')
     if status == 'cancelled' and requester_id and requester_id != actor_id and not is_admin:
         raise ValueError('只有申请人或管理员可以取消工单')
+    comment = _text(data.get('comment'), 'comment', 4000)
     with _connection() as conn:
         updated = _engine().update_change_order(conn, order_id, {'status': status})
     if not updated:
         raise LookupError('变更工单不存在')
+    if comment:
+        from . import collaboration
+
+        comment_type = 'rejection' if status == 'rejected' else (
+            'approval' if status in {'final_review', 'approved'} else 'comment'
+        )
+        with collaboration._connection() as conn:
+            collaboration.record_comment(
+                conn, order_id, comment, user, comment_type,
+            )
+            conn.commit()
     return updated
 
 

@@ -1,5 +1,6 @@
 """变更工单的单元测试（不访问 nexora 数据库）。"""
 import os
+import tempfile
 from unittest import mock
 
 from django.apps import apps as django_apps
@@ -9,7 +10,7 @@ from django.urls import reverse
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
-from netops.changeorders import services
+from netops.changeorders import collaboration, services
 from netops.changeorders.urls import router
 from netops.changeorders.views import ChangeOrderTemplateViewSet, ChangeOrderViewSet
 
@@ -38,6 +39,34 @@ class ChangeOrderRouteTests(SimpleTestCase):
             '/api/netops/change-orders/o-1/bookmark/',
         )
         self.assertEqual(
+            reverse('netops-change-order-attachments', args=['o-1']),
+            '/api/netops/change-orders/o-1/attachments/',
+        )
+        self.assertEqual(
+            reverse('netops-change-order-attachment-detail', args=['o-1', 'att-1']),
+            '/api/netops/change-orders/o-1/attachments/att-1/',
+        )
+        self.assertEqual(
+            reverse('netops-change-order-comments', args=['o-1']),
+            '/api/netops/change-orders/o-1/comments/',
+        )
+        self.assertEqual(
+            reverse('netops-change-order-result-review', args=['o-1']),
+            '/api/netops/change-orders/o-1/result-review/',
+        )
+        self.assertEqual(
+            reverse('netops-change-order-reminders'),
+            '/api/netops/change-orders/reminders/',
+        )
+        self.assertEqual(
+            reverse('netops-change-order-bulk-transition'),
+            '/api/netops/change-orders/bulk-transition/',
+        )
+        self.assertEqual(
+            reverse('netops-change-order-export'),
+            '/api/netops/change-orders/export/',
+        )
+        self.assertEqual(
             reverse('netops-change-order-template-list'),
             '/api/netops/change-order-templates/',
         )
@@ -64,6 +93,22 @@ class ChangeOrderFeatureTests(SimpleTestCase):
         self.assertEqual(
             ChangeOrderViewSet.rbac_permissions['transition'],
             'netops.change.manage',
+        )
+        self.assertEqual(
+            ChangeOrderViewSet.rbac_permissions['attachments'],
+            'netops.change.view',
+        )
+        self.assertEqual(
+            ChangeOrderViewSet.rbac_permissions['result_review'],
+            'netops.change.manage',
+        )
+        self.assertEqual(
+            ChangeOrderViewSet.rbac_permissions['bulk_transition'],
+            'netops.change.manage',
+        )
+        self.assertEqual(
+            ChangeOrderViewSet.rbac_permissions['export'],
+            'netops.change.view',
         )
         self.assertEqual(
             ChangeOrderTemplateViewSet.rbac_permissions['create'],
@@ -127,3 +172,82 @@ class ChangeOrderPayloadTests(SimpleTestCase):
     def test_template_requires_name(self):
         with self.assertRaisesMessage(ValueError, 'name 不能为空'):
             services.create_template({}, {'username': 't'})
+
+
+class ChangeOrderCollaborationTests(SimpleTestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        overrides = override_settings(NETOPS_CHANGE_ATTACHMENT_ROOT=temporary.name)
+        overrides.enable()
+        self.addCleanup(overrides.disable)
+
+    def test_attachment_extension_is_restricted(self):
+        class Upload:
+            name = 'payload.exe'
+            size = 10
+
+            def chunks(self):
+                yield b'x' * 10
+
+        with mock.patch.object(collaboration, '_ensure_order', return_value={}):
+            with self.assertRaisesMessage(ValueError, '不支持的附件类型'):
+                collaboration.save_attachment('o-1', Upload(), {'username': 't'})
+
+    def test_attachment_size_is_limited(self):
+        class Upload:
+            name = 'notes.txt'
+            size = collaboration.MAX_ATTACHMENT_BYTES + 1
+
+        with mock.patch.object(collaboration, '_ensure_order', return_value={}):
+            with self.assertRaisesMessage(ValueError, '10 MB'):
+                collaboration.save_attachment('o-1', Upload(), {'username': 't'})
+
+    def test_safe_path_rejects_escape(self):
+        with self.assertRaisesMessage(ValueError, '路径不合法'):
+            collaboration._safe_path('/etc/passwd')
+
+    def test_result_review_requires_review_status(self):
+        with mock.patch.object(
+            collaboration, '_ensure_order',
+            return_value={'id': 'o-1', 'status': 'approved'},
+        ):
+            with self.assertRaisesMessage(ValueError, '实施复核阶段'):
+                collaboration.result_review(
+                    'o-1', {'decision': 'pass', 'summary': 'ok'}, {'username': 't'},
+                )
+
+    def test_result_review_requires_permission(self):
+        with mock.patch.object(
+            collaboration, '_ensure_order',
+            return_value={'id': 'o-1', 'status': 'implementation_review'},
+        ), mock.patch.object(collaboration, '_can_result_review', return_value=False):
+            with self.assertRaisesMessage(PermissionError, '复核人'):
+                collaboration.result_review(
+                    'o-1', {'decision': 'pass', 'summary': 'ok'}, {'username': 't'},
+                )
+
+    def test_result_review_decision_is_validated(self):
+        with mock.patch.object(
+            collaboration, '_ensure_order',
+            return_value={'id': 'o-1', 'status': 'implementation_review'},
+        ), mock.patch.object(collaboration, '_can_result_review', return_value=True):
+            with self.assertRaisesMessage(ValueError, 'pass 或 fail'):
+                collaboration.result_review(
+                    'o-1', {'decision': 'maybe', 'summary': 'ok'}, {'username': 't'},
+                )
+
+    def test_bulk_transition_limits_orders(self):
+        with self.assertRaisesMessage(ValueError, '最多处理'):
+            collaboration.bulk_transition(
+                [f'o-{index}' for index in range(collaboration.MAX_BULK_ORDERS + 1)],
+                'cancelled', {'username': 't'},
+            )
+
+    def test_export_csv_has_bom_columns(self):
+        content = collaboration.export_csv([{
+            'order_number': 'CHG-1', 'title': '测试变更', 'status': 'draft',
+        }])
+        self.assertTrue(content.startswith('工单号,标题'))
+        self.assertIn('CHG-1', content)
+        self.assertIn('测试变更', content)
