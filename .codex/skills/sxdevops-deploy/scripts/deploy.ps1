@@ -133,7 +133,7 @@ podman-compose up -d --force-recreate sxdevops cmdb-sync-scheduler aiops-chat-wo
 phase=health
 curl --retry 12 --retry-connrefused --retry-delay 2 -fsS -o /tmp/sxdevops-health.html -w 'HTTP=%{http_code} SIZE=%{size_download}\n' http://127.0.0.1:8000/
 podman exec sxdevops-app python manage.py check
-image="$(podman image inspect localhost/sxdevops:latest --format '{{.Id}}')"
+image="$(podman inspect sxdevops-app --format '{{.Image}}')"
 for container in sxdevops-app sxdevops-cmdb-sync-scheduler sxdevops-aiops-chat-worker; do
     container_image="$(podman inspect "$container" --format '{{.Image}}')"
     status="$(podman inspect "$container" --format '{{.State.Status}}')"

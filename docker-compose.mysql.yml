@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: sxdevops:latest
+    image: sxdevops:${SXDEVOPS_IMAGE_TAG:-v2.1.0}
     container_name: sxdevops-app
     restart: unless-stopped
     depends_on:
@@ -42,7 +42,7 @@ services:
       - "8000:8000"
 
   cmdb-sync-scheduler:
-    image: sxdevops:latest
+    image: sxdevops:${SXDEVOPS_IMAGE_TAG:-v2.1.0}
     container_name: sxdevops-cmdb-sync-scheduler
     restart: unless-stopped
     depends_on:
@@ -75,7 +75,7 @@ services:
     command: ["python", "manage.py", "run_cmdb_sync_scheduler", "--interval", "60", "--limit", "10"]
 
   aiops-chat-worker:
-    image: sxdevops:latest
+    image: sxdevops:${SXDEVOPS_IMAGE_TAG:-v2.1.0}
     container_name: sxdevops-aiops-chat-worker
     restart: unless-stopped
     depends_on:

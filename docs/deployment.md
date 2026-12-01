@@ -105,16 +105,27 @@ docker compose -f docker-compose.yml -f compose.production.local exec sxdevops p
 1. 进入维护窗口，停止接收新的聊天和执行任务，处理 queued/running 聊天、实际任务、待确认动作及未完成验证。
 2. 备份业务数据库、共享 checkpoint 表或 SQLite checkpoint 文件、运行卷、私有配置与加密密钥；记录旧镜像摘要并验证备份可读取。SQLite 文件应在写入进程停止后备份，或使用 SQLite 一致性备份方式。
 3. 需要跨数据库表一致性的备份时，停止所有写入方后执行。PostgreSQL 可使用 `pg_dump` / `pg_restore`；MySQL 可使用受控备份工具或 `mysqldump --single-transaction`（适用于事务表），凭据通过受限配置提供；不要在共享命令行或日志中明文传递密码。
-4. 停止五项应用服务，保留数据库和卷，构建候选镜像并执行一次完整迁移。
+4. 停止全部应用服务（数据库与缓存保持运行），构建候选镜像并执行一次完整迁移。
 
 ```bash
-docker compose stop sxdevops aiops-chat-worker cmdb-sync-scheduler alert-escalation-scheduler observability-scheduler netops-worker netops-scheduler
+docker compose stop sxdevops aiops-chat-worker cmdb-sync-scheduler inspection-scheduler network-poller alert-escalation-scheduler observability-scheduler planning-engine netops-worker netops-scheduler
 docker compose build sxdevops
 docker compose run --rm -e SXDEVOPS_MIGRATE=0 -e SXDEVOPS_SEED_DATA=0 -e SXDEVOPS_SEED_TEMPLATES=0 sxdevops python manage.py migrate --noinput
-docker compose up -d --force-recreate sxdevops cmdb-sync-scheduler aiops-chat-worker alert-escalation-scheduler observability-scheduler netops-worker netops-scheduler
+docker compose up -d --force-recreate sxdevops aiops-chat-worker cmdb-sync-scheduler inspection-scheduler network-poller alert-escalation-scheduler observability-scheduler planning-engine netops-worker netops-scheduler
 ```
 
+发布前在仓库根目录执行 `python tools/check_version_consistency.py`，确认前端版本、README、Compose 默认镜像标签与 `docs/releases/` 中的发布说明一致；镜像标签默认取 `SXDEVOPS_IMAGE_TAG`，未设置时使用 Compose 中的发行版本。
+
 重建镜像后显式重建应用容器，避免仅镜像更新而旧容器继续运行。不要运行 `down -v` 清理升级环境，它会删除持久卷。首次迁移后保持已有加密密钥；图版本变化前处理旧的未完成 checkpoint，不假设能够跨版本恢复。
+
+### v2.1.0 升级要点
+
+1. 应用镜像从 `sxdevops:latest` 改为版本标签 `sxdevops:v2.1.0`（Compose 默认值，可用 `SXDEVOPS_IMAGE_TAG` 覆盖）；所有应用容器必须使用同一标签。
+2. PostgreSQL 需提供 `vector` 与 `pg_trgm`；Compose 的 `pgvector/pgvector:0.8.6-pg16-bookworm` 与 PG16 数据目录兼容，首次拉起前确认 `postgres_data` 卷已备份。
+3. web 启动时执行 `netops_bootstrap` 创建 `nexora` 库并应用 `netops_core.0001`/`0002` 与 `netops_config.0001`；升级时也可按下方步骤显式执行 `python manage.py migrate --database=netops`。
+4. 新增 `netops-worker` 与 `netops-scheduler`，与 web 使用同一镜像；缺少调度器时定时备份与定时作业不会运行。
+5. 保存网络凭据前配置并备份 `NETOPS_CREDENTIAL_ENCRYPTION_KEY`；该密钥与 `CMDB_PASSWORD_ENCRYPTION_KEY` 独立。
+6. 详细架构、模块开关与排障见[网络运维平台集成](网络运维平台集成.md)。
 
 ### v2.0.3 升级要点
 

@@ -197,7 +197,7 @@ spec:
 
           '
       - name: wait-for-schema
-        image: registry.example.com/sxdevops/sxdevops:latest
+        image: registry.example.com/sxdevops/sxdevops:v2.1.0
         imagePullPolicy: Always
         command:
         - python
@@ -232,7 +232,7 @@ spec:
           value: '0'
       containers:
       - name: cmdb-sync-scheduler
-        image: registry.example.com/sxdevops/sxdevops:latest
+        image: registry.example.com/sxdevops/sxdevops:v2.1.0
         imagePullPolicy: Always
         command:
         - python
@@ -395,7 +395,7 @@ spec:
           '
       containers:
       - name: sxdevops
-        image: registry.example.com/sxdevops/sxdevops:latest
+        image: registry.example.com/sxdevops/sxdevops:v2.1.0
         imagePullPolicy: Always
         ports:
         - name: http
@@ -471,7 +471,7 @@ spec:
 
           '
       - name: wait-for-schema
-        image: registry.example.com/sxdevops/sxdevops:latest
+        image: registry.example.com/sxdevops/sxdevops:v2.1.0
         imagePullPolicy: Always
         command:
         - python
@@ -506,7 +506,7 @@ spec:
           value: '0'
       containers:
       - name: aiops-chat-worker
-        image: registry.example.com/sxdevops/sxdevops:latest
+        image: registry.example.com/sxdevops/sxdevops:v2.1.0
         imagePullPolicy: Always
         command:
         - python
