@@ -109,8 +109,26 @@
               <el-checkbox v-model="incidentFilters.my_todo">我的待办</el-checkbox>
               <el-button type="primary" @click="resetIncidents">查询</el-button>
             </div>
+            <div class="workbench-toolbar-right">
+              <span class="netops-muted">已选 {{ selectedIncidents.length }} 张</span>
+              <template v-if="canManage">
+                <el-button :disabled="!selectedIncidents.length || batchRunning" @click="openBatchAssign">批量指派</el-button>
+                <el-button :disabled="!selectedIncidents.length || batchRunning" @click="runBatchIncident('claim')">批量认领</el-button>
+                <el-button :disabled="!selectedIncidents.length || batchRunning" @click="runBatchIncident('start')">批量开始</el-button>
+                <el-button :disabled="!selectedIncidents.length || batchRunning" @click="runBatchIncident('cancel')">批量取消</el-button>
+              </template>
+              <el-button :loading="exportingIncidents" @click="exportIncidents">导出</el-button>
+            </div>
           </div>
-          <el-table v-loading="loading.incidents" :data="incidents.items" stripe @row-click="openIncidentRow">
+          <el-table
+            ref="incidentTable"
+            v-loading="loading.incidents"
+            :data="incidents.items"
+            stripe
+            @row-click="openIncidentRow"
+            @selection-change="onIncidentSelection"
+          >
+            <el-table-column v-if="canManage" type="selection" width="44" />
             <el-table-column label="工单" min-width="260">
               <template #default="{ row }">
                 <div class="netops-device-cell">
@@ -283,6 +301,26 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="batchAssign.visible" title="批量指派故障工单" width="520px">
+      <el-form label-width="110px">
+        <el-form-item label="工单数量">
+          <span>{{ selectedIncidents.length }} 张</span>
+        </el-form-item>
+        <el-form-item label="责任组">
+          <el-select v-model="batchAssign.groupId" clearable placeholder="选择责任组" style="width: 100%">
+            <el-option v-for="group in groups" :key="group.id" :label="group.name" :value="group.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="处理人 ID">
+          <el-input v-model="batchAssign.assigneeId" placeholder="网络运维用户 ID，如 sx-zhangsan；留空则只指派责任组" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="batchAssign.visible = false">取消</el-button>
+        <el-button type="primary" :loading="batchAssign.saving" @click="saveBatchAssign">提交</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="incidentDialog.visible" title="从告警创建故障工单" width="520px">
       <el-form label-width="110px">
         <el-form-item label="告警 ID">
@@ -362,9 +400,11 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { RefreshRight, Tickets } from '@element-plus/icons-vue'
 import {
   addTicketGroupMember,
+  batchIncidentTicketActions,
   createTicketAssignmentGroup,
   createTicketFromIncident,
   deleteTicketAssignmentGroup,
+  exportIncidentTickets,
   getIncidentTicket,
   getServiceRequest,
   getTicketSummary,
@@ -437,6 +477,11 @@ const unified = reactive({ items: [], total: 0 })
 const incidentFilters = reactive({ search: '', status: '', my_todo: false, page: 1, page_size: 20 })
 const incidents = reactive({ items: [], total: 0 })
 const groups = ref([])
+const incidentTable = ref(null)
+const selectedIncidents = ref([])
+const exportingIncidents = ref(false)
+const batchRunning = ref(false)
+const batchAssign = reactive({ visible: false, saving: false, groupId: '', assigneeId: '' })
 
 const detail = reactive({ visible: false, loading: false, kind: '', ticket: null, events: [], linkedOrders: [] })
 const actionDialog = reactive({ visible: false, saving: false, action: '', source: '', form: {} })
@@ -548,6 +593,7 @@ async function loadIncidents() {
     const data = await listIncidentTickets(params)
     incidents.items = data?.items || []
     incidents.total = data?.total || 0
+    clearIncidentSelection()
   } catch (error) {
     ElMessage.error(errorMessage(error, '加载故障工单失败'))
   } finally {
@@ -594,8 +640,119 @@ async function openUnifiedRow(row) {
     await openServiceDetail(row.source_id)
   }
 }
-async function openIncidentRow(row) {
+async function openIncidentRow(row, column, event) {
+  if (column?.type === 'selection' || event?.target?.closest?.('.el-checkbox')) return
   await openIncidentDetail(row.id)
+}
+
+function onIncidentSelection(rows) {
+  selectedIncidents.value = rows
+}
+
+function clearIncidentSelection() {
+  selectedIncidents.value = []
+  incidentTable.value?.clearSelection()
+}
+
+function batchResultMessage(payload) {
+  const succeeded = Number(payload?.succeeded || 0)
+  const failed = Number(payload?.failed || 0)
+  if (!failed) {
+    ElMessage.success(`批量操作完成，成功 ${succeeded} 张`)
+    return
+  }
+  const failures = (payload?.items || [])
+    .filter(item => !item.ok)
+    .slice(0, 10)
+    .map(item => `${item.id}：${item.message || '操作失败'}`)
+    .join('\n')
+  ElMessageBox.alert(failures, `批量操作完成：成功 ${succeeded} 张，失败 ${failed} 张`, {
+    type: failed === succeeded ? 'error' : 'warning',
+    confirmButtonText: '知道了',
+  })
+}
+
+async function runBatchIncident(action, extra = {}) {
+  if (!selectedIncidents.value.length) return
+  if (action === 'cancel') {
+    try {
+      await ElMessageBox.confirm(
+        `取消选中的 ${selectedIncidents.value.length} 张故障工单？取消后不可恢复。`,
+        '批量取消',
+        { type: 'warning', confirmButtonText: '取消工单', cancelButtonText: '返回' },
+      )
+    } catch {
+      return
+    }
+  }
+  batchRunning.value = true
+  try {
+    const payload = await batchIncidentTicketActions({
+      ids: selectedIncidents.value.map(row => row.id),
+      action,
+      ...extra,
+    })
+    batchResultMessage(payload)
+    clearIncidentSelection()
+    await Promise.all([loadSummary(), loadIncidents()])
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '批量操作失败'))
+  } finally {
+    batchRunning.value = false
+  }
+}
+
+function openBatchAssign() {
+  batchAssign.groupId = ''
+  batchAssign.assigneeId = ''
+  batchAssign.visible = true
+  if (!groups.value.length) loadGroups()
+}
+
+async function saveBatchAssign() {
+  if (!batchAssign.groupId && !batchAssign.assigneeId.trim()) {
+    ElMessage.warning('请选择责任组或填写处理人 ID')
+    return
+  }
+  batchAssign.saving = true
+  try {
+    await runBatchIncident('assign', {
+      assignment_group_id: batchAssign.groupId,
+      assignee_id: batchAssign.assigneeId.trim(),
+    })
+    batchAssign.visible = false
+  } finally {
+    batchAssign.saving = false
+  }
+}
+
+function incidentExportParams() {
+  return {
+    status: incidentFilters.status || undefined,
+    search: incidentFilters.search || undefined,
+    my_todo: incidentFilters.my_todo ? 1 : undefined,
+  }
+}
+
+async function exportIncidents() {
+  exportingIncidents.value = true
+  try {
+    const blob = await exportIncidentTickets(incidentExportParams())
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '')
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `netops-incident-tickets-${stamp}.csv`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+    ElMessage.success('故障工单已开始下载')
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    exportingIncidents.value = false
+  }
 }
 
 async function openIncidentDetail(id) {
@@ -840,6 +997,10 @@ onMounted(() => {
 }
 .netops-ticket-event-actor {
   margin-left: 8px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+.netops-muted {
   color: var(--el-text-color-secondary);
   font-size: 12px;
 }

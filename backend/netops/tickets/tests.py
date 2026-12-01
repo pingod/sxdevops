@@ -2,6 +2,7 @@
 import json
 import os
 from datetime import date
+from unittest.mock import patch
 
 from django.apps import apps as django_apps
 from django.test import SimpleTestCase, override_settings
@@ -394,6 +395,103 @@ class TicketPayloadTests(SimpleTestCase):
         self.assertEqual(
             services._paged({'items': [], 'total': 0})['total_pages'], 1
         )
+
+class TicketBatchExportTests(SimpleTestCase):
+    def test_batch_ids_and_action_are_validated(self):
+        with self.assertRaisesMessage(ValueError, 'ids 必须是非空数组'):
+            services.batch_incident_actions([], {}, {'action': 'claim'})
+        with self.assertRaisesMessage(ValueError, '单次最多处理 100 张工单'):
+            services.batch_incident_actions(
+                [f't{index}' for index in range(101)], {}, {'action': 'claim'},
+            )
+        with self.assertRaisesMessage(ValueError, '不支持合并工单'):
+            services.batch_incident_actions(['t1'], {}, {'action': 'merge'})
+        with self.assertRaisesMessage(ValueError, '不支持的故障工单操作'):
+            services.batch_incident_actions(['t1'], {}, {'action': 'explode'})
+
+    def test_batch_records_per_ticket_results(self):
+        calls = []
+
+        def fake_action(ticket_id, user, data):
+            calls.append((ticket_id, data.get('action')))
+            if ticket_id == 't2':
+                raise ValueError('工单已关闭')
+            return {'ticket_number': f'INC-{ticket_id}', 'status': 'in_progress'}
+
+        with patch.object(services, 'perform_incident_action', side_effect=fake_action):
+            payload = services.batch_incident_actions(
+                ['t1', 't2', 't1'], {}, {'action': 'start'},
+            )
+        self.assertEqual(payload['succeeded'], 1)
+        self.assertEqual(payload['failed'], 1)
+        self.assertEqual([item['id'] for item in payload['items']], ['t1', 't2'])
+        self.assertTrue(payload['items'][0]['ok'])
+        self.assertEqual(payload['items'][0]['ticket_number'], 'INC-t1')
+        self.assertIn('工单已关闭', payload['items'][1]['message'])
+        self.assertEqual(calls, [('t1', 'start'), ('t2', 'start')])
+
+    def test_export_plan_pages_until_limit(self):
+        calls = []
+
+        def fake_list(user, **kwargs):
+            calls.append(kwargs)
+            page = kwargs['page']
+            size = kwargs['page_size']
+            start = (page - 1) * size
+            total = 450
+            return {
+                'items': [
+                    {'ticket_number': f'INC-{index}'}
+                    for index in range(start, min(start + size, total))
+                ],
+                'total': total,
+            }
+
+        with patch.object(services, 'list_incident_tickets', side_effect=fake_list):
+            rows, total, truncated = services.ticket_export_plan(
+                {'status': 'open', 'search': '链路'}, {}, limit=450,
+            )
+            items = list(rows)
+        self.assertEqual(len(items), 450)
+        self.assertEqual(total, 450)
+        self.assertFalse(truncated)
+        self.assertEqual([call['page'] for call in calls], [1, 2, 3])
+        self.assertTrue(all(call['status'] == 'open' for call in calls))
+
+    def test_export_marking_and_csv_escaping(self):
+        def fake_list(user, **kwargs):
+            return {
+                'items': [{
+                    'ticket_number': 'INC-1',
+                    'title': '=SUM(1,1)',
+                    'status': 'open',
+                    'priority_label': 'P1',
+                }],
+                'total': 2,
+            }
+
+        with patch.object(services, 'list_incident_tickets', side_effect=fake_list):
+            rows, total, truncated = services.ticket_export_plan({}, {}, limit=1)
+            items = list(rows)
+        self.assertEqual(total, 2)
+        self.assertTrue(truncated)
+        self.assertEqual(len(items), 1)
+        header = services.ticket_export_csv_header()
+        self.assertIn('工单号', header)
+        self.assertIn('责任组', header)
+        row = services.ticket_export_csv_row(items[0])
+        self.assertIn("'=SUM(1,1)", row)
+
+    def test_batch_and_export_permissions(self):
+        self.assertEqual(
+            IncidentTicketViewSet().rbac_permissions['batch_actions'],
+            'netops.ticket.manage',
+        )
+        self.assertEqual(
+            IncidentTicketViewSet().rbac_permissions['export'],
+            'netops.ticket.view',
+        )
+
 
 class SlaExportTests(SimpleTestCase):
     def _report(self):

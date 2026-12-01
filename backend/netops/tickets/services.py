@@ -7,6 +7,8 @@
 """
 from __future__ import annotations
 
+import csv
+import io
 import logging
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -24,6 +26,10 @@ SERVICE_REQUEST_ACTIONS = {
     'wait_external', 'resume', 'deliver', 'confirm_complete', 'return',
     'cancel', 'link_change_order',
 }
+MAX_BATCH_TICKETS = 100
+BATCH_INCIDENT_ACTIONS = INCIDENT_ACTIONS - {'merge'}
+MAX_TICKET_EXPORT_ROWS = 50000
+TICKET_EXPORT_PAGE_SIZE = 200
 SLA_SOURCE_TYPES = ('incident', 'service_request')
 SLA_PRIORITIES = ('P1', 'P2', 'P3', 'P4')
 WEEKDAYS = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday')
@@ -210,6 +216,121 @@ def perform_incident_action(ticket_id, user, data):
             conn.rollback()
             raise
     return result
+
+
+def _batch_ids(values):
+    if not isinstance(values, list) or not values:
+        raise ValueError('ids 必须是非空数组')
+    result = []
+    for value in values:
+        text = str(value or '').strip()
+        if text and text not in result:
+            result.append(text)
+    if not result:
+        raise ValueError('ids 必须是非空数组')
+    if len(result) > MAX_BATCH_TICKETS:
+        raise ValueError(f'单次最多处理 {MAX_BATCH_TICKETS} 张工单')
+    return result
+
+
+def batch_incident_actions(ids, user, data):
+    """对多张故障工单逐条执行同一动作，失败项不影响其余工单。"""
+    values = _batch_ids(ids)
+    payload = dict(data or {})
+    action = str(payload.get('action') or '').strip().lower()
+    if action == 'merge':
+        raise ValueError('批量操作不支持合并工单')
+    if action not in BATCH_INCIDENT_ACTIONS:
+        raise ValueError('不支持的故障工单操作')
+    items = []
+    for ticket_id in values:
+        try:
+            ticket = perform_incident_action(ticket_id, user, {**payload, 'action': action})
+            items.append({
+                'id': ticket_id,
+                'ok': True,
+                'ticket_number': str(ticket.get('ticket_number') or ''),
+                'status': str(ticket.get('status') or ''),
+            })
+        except Exception as exc:  # noqa: BLE001 - 逐条失败不影响其余工单
+            items.append({'id': ticket_id, 'ok': False, 'message': str(exc) or '操作失败'})
+    return {
+        'items': items,
+        'action': action,
+        'succeeded': sum(1 for item in items if item['ok']),
+        'failed': sum(1 for item in items if not item['ok']),
+    }
+
+
+TICKET_EXPORT_COLUMNS = (
+    ('ticket_number', '工单号'),
+    ('title', '标题'),
+    ('status', '状态'),
+    ('severity', '严重级别'),
+    ('priority_label', '优先级'),
+    ('assigned_group_name', '责任组'),
+    ('assignee_username', '处理人'),
+    ('created_by_username', '提单人'),
+    ('source_incident_id', '来源事件'),
+    ('created_at', '创建时间'),
+    ('updated_at', '更新时间'),
+)
+
+
+def _csv_cell(value):
+    text = '' if value is None else str(value)
+    if text.startswith(('=', '+', '-', '@')):
+        return f"'{text}"
+    return text
+
+
+def ticket_export_csv_header():
+    buffer = io.StringIO()
+    csv.writer(buffer).writerow([label for _key, label in TICKET_EXPORT_COLUMNS])
+    return buffer.getvalue()
+
+
+def ticket_export_csv_row(row):
+    buffer = io.StringIO()
+    csv.writer(buffer).writerow([
+        _csv_cell(row.get(key)) for key, _label in TICKET_EXPORT_COLUMNS
+    ])
+    return buffer.getvalue()
+
+
+def ticket_export_plan(params, user, *, limit=MAX_TICKET_EXPORT_ROWS):
+    """返回 (逐行迭代器, 总数, 是否截断)，按页读取故障工单。"""
+    params = params if isinstance(params, dict) else {}
+    base = {
+        'status': str(params.get('status') or ''),
+        'search': str(params.get('search') or params.get('q') or ''),
+        'my_todo': str(params.get('my_todo') or '').strip().lower() in {'1', 'true', 'yes', 'on'},
+    }
+    first = list_incident_tickets(
+        user, page=1, page_size=TICKET_EXPORT_PAGE_SIZE, **base,
+    )
+    first_items = list(first.get('items') or [])
+    total = int(first.get('total') or 0)
+    capped = max(0, min(total, int(limit or 0)))
+
+    def rows():
+        yielded = 0
+        page_items, page = first_items, 1
+        while page_items and yielded < capped:
+            for item in page_items:
+                if yielded >= capped:
+                    return
+                yielded += 1
+                yield item
+            if yielded >= total:
+                return
+            page += 1
+            payload = list_incident_tickets(
+                user, page=page, page_size=TICKET_EXPORT_PAGE_SIZE, **base,
+            )
+            page_items = list(payload.get('items') or [])
+
+    return rows(), total, total > capped
 
 
 # ──────────────────────────────────────────────

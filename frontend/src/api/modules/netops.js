@@ -448,6 +448,8 @@ export const getTicketSummary = (params = {}) => request.get('/netops/tickets/su
 export const listIncidentTickets = (params = {}) => request.get('/netops/ticket-incidents/', { params })
 export const getIncidentTicket = (id) => request.get(`/netops/ticket-incidents/${id}/`)
 export const performIncidentTicketAction = (id, data) => request.post(`/netops/ticket-incidents/${id}/actions/`, data)
+export const batchIncidentTicketActions = (data) => request.post('/netops/ticket-incidents/batch-actions/', data)
+export const exportIncidentTickets = (params = {}) => request.get('/netops/ticket-incidents/export/', { params, responseType: 'blob' })
 export const createTicketFromIncident = (incidentId) => request.post(`/netops/ticket-incidents/from-incident/${incidentId}/`)
 
 export const listTicketAssignmentGroups = () => request.get('/netops/ticket-assignment-groups/')

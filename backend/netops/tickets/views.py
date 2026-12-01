@@ -1,7 +1,7 @@
 """Wave 6 工单、服务申请与 SLA 接口。"""
 from __future__ import annotations
 
-from django.http import HttpResponse
+from django.http import HttpResponse, StreamingHttpResponse
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound
@@ -95,6 +95,8 @@ class IncidentTicketViewSet(NetopsServiceViewSet):
         'list': 'netops.ticket.view',
         'retrieve': 'netops.ticket.view',
         'actions': 'netops.ticket.manage',
+        'batch_actions': 'netops.ticket.manage',
+        'export': 'netops.ticket.view',
         'from_incident': 'netops.ticket.manage',
     }
 
@@ -140,6 +142,50 @@ class IncidentTicketViewSet(NetopsServiceViewSet):
             resource_name=_summary_text(payload, 'ticket_number', 'title'),
         )
         return Response(payload)
+
+    @action(detail=False, methods=['post'], url_path='batch-actions')
+    def batch_actions(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        payload = _run(
+            services.batch_incident_actions,
+            data.get('ids'),
+            self.netops_user(),
+            data,
+        )
+        mirror_event(
+            request=request,
+            action=f"ticket.incident.batch.{payload.get('action') or 'action'}",
+            title=f"批量执行故障工单操作 {payload.get('action') or ''}".strip(),
+            summary=f"成功 {payload['succeeded']} 张，失败 {payload['failed']} 张",
+            resource_type='netops_incident_ticket',
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['get'], url_path='export')
+    def export(self, request):
+        rows, total, truncated = _run(
+            services.ticket_export_plan,
+            request.query_params,
+            self.netops_user(),
+        )
+
+        def stream():
+            yield '\ufeff' + services.ticket_export_csv_header()
+            for row in rows:
+                yield services.ticket_export_csv_row(row)
+
+        response = StreamingHttpResponse(
+            stream(), content_type='text/csv; charset=utf-8',
+        )
+        response['Content-Disposition'] = (
+            'attachment; filename="netops-incident-tickets.csv"'
+        )
+        response['Cache-Control'] = 'no-store'
+        response['X-Netops-Export-Rows'] = str(
+            min(total, services.MAX_TICKET_EXPORT_ROWS)
+        )
+        response['X-Netops-Export-Truncated'] = '1' if truncated else '0'
+        return response
 
     @action(
         detail=False,
