@@ -54,12 +54,28 @@ class Command(BaseCommand):
             misfire_grace_time=300,
         )
 
+    def _register_rotation_sweep(self, scheduler):
+        """每分钟检查一次凭据轮换计划，命中 schedule_hour/minute 时执行扫描。"""
+        from netops.inventory.rotation import run_scheduled_rotation
+
+        scheduler.add_job(
+            run_scheduled_rotation,
+            'interval',
+            minutes=1,
+            id='netops_rotation_sweep_master',
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=120,
+        )
+
     async def _run(self, *, refresh_seconds, once):
         from netops.engine.core.scheduler_manager import scheduler
         from netops.engine.services.scheduler_service import sync_scheduler_jobs
 
         sync_scheduler_jobs(scheduler)
         self._register_inspection_master(scheduler)
+        self._register_rotation_sweep(scheduler)
         job_count = len(scheduler.get_jobs())
         self.stdout.write(f'netops scheduler 同步完成，任务数: {job_count}')
         if once:

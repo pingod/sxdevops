@@ -14,7 +14,7 @@
 | 告警升级调度器 | `alert-escalation-scheduler` | 每 60 秒扫描到期未升级的告警并外发升级通知（v2.0.3 新增） |
 | 可观测性调度器 | `observability-scheduler` | 每小时刷新系统态势快照，靠缓存锁保证多副本只跑一次（v2.0.3 新增） |
 | 网络运维 worker | `netops-worker` | 执行配置备份、采集与自动化作业；单实例或按队列扩容 |
-| 网络运维调度器 | `netops-scheduler` | 同步数据库定时任务到 APScheduler，每 60 秒刷新 |
+| 网络运维调度器 | `netops-scheduler` | 同步数据库定时任务到 APScheduler，每 60 秒刷新；同时检查巡检计划与凭据自动轮换窗口 |
 | PostgreSQL / Redis | `postgres` / `redis` | 业务数据、共享 checkpoint、缓存与实时通信；PostgreSQL 同时承载 `sxdevops` 与 `nexora` 两个库 |
 
 应用、调度器和 worker 必须使用同一份发行镜像及兼容配置。只更新 Web 会造成 worker 沿用旧图或旧权限逻辑。

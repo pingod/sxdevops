@@ -39,6 +39,10 @@
             <el-icon><RefreshRight /></el-icon>
             刷新
           </el-button>
+          <el-button @click="openPolicy">
+            <el-icon><Timer /></el-icon>
+            轮换计划
+          </el-button>
           <el-button v-if="canManage" type="primary" @click="openDialog()">
             <el-icon><Plus /></el-icon>
             新建凭据
@@ -71,9 +75,11 @@
           <template #default="{ row }">{{ row.device_count || 0 }}</template>
         </el-table-column>
         <el-table-column prop="created_at" label="创建时间" width="180" />
-        <el-table-column label="操作" width="220" fixed="right">
+        <el-table-column label="操作" width="330" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openDevices(row)">设备</el-button>
+            <el-button v-if="row.credential_type === 'ssh_password'" link type="primary" size="small" @click="openRotationHistory(row)">轮换记录</el-button>
+            <el-button v-if="canManage && row.credential_type === 'ssh_password'" link type="primary" size="small" @click="openRotate(row)">轮换</el-button>
             <el-button v-if="canManage" link type="primary" size="small" @click="openDialog(row)">编辑</el-button>
             <el-button v-if="canManage" link type="danger" size="small" @click="remove(row)">删除</el-button>
           </template>
@@ -166,6 +172,161 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="rotationVisible" :title="rotationTitle" width="760px" destroy-on-close @closed="closeRotation">
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        title="双密码滚动：逐台设备改密并验证，全部成功后才提交凭据库；任一台失败会回滚已改设备。"
+        class="netops-rotation-alert"
+      />
+      <el-form label-width="100px">
+        <el-form-item label="当前密码" required>
+          <el-input v-model="rotationForm.old_password" type="password" show-password placeholder="用于确认操作并供设备登录" />
+        </el-form-item>
+        <el-form-item label="新密码">
+          <el-input v-model="rotationForm.new_password" type="password" show-password placeholder="留空由系统生成 20 位随机密码" />
+        </el-form-item>
+      </el-form>
+      <div v-if="rotationJob" class="netops-rotation-progress">
+        <div class="netops-rotation-head">
+          <span>轮换进度</span>
+          <el-button link type="primary" size="small" :loading="rotationLoading" @click="refreshRotationJob">刷新</el-button>
+        </div>
+        <el-alert
+          :type="rotationJob.status === 'succeeded' ? 'success' : ['failed', 'manual_intervention'].includes(rotationJob.status) ? 'error' : 'warning'"
+          :closable="false"
+          show-icon
+          :title="`${statusLabel(rotationJob.status)} · 凭据提交：${centralLabel(rotationJob.central_commit_status)}`"
+        />
+        <el-table :data="rotationJob.targets" size="small" max-height="240" class="netops-rotation-targets">
+          <el-table-column prop="hostname" label="设备" min-width="140" />
+          <el-table-column prop="role" label="角色" width="90" />
+          <el-table-column label="状态" width="100">
+            <template #default="{ row }">
+              <el-tag size="small" :type="statusTag(row.status)">{{ statusLabel(row.status) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="error_message" label="错误" min-width="200" show-overflow-tooltip />
+        </el-table>
+      </div>
+      <template #footer>
+        <el-button @click="rotationVisible = false">关闭</el-button>
+        <el-button type="primary" :loading="rotationSubmitting" @click="submitRotation">开始轮换</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="rotationHistoryVisible" :title="`轮换记录 · ${historyCredential.credential_name || ''}`" width="920px" destroy-on-close>
+      <div class="netops-rotation-history-head">
+        <span class="netops-rotation-hint">记录只展示设备与状态，不包含任何密码。</span>
+        <el-button size="small" :loading="historyLoading" @click="loadRotationHistory">刷新</el-button>
+      </div>
+      <el-table
+        v-loading="historyLoading"
+        :data="rotationJobs"
+        row-key="job_id"
+        size="small"
+        max-height="480"
+        @expand-change="onRotationExpand"
+      >
+        <el-table-column type="expand">
+          <template #default="{ row }">
+            <el-table v-if="rotationTargets[row.job_id]" :data="rotationTargets[row.job_id]" size="small">
+              <el-table-column prop="hostname" label="设备" min-width="140" />
+              <el-table-column prop="role" label="角色" width="90" />
+              <el-table-column label="状态" width="100">
+                <template #default="{ row: target }">
+                  <el-tag size="small" :type="statusTag(target.status)">{{ statusLabel(target.status) }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="attempt_count" label="尝试" width="70" />
+              <el-table-column prop="error_message" label="错误" min-width="220" show-overflow-tooltip />
+            </el-table>
+            <el-empty v-else description="加载中" :image-size="50" />
+          </template>
+        </el-table-column>
+        <el-table-column prop="created_at" label="发起时间" width="170" />
+        <el-table-column prop="actor_username" label="操作人" width="110" />
+        <el-table-column label="状态" width="110">
+          <template #default="{ row }">
+            <el-tag size="small" :type="statusTag(row.status)">{{ statusLabel(row.status) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="凭据提交" width="110">
+          <template #default="{ row }">{{ centralLabel(row.central_commit_status) }}</template>
+        </el-table-column>
+        <el-table-column label="设备" width="130">
+          <template #default="{ row }">{{ row.succeeded_count }} / {{ row.target_count }} 成功</template>
+        </el-table-column>
+        <el-table-column label="操作" width="100">
+          <template #default="{ row }">
+            <el-button
+              v-if="canManage && row.status === 'failed' && ['unchanged', 'blocked'].includes(row.central_commit_status)"
+              link
+              type="primary"
+              size="small"
+              @click="retryRotation(row)"
+            >重试</el-button>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="暂无轮换记录" :image-size="70" />
+        </template>
+      </el-table>
+    </el-dialog>
+
+    <el-drawer v-model="policyVisible" title="凭据轮换计划" size="720px">
+      <el-form label-width="120px" class="netops-policy-form">
+        <el-form-item label="自动轮换">
+          <el-switch v-model="policy.auto_rotate_enabled" :disabled="!canManage" />
+        </el-form-item>
+        <el-form-item label="轮换周期（天）">
+          <el-input-number v-model="policy.interval_days" :min="1" :max="3650" :disabled="!canManage" />
+        </el-form-item>
+        <el-form-item label="提前提醒（天）">
+          <el-input-number v-model="policy.notify_days" :min="1" :max="365" :disabled="!canManage" />
+        </el-form-item>
+        <el-form-item label="执行时间">
+          <div class="netops-policy-time">
+            <el-input-number v-model="policy.schedule_hour" :min="0" :max="23" :disabled="!canManage" />
+            <span>:</span>
+            <el-input-number v-model="policy.schedule_minute" :min="0" :max="59" :disabled="!canManage" />
+          </div>
+        </el-form-item>
+        <el-form-item label="轮换角色">
+          <el-checkbox-group v-model="policy.included_roles" :disabled="!canManage">
+            <el-checkbox value="normal">普通账号</el-checkbox>
+            <el-checkbox value="admin">管理员</el-checkbox>
+            <el-checkbox value="enable">Enable</el-checkbox>
+          </el-checkbox-group>
+        </el-form-item>
+      </el-form>
+      <div v-if="canManage" class="netops-policy-actions">
+        <el-button :loading="policyImpactLoading" @click="previewPolicyImpact">预览影响</el-button>
+        <el-button type="primary" :loading="policySaving" @click="savePolicy">保存计划</el-button>
+      </div>
+      <el-alert
+        v-if="policyImpact"
+        type="info"
+        :closable="false"
+        show-icon
+        :title="`影响 ${policyImpact.total_devices ?? 0} 台设备：已过期 ${policyImpact.expired_accounts_count ?? 0} 个账号，即将到期 ${policyImpact.expiring_soon_accounts_count ?? 0} 个，未配置到期时间 ${policyImpact.unconfigured_accounts_count ?? 0} 个`"
+        class="netops-policy-impact"
+      />
+      <template v-if="canManage">
+        <el-divider content-position="left">即将到期</el-divider>
+        <el-table v-loading="expiringLoading" :data="expiringItems" size="small" max-height="260">
+          <el-table-column prop="hostname" label="设备" min-width="140" />
+          <el-table-column prop="role" label="角色" width="90" />
+          <el-table-column prop="password_expires_at" label="到期时间" min-width="170" />
+          <el-table-column prop="days_remaining" label="剩余天数" width="100" />
+          <template #empty>
+            <el-empty description="没有即将到期的账号" :image-size="60" />
+          </template>
+        </el-table>
+      </template>
+    </el-drawer>
+
     <el-drawer v-model="devicesVisible" title="绑定设备" size="480px">
       <el-table :data="credentialDevices" size="small">
         <el-table-column prop="hostname" label="主机名" min-width="140" />
@@ -178,15 +339,23 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Key, Plus, RefreshRight } from '@element-plus/icons-vue'
+import { Key, Plus, RefreshRight, Timer } from '@element-plus/icons-vue'
 import {
   createCredential,
   deleteCredential,
+  getCredentialRotation,
+  getCredentialRotationExpiring,
+  getCredentialRotationPolicy,
+  getCredentialRotationPolicyImpact,
   listCredentialDevices,
+  listCredentialRotations,
   listCredentials,
+  retryCredentialRotation,
+  rotateCredential,
   updateCredential,
+  updateCredentialRotationPolicy,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
 
@@ -220,6 +389,79 @@ const rules = {
 }
 const devicesVisible = ref(false)
 const credentialDevices = ref([])
+
+const rotationVisible = ref(false)
+const rotationCredential = ref({})
+const retryJobId = ref('')
+const rotationForm = ref({ old_password: '', new_password: '' })
+const rotationSubmitting = ref(false)
+const rotationLoading = ref(false)
+const rotationJob = ref(null)
+let rotationPollTimer = null
+const rotationTitle = computed(() => {
+  const name = rotationCredential.value.credential_name || ''
+  return retryJobId.value ? `重试轮换 · ${name}` : `密码轮换 · ${name}`
+})
+
+const rotationHistoryVisible = ref(false)
+const historyCredential = ref({})
+const rotationJobs = ref([])
+const rotationTargets = ref({})
+const historyLoading = ref(false)
+
+const policyVisible = ref(false)
+const policy = ref(defaultPolicy())
+const policyImpact = ref(null)
+const policyImpactLoading = ref(false)
+const policySaving = ref(false)
+const expiringItems = ref([])
+const expiringLoading = ref(false)
+
+const STATUS_LABELS = {
+  queued: '排队中',
+  preflight: '预检',
+  running: '执行中',
+  succeeded: '成功',
+  failed: '失败',
+  manual_intervention: '需人工处理',
+  cancelled: '已取消',
+  timeout: '超时',
+}
+const CENTRAL_LABELS = {
+  pending: '待提交',
+  committed: '已提交',
+  unchanged: '未变更',
+  blocked: '已阻断',
+  commit_failed: '提交失败',
+  manual_intervention: '需人工处理',
+}
+const TERMINAL_STATUSES = ['succeeded', 'failed', 'manual_intervention', 'cancelled', 'timeout']
+
+function defaultPolicy() {
+  return {
+    auto_rotate_enabled: false,
+    interval_days: 90,
+    notify_days: 14,
+    schedule_hour: 2,
+    schedule_minute: 0,
+    included_roles: ['admin'],
+  }
+}
+
+function statusLabel(value) {
+  return STATUS_LABELS[value] || value || '-'
+}
+
+function centralLabel(value) {
+  return CENTRAL_LABELS[value] || value || '-'
+}
+
+function statusTag(value) {
+  if (value === 'succeeded' || value === 'committed') return 'success'
+  if (['failed', 'timeout', 'manual_intervention', 'commit_failed'].includes(value)) return 'danger'
+  if (['running', 'preflight'].includes(value)) return 'warning'
+  return 'info'
+}
 
 const isSnmp = computed(() => form.value.credential_type.startsWith('snmp'))
 const snmpActive = computed(() => typeFilter.value === 'snmpv2' || typeFilter.value === 'snmpv3')
@@ -338,7 +580,156 @@ async function openDevices(row) {
   devicesVisible.value = true
 }
 
+function stopRotationPolling() {
+  if (rotationPollTimer) {
+    clearInterval(rotationPollTimer)
+    rotationPollTimer = null
+  }
+}
+
+function startRotationPolling() {
+  stopRotationPolling()
+  rotationPollTimer = setInterval(() => refreshRotationJob(true), 2000)
+}
+
+async function refreshRotationJob(silent = false) {
+  if (!rotationJob.value?.job_id || !rotationCredential.value.id) return
+  if (!silent) rotationLoading.value = true
+  try {
+    rotationJob.value = await getCredentialRotation(
+      rotationCredential.value.id,
+      rotationJob.value.job_id,
+    )
+    if (TERMINAL_STATUSES.includes(rotationJob.value.status)) {
+      stopRotationPolling()
+      if (rotationHistoryVisible.value) await loadRotationHistory()
+    }
+  } finally {
+    rotationLoading.value = false
+  }
+}
+
+function resetRotationDialog(row, retryId = '') {
+  rotationCredential.value = row || {}
+  retryJobId.value = retryId
+  rotationForm.value = { old_password: '', new_password: '' }
+  rotationJob.value = null
+  rotationVisible.value = true
+}
+
+function openRotate(row) {
+  resetRotationDialog(row)
+}
+
+function retryRotation(row) {
+  resetRotationDialog(historyCredential.value, row.job_id)
+}
+
+function closeRotation() {
+  stopRotationPolling()
+  rotationJob.value = null
+  rotationForm.value = { old_password: '', new_password: '' }
+  retryJobId.value = ''
+}
+
+async function submitRotation() {
+  if (!rotationForm.value.old_password) {
+    ElMessage.warning('请输入当前密码以确认轮换')
+    return
+  }
+  if (!rotationCredential.value.id) return
+  rotationSubmitting.value = true
+  try {
+    const payload = { old_password: rotationForm.value.old_password }
+    if (rotationForm.value.new_password) payload.new_password = rotationForm.value.new_password
+    rotationJob.value = retryJobId.value
+      ? await retryCredentialRotation(rotationCredential.value.id, retryJobId.value, payload)
+      : await rotateCredential(rotationCredential.value.id, payload)
+    ElMessage.success('轮换任务已启动')
+    if (!TERMINAL_STATUSES.includes(rotationJob.value.status)) startRotationPolling()
+    if (rotationHistoryVisible.value) await loadRotationHistory()
+  } finally {
+    rotationSubmitting.value = false
+  }
+}
+
+async function openRotationHistory(row) {
+  historyCredential.value = row
+  rotationJobs.value = []
+  rotationTargets.value = {}
+  rotationHistoryVisible.value = true
+  await loadRotationHistory()
+}
+
+async function loadRotationHistory() {
+  if (!historyCredential.value.id) return
+  historyLoading.value = true
+  try {
+    const data = await listCredentialRotations(historyCredential.value.id, { page: 1, page_size: 100 })
+    rotationJobs.value = data?.items || []
+  } finally {
+    historyLoading.value = false
+  }
+}
+
+async function onRotationExpand(row, expandedRows) {
+  const expanded = (expandedRows || []).some((item) => item.job_id === row.job_id)
+  if (!expanded || rotationTargets.value[row.job_id]) return
+  const data = await getCredentialRotation(historyCredential.value.id, row.job_id)
+  rotationTargets.value = { ...rotationTargets.value, [row.job_id]: data?.targets || [] }
+}
+
+async function openPolicy() {
+  policyVisible.value = true
+  policyImpact.value = null
+  expiringItems.value = []
+  await loadPolicy()
+  if (canManage.value) await loadExpiring()
+}
+
+async function loadPolicy() {
+  const data = await getCredentialRotationPolicy()
+  policy.value = {
+    ...defaultPolicy(),
+    ...(data || {}),
+    included_roles: data?.included_roles?.length ? data.included_roles : ['admin'],
+  }
+}
+
+async function loadExpiring() {
+  expiringLoading.value = true
+  try {
+    const data = await getCredentialRotationExpiring()
+    expiringItems.value = data?.items || []
+  } finally {
+    expiringLoading.value = false
+  }
+}
+
+async function previewPolicyImpact() {
+  policyImpactLoading.value = true
+  try {
+    policyImpact.value = await getCredentialRotationPolicyImpact({
+      roles: (policy.value.included_roles || []).join(','),
+    })
+  } finally {
+    policyImpactLoading.value = false
+  }
+}
+
+async function savePolicy() {
+  policySaving.value = true
+  try {
+    await updateCredentialRotationPolicy({ ...policy.value })
+    ElMessage.success('轮换计划已保存')
+    await Promise.all([loadPolicy(), loadExpiring(), previewPolicyImpact()])
+  } finally {
+    policySaving.value = false
+  }
+}
+
 onMounted(load)
+onUnmounted(stopRotationPolling)
 </script>
 
 <style scoped>
@@ -346,5 +737,58 @@ onMounted(load)
   display: flex;
   justify-content: flex-end;
   margin-top: 12px;
+}
+
+.netops-rotation-alert {
+  margin-bottom: 14px;
+}
+
+.netops-rotation-progress {
+  margin-top: 8px;
+}
+
+.netops-rotation-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+
+.netops-rotation-targets {
+  margin-top: 10px;
+}
+
+.netops-rotation-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.netops-rotation-hint {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.netops-policy-form {
+  margin-top: 6px;
+}
+
+.netops-policy-time {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.netops-policy-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.netops-policy-impact {
+  margin-bottom: 8px;
 }
 </style>

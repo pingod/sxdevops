@@ -245,3 +245,132 @@ class ConnectivityResultTests(SimpleTestCase):
         ])
         self.assertTrue(result['success'])
         self.assertEqual(len(result['stages']), 1)
+
+
+class _RotationCursor:
+    def __init__(self, rows):
+        if isinstance(rows, dict):
+            self.one = rows
+            self.rows = [rows]
+        else:
+            self.one = rows[0] if rows else None
+            self.rows = rows
+
+    def fetchone(self):
+        return self.one
+
+    def fetchall(self):
+        return list(self.rows)
+
+
+class _RotationConnection:
+    def __init__(self, responses):
+        self.responses = list(responses)
+
+    def execute(self, sql, params=()):
+        return _RotationCursor(self.responses.pop(0))
+
+
+class RotationHistoryTests(SimpleTestCase):
+    def test_list_jobs_adds_target_counts(self):
+        from netops.inventory.rotation import list_rotation_jobs
+
+        conn = _RotationConnection([
+            {'cnt': 1},
+            [{'job_id': 'job-1', 'credential_id': 'cred-1', 'actor_username': 'admin',
+              'status': 'succeeded', 'central_commit_status': 'committed',
+              'created_at': '2026-01-01', 'updated_at': '2026-01-01',
+              'central_committed_at': '2026-01-01'}],
+            {'total': 2, 'succeeded': 2, 'failed': 0},
+        ])
+        payload = list_rotation_jobs(conn, 'cred-1', page=1, page_size=20)
+        self.assertEqual(payload['total'], 1)
+        job = payload['items'][0]
+        self.assertEqual(job['target_count'], 2)
+        self.assertEqual(job['succeeded_count'], 2)
+        self.assertEqual(job['failed_count'], 0)
+
+    def test_job_detail_exposes_target_status_without_secrets(self):
+        from netops.inventory.rotation import get_rotation_job
+
+        conn = _RotationConnection([
+            {'job_id': 'job-1', 'credential_id': 'cred-1', 'actor_username': 'admin',
+             'status': 'failed', 'central_commit_status': 'unchanged',
+             'created_at': '2026-01-01', 'updated_at': '2026-01-01',
+             'central_committed_at': ''},
+            [{'device_id': 'dev-1', 'role': 'normal', 'target_username': 'ops',
+              'device_snapshot_json': '{}', 'hostname': 'sw1', 'ip_address': '192.0.2.10',
+              'status': 'failed', 'attempt_count': 1, 'error_message': 'auth failed',
+              'started_at': '2026-01-01', 'finished_at': '2026-01-01'}],
+        ])
+        job = get_rotation_job(conn, 'cred-1', 'job-1')
+        self.assertEqual(job['failed_count'], 1)
+        self.assertEqual(job['targets'][0]['hostname'], 'sw1')
+        self.assertNotIn('old_target_password', job['targets'][0])
+        self.assertNotIn('new_password', job)
+
+    def test_unknown_job_raises_lookup_error(self):
+        from netops.inventory.rotation import get_rotation_job
+
+        with self.assertRaises(LookupError):
+            get_rotation_job(_RotationConnection([None]), 'cred-1', 'missing')
+
+
+class RotationScheduleTests(SimpleTestCase):
+    def _now(self, hour, minute):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        return datetime(2026, 12, 1, hour, minute, tzinfo=ZoneInfo('Asia/Shanghai'))
+
+    def test_policy_due_matches_schedule(self):
+        from netops.inventory.rotation import policy_due
+
+        policy = {'auto_rotate_enabled': True, 'schedule_hour': 2, 'schedule_minute': 30}
+        self.assertTrue(policy_due(self._now(2, 30), policy))
+        self.assertFalse(policy_due(self._now(2, 31), policy))
+        self.assertFalse(policy_due(self._now(2, 30), {**policy, 'auto_rotate_enabled': False}))
+
+    def test_scheduled_rotation_runs_once_per_day(self):
+        from unittest.mock import patch
+
+        from netops.inventory import rotation
+
+        rotation.reset_schedule_guard()
+        policy = {'auto_rotate_enabled': True, 'schedule_hour': 2, 'schedule_minute': 30}
+        with patch('netops.engine.services.password_rotation_service.get_rotation_policy',
+                   return_value=policy), \
+             patch('netops.engine.services.password_rotation_service.run_rotation_sweep',
+                   return_value={'rotated': 1}) as sweep:
+            first = rotation.run_scheduled_rotation(self._now(2, 30))
+            second = rotation.run_scheduled_rotation(self._now(2, 30))
+        self.assertFalse(first['skipped'])
+        self.assertEqual(first['rotated'], 1)
+        self.assertTrue(second['skipped'])
+        self.assertEqual(sweep.call_count, 1)
+
+    def test_scheduled_rotation_skips_when_policy_disabled(self):
+        from unittest.mock import patch
+
+        from netops.inventory import rotation
+
+        rotation.reset_schedule_guard()
+        with patch('netops.engine.services.password_rotation_service.get_rotation_policy',
+                   return_value={'auto_rotate_enabled': False}), \
+             patch('netops.engine.services.password_rotation_service.run_rotation_sweep') as sweep:
+            result = rotation.run_scheduled_rotation(self._now(2, 30))
+        self.assertTrue(result['skipped'])
+        self.assertFalse(sweep.called)
+
+
+class RotationPasswordValidationTests(SimpleTestCase):
+    def test_rejects_short_or_long_passwords(self):
+        from rest_framework.exceptions import ValidationError
+
+        from netops.inventory.views import _validate_rotation_password
+
+        with self.assertRaises(ValidationError):
+            _validate_rotation_password('short')
+        with self.assertRaises(ValidationError):
+            _validate_rotation_password('x' * 129)
+        self.assertEqual(_validate_rotation_password('long-enough'), 'long-enough')

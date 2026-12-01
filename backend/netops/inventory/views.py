@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import logging
+import threading
 import uuid
 
 from django.db import DatabaseError, IntegrityError, transaction
@@ -26,6 +28,9 @@ from .device_tools import (
     template_csv,
 )
 from .models import Device, Interface
+from .rotation import ROTATION_ROLES, get_rotation_job, list_rotation_jobs
+
+logger = logging.getLogger(__name__)
 
 CREDENTIAL_FIELDS = (
     'credential_name', 'credential_type', 'username', 'account_role', 'password',
@@ -213,6 +218,33 @@ def _snmp_stage(device, device_row):
     return _stage('snmp', 'SNMP 查询', False, detail[:500])
 
 
+def _start_rotation_job(job_id):
+    from netops.engine.services.credential_password_sync_service import (
+        run_credential_password_sync_job,
+    )
+
+    def runner():
+        try:
+            run_credential_password_sync_job(job_id)
+        except Exception:  # noqa: BLE001 - 后台任务失败写入作业状态
+            logger.exception('credential rotation job failed: %s', job_id)
+
+    threading.Thread(
+        target=runner,
+        name=f'netops-rotation-{job_id}',
+        daemon=True,
+    ).start()
+
+
+def _validate_rotation_password(value):
+    text = str(value or '')
+    if len(text) < 8:
+        raise ValidationError('新密码至少 8 个字符。')
+    if len(text) > 128:
+        raise ValidationError('新密码不能超过 128 个字符。')
+    return text
+
+
 class CredentialViewSet(NetopsServiceViewSet):
     netops_module = 'inventory'
     rbac_permissions = {
@@ -223,6 +255,14 @@ class CredentialViewSet(NetopsServiceViewSet):
         'update': 'netops.credential.manage',
         'partial_update': 'netops.credential.manage',
         'destroy': 'netops.credential.manage',
+        'rotate': 'netops.credential.manage',
+        'retry_rotation': 'netops.credential.manage',
+        'rotation_jobs': 'netops.credential.view',
+        'rotation_job': 'netops.credential.view',
+        'rotation_policy': 'netops.credential.view',
+        'rotation_policy_impact': 'netops.credential.manage',
+        'rotation_status': 'netops.credential.manage',
+        'rotation_expiring': 'netops.credential.manage',
     }
 
     def list(self, request):
@@ -313,6 +353,189 @@ class CredentialViewSet(NetopsServiceViewSet):
                 'credential_service', 'list_devices_using', conn, pk
             )
         return Response({'items': rows, 'total': len(rows)})
+
+    def _queue_rotation(self, request, pk, *, old_password, new_password=None):
+        from netops.engine.services.credential_password_sync_service import (
+            create_password_sync_job,
+        )
+
+        if not old_password:
+            raise ValidationError('请输入当前密码以确认轮换。')
+        if new_password:
+            new_password = _validate_rotation_password(new_password)
+        else:
+            from netops.engine.services.password_rotation_service import _generate_password
+
+            new_password = _generate_password(20)
+        with engine_connection() as conn:
+            credential = self.call_service('credential_service', 'get_credential', conn, pk)
+            credential_type = str(credential.get('credential_type') or '').strip().lower()
+            if credential_type != 'ssh_password':
+                raise ValidationError('只有 SSH 密码凭据支持自动轮换。')
+            try:
+                job = create_password_sync_job(
+                    conn,
+                    credential_id=pk,
+                    new_password=new_password,
+                    new_enable_password=None,
+                    old_password=old_password,
+                    old_enable_password=None,
+                    actor_username=request.user.username,
+                )
+            except ValueError as exc:
+                raise ValidationError(str(exc)) from exc
+        if not job.get('job_id'):
+            raise ValidationError('凭据尚未绑定设备，无需在线轮换；可直接编辑密码。')
+        _start_rotation_job(job['job_id'])
+        with engine_connection() as conn:
+            detail = get_rotation_job(conn, pk, job['job_id'])
+        return detail
+
+    @action(detail=True, methods=['post'])
+    def rotate(self, request, pk=None):
+        detail = self._queue_rotation(
+            request,
+            pk,
+            old_password=str(request.data.get('old_password') or ''),
+            new_password=request.data.get('new_password') or '',
+        )
+        mirror_event(
+            request,
+            action='netops.credential.rotate',
+            title=f'发起凭据密码轮换 {detail.get("job_id")}',
+            resource_type='netops.credential',
+            resource_id=pk,
+            metadata={
+                'job_id': detail.get('job_id'),
+                'target_count': detail.get('target_count', 0),
+                'generated_password': not bool(request.data.get('new_password')),
+            },
+        )
+        return Response(detail, status=status.HTTP_202_ACCEPTED)
+
+    @action(detail=True, methods=['post'], url_path=r'rotations/(?P<job_id>[^/.]+)/retry')
+    def retry_rotation(self, request, pk=None, job_id=None):
+        with engine_connection() as conn:
+            current = get_rotation_job(conn, pk, job_id)
+        if current.get('status') != 'failed' or current.get('central_commit_status') not in {
+            'unchanged', 'blocked',
+        }:
+            raise ValidationError(
+                '只有已回滚或未提交的失败轮换可以重试；人工介入的记录请先核对设备密码。'
+            )
+        detail = self._queue_rotation(
+            request,
+            pk,
+            old_password=str(request.data.get('old_password') or ''),
+            new_password=request.data.get('new_password') or '',
+        )
+        mirror_event(
+            request,
+            action='netops.credential.rotate_retry',
+            title=f'重试凭据密码轮换 {job_id} → {detail.get("job_id")}',
+            resource_type='netops.credential',
+            resource_id=pk,
+            metadata={'retry_of': job_id, 'job_id': detail.get('job_id')},
+        )
+        return Response(detail, status=status.HTTP_202_ACCEPTED)
+
+    @action(detail=True, methods=['get'])
+    def rotations(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = list_rotation_jobs(
+                conn,
+                pk,
+                page=request.query_params.get('page') or 1,
+                page_size=request.query_params.get('page_size') or 20,
+            )
+        return Response(payload)
+
+    @action(detail=True, methods=['get'], url_path=r'rotations/(?P<job_id>[^/.]+)')
+    def rotation_job(self, request, pk=None, job_id=None):
+        with engine_connection() as conn:
+            try:
+                payload = get_rotation_job(conn, pk, job_id)
+            except LookupError as exc:
+                raise NotFound(str(exc)) from exc
+        return Response(payload)
+
+    @action(detail=False, methods=['get', 'put'], url_path='rotation-policy')
+    def rotation_policy(self, request):
+        from netops.engine.services.password_rotation_service import (
+            get_rotation_policy as engine_get_policy,
+            update_rotation_policy as engine_update_policy,
+        )
+
+        if request.method == 'GET':
+            return Response(engine_get_policy())
+
+        from rbac.services import user_has_permissions
+
+        if not user_has_permissions(request.user, ['netops.credential.manage']):
+            from rest_framework.exceptions import PermissionDenied
+
+            raise PermissionDenied('没有修改凭据轮换计划的权限。')
+        payload = request.data or {}
+        roles = payload.get('included_roles')
+        if roles is not None:
+            if not isinstance(roles, list):
+                raise ValidationError('included_roles 必须是数组。')
+            roles = [str(role).strip().lower() for role in roles]
+            invalid = [role for role in roles if role not in ROTATION_ROLES]
+            if invalid:
+                raise ValidationError(f'不支持的轮换角色: {", ".join(invalid)}。')
+        try:
+            changed = engine_update_policy(
+                auto_rotate_enabled=payload.get('auto_rotate_enabled'),
+                interval_days=payload.get('interval_days'),
+                notify_days=payload.get('notify_days'),
+                included_roles=roles,
+                updated_by=request.user.username,
+            )
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        mirror_event(
+            request,
+            action='netops.credential.policy_update',
+            title='更新凭据轮换计划',
+            resource_type='netops.credential_policy',
+            resource_id='default',
+            metadata={'before': changed.get('before'), 'after': changed.get('after')},
+        )
+        return Response(changed.get('after', {}))
+
+    @action(detail=False, methods=['get'], url_path='rotation-policy/impact')
+    def rotation_policy_impact(self, request):
+        from netops.engine.services.password_rotation_service import (
+            preview_rotation_policy_impact,
+        )
+
+        raw = str(request.query_params.get('roles') or '').strip()
+        roles = [item.strip().lower() for item in raw.split(',') if item.strip()] if raw else None
+        if roles:
+            invalid = [role for role in roles if role not in ROTATION_ROLES]
+            if invalid:
+                raise ValidationError(f'不支持的轮换角色: {", ".join(invalid)}。')
+        return Response(preview_rotation_policy_impact(included_roles=roles))
+
+    @action(detail=False, methods=['get'], url_path='rotation-status')
+    def rotation_status(self, request):
+        from netops.engine.services.password_rotation_service import (
+            get_rotation_status as engine_rotation_status,
+        )
+
+        return Response({'items': engine_rotation_status()})
+
+    @action(detail=False, methods=['get'], url_path='rotation-expiring')
+    def rotation_expiring(self, request):
+        from netops.engine.services.password_rotation_service import check_expiring
+
+        raw = request.query_params.get('days')
+        try:
+            days = int(raw) if raw not in (None, '') else None
+        except (TypeError, ValueError) as exc:
+            raise ValidationError('days 必须是整数。') from exc
+        return Response({'items': check_expiring(days_ahead=days)})
 
 
 class DeviceViewSet(NetopsServiceViewSet):
