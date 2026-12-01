@@ -22,10 +22,11 @@ from netops.core.views import NetopsServiceViewSet
 from .device_tools import (
     build_probe_result,
     icmp_probe,
-    parse_device_import,
+    parse_device_import_file,
     plan_import,
     tcp_probe,
     template_csv,
+    template_xlsx,
 )
 from .models import Device, Interface
 from .rotation import ROTATION_ROLES, get_rotation_job, list_rotation_jobs
@@ -725,6 +726,21 @@ class DeviceViewSet(NetopsServiceViewSet):
 
     @action(detail=False, methods=['get'], url_path='import/template')
     def import_template(self, request):
+        fmt = str(request.query_params.get('format') or 'csv').strip().lower()
+        if fmt in {'xlsx', 'excel'}:
+            response = HttpResponse(
+                template_xlsx(),
+                content_type=(
+                    'application/vnd.openxmlformats-officedocument.'
+                    'spreadsheetml.sheet'
+                ),
+            )
+            response['Content-Disposition'] = (
+                'attachment; filename="netops-device-import-template.xlsx"'
+            )
+            return response
+        if fmt not in {'csv', 'text'}:
+            raise ValidationError('模板格式仅支持 csv 或 xlsx。')
         response = HttpResponse(
             template_csv().encode('utf-8-sig'),
             content_type='text/csv; charset=utf-8',
@@ -739,9 +755,13 @@ class DeviceViewSet(NetopsServiceViewSet):
         upload = request.FILES.get('file')
         content = upload.read() if upload else request.data.get('content')
         if not content:
-            raise ValidationError('请上传 CSV 文件或提供 content 字段。')
+            raise ValidationError('请上传 CSV/Excel 文件或提供 content 字段。')
+        filename = (
+            str(getattr(upload, 'name', '') or '')
+            or str(request.data.get('filename') or '')
+        )
         try:
-            records, errors = parse_device_import(content)
+            records, errors = parse_device_import_file(content, filename)
         except ValueError as exc:
             raise ValidationError(str(exc)) from exc
 

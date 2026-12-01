@@ -31,7 +31,7 @@ export const createDevice = (data) => request.post('/netops/devices/', data)
 export const updateDevice = (id, data) => request.put(`/netops/devices/${id}/`, data)
 export const deleteDevice = (id) => request.delete(`/netops/devices/${id}/`)
 export const getDeviceSummary = (params = {}) => request.get('/netops/devices/summary/', { params })
-export const downloadDeviceImportTemplate = () => request.get('/netops/devices/import/template/', { responseType: 'blob' })
+export const downloadDeviceImportTemplate = (format = 'csv') => request.get('/netops/devices/import/template/', { params: { format }, responseType: 'blob' })
 export const importDevices = (file, options = {}) => {
   const data = new FormData()
   data.append('file', file)

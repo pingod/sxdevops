@@ -187,20 +187,28 @@
 
     <el-dialog v-model="importVisible" title="批量导入设备" width="780px" destroy-on-close>
       <div class="netops-import-hint">
-        使用 UTF-8 CSV，主机名与管理 IP 必填，单次最多 2000 行；重复设备可选择跳过或更新既有台账。
+        使用 UTF-8 CSV 或 Excel（.xlsx），主机名与管理 IP 必填，单次最多 2000 行；重复设备可选择跳过或更新既有台账。
       </div>
       <div class="netops-import-toolbar">
-        <el-button :loading="templateLoading" @click="downloadTemplate">下载模板</el-button>
+        <el-dropdown trigger="click" @command="downloadTemplate">
+          <el-button :loading="templateLoading">下载模板</el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="csv">下载 CSV 模板</el-dropdown-item>
+              <el-dropdown-item command="xlsx">下载 Excel 模板</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
         <el-upload
           v-model:file-list="importFiles"
           :auto-upload="false"
           :limit="1"
-          accept=".csv"
+          accept=".csv,.xlsx"
           :on-change="onImportFileChange"
           :on-remove="onImportFileRemove"
           :on-exceed="onImportExceed"
         >
-          <el-button>选择 CSV 文件</el-button>
+          <el-button>选择 CSV / Excel 文件</el-button>
         </el-upload>
       </div>
       <el-form label-width="100px" class="netops-import-options">
@@ -545,14 +553,15 @@ function onImportFileRemove() {
 }
 
 function onImportExceed() {
-  ElMessage.warning('一次只能选择一个 CSV 文件，请先移除已选文件。')
+  ElMessage.warning('一次只能选择一个 CSV 或 Excel 文件，请先移除已选文件。')
 }
 
-async function downloadTemplate() {
+async function downloadTemplate(format = 'csv') {
+  const target = format === 'xlsx' ? 'xlsx' : 'csv'
   templateLoading.value = true
   try {
-    const blob = await downloadDeviceImportTemplate()
-    downloadBlob(blob, 'netops-device-import-template.csv')
+    const blob = await downloadDeviceImportTemplate(target)
+    downloadBlob(blob, `netops-device-import-template.${target}`)
   } finally {
     templateLoading.value = false
   }
@@ -587,7 +596,7 @@ function downloadImportErrors() {
     ['行号', '主机名', '管理 IP', '字段', '原因'],
     ...errors.map((item) => [item.row, item.hostname, item.ip_address, item.field, item.message]),
   ]
-  const csv = `﻿${lines.map((line) => line.map(csvCell).join(',')).join('\n')}`
+  const csv = `\ufeff${lines.map((line) => line.map(csvCell).join(',')).join('\n')}`
   downloadBlob(
     new Blob([csv], { type: 'text/csv;charset=utf-8' }),
     `device-import-errors-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '')}.csv`,

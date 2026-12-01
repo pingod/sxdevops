@@ -102,7 +102,7 @@ class DeviceImportParseTests(SimpleTestCase):
         from netops.inventory.device_tools import parse_device_import
 
         records, errors = parse_device_import(
-            ('﻿' + self._csv(['sw1,192.0.2.10,cisco_ios,'])).encode('utf-8')
+            ('\ufeff' + self._csv(['sw1,192.0.2.10,cisco_ios,'])).encode('utf-8')
         )
         self.assertEqual(errors, [])
         self.assertEqual(records[0]['hostname'], 'sw1')
@@ -374,3 +374,69 @@ class RotationPasswordValidationTests(SimpleTestCase):
         with self.assertRaises(ValidationError):
             _validate_rotation_password('x' * 129)
         self.assertEqual(_validate_rotation_password('long-enough'), 'long-enough')
+
+
+class DeviceImportExcelTests(SimpleTestCase):
+    def _xlsx(self, rows, header=None):
+        from io import BytesIO
+
+        from openpyxl import Workbook
+
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.append(header or ['hostname', 'ip_address', 'platform', 'management_port'])
+        for row in rows:
+            sheet.append(row)
+        buffer = BytesIO()
+        workbook.save(buffer)
+        return buffer.getvalue()
+
+    def test_excel_template_has_headers_and_example(self):
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+
+        from netops.inventory.device_tools import CSV_COLUMNS, template_xlsx
+
+        workbook = load_workbook(BytesIO(template_xlsx()))
+        sheet = workbook.active
+        self.assertEqual([cell.value for cell in sheet[1]], list(CSV_COLUMNS))
+        self.assertEqual(sheet.max_row, 2)
+        self.assertEqual(sheet['A2'].value, 'sw-core-01')
+
+    def test_parses_excel_rows_and_numeric_ports(self):
+        from netops.inventory.device_tools import parse_device_import_file
+
+        records, errors = parse_device_import_file(self._xlsx([
+            ['sw1', '192.0.2.10', 'cisco_ios', 22],
+            ['sw2', 'not-an-ip', 'huawei_vrp', 2222],
+        ]), 'devices.xlsx')
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]['management_port'], 22)
+        self.assertEqual(records[0]['snmp_port'], 161)
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0]['row'], 3)
+        self.assertEqual(errors[0]['field'], 'ip_address')
+
+    def test_detects_xlsx_by_magic_without_filename(self):
+        from netops.inventory.device_tools import parse_device_import_file
+
+        records, errors = parse_device_import_file(
+            self._xlsx([['sw1', '192.0.2.10', 'cisco_ios', '']]),
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(records[0]['hostname'], 'sw1')
+
+    def test_excel_missing_required_column_is_rejected(self):
+        from netops.inventory.device_tools import parse_device_import_file
+
+        with self.assertRaisesMessage(ValueError, '缺少必需列'):
+            parse_device_import_file(
+                self._xlsx([['sw1']], header=['hostname']), 'devices.xlsx',
+            )
+
+    def test_invalid_excel_is_rejected(self):
+        from netops.inventory.device_tools import parse_device_import_file
+
+        with self.assertRaisesMessage(ValueError, 'Excel 文件无法解析'):
+            parse_device_import_file(b'PK\x03\x04broken', 'devices.xlsx')

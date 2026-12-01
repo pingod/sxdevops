@@ -52,17 +52,48 @@ def template_csv() -> str:
     return buffer.getvalue()
 
 
-def decode_import_text(content) -> str:
-    if isinstance(content, str):
-        return content.lstrip('﻿')
-    if not isinstance(content, (bytes, bytearray)):
-        raise ValueError('导入内容格式不合法。')
+def template_xlsx() -> bytes:
+    """生成带样例行与表头样式的 Excel 导入模板。"""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = '设备导入'
+    sheet.append(list(CSV_COLUMNS))
+    sheet.append([
+        'sw-core-01', '192.0.2.10', 'cisco_ios', 'cisco', 'C9300', 'SN0001',
+        'core', '总部机房', 'cred-ssh-core', '', 'cred-snmp-core', '22', '161',
+        'online', 'production',
+    ])
+    for cell in sheet[1]:
+        cell.font = Font(bold=True)
+        cell.fill = PatternFill('solid', fgColor='DDEBF7')
+    for index, column in enumerate(CSV_COLUMNS, start=1):
+        width = 24 if column in {'hostname', 'ip_address'} else 18
+        sheet.column_dimensions[get_column_letter(index)].width = width
+    sheet.freeze_panes = 'A2'
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def _check_size(content):
     if len(content) > MAX_IMPORT_BYTES:
         raise ValueError('导入文件超过 5 MB 限制。')
+
+
+def decode_import_text(content) -> str:
+    if isinstance(content, str):
+        return content.lstrip('\ufeff')
+    if not isinstance(content, (bytes, bytearray)):
+        raise ValueError('导入内容格式不合法。')
+    _check_size(content)
     try:
         return bytes(content).decode(CSV_ENCODING)
     except UnicodeDecodeError as exc:
-        raise ValueError('文件编码不是 UTF-8，请使用模板另存为 UTF-8 CSV。') from exc
+        raise ValueError('文件编码不是 UTF-8，请使用模板另存为 UTF-8 CSV 或改用 .xlsx 模板。') from exc
 
 
 def _clean_row(row):
@@ -71,6 +102,20 @@ def _clean_row(row):
         for key, value in row.items()
         if key is not None
     }
+
+
+def _cell_text(value):
+    if value is None:
+        return ''
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
+def _require_columns(fieldnames):
+    missing = [name for name in REQUIRED_COLUMNS if name not in fieldnames]
+    if missing:
+        raise ValueError(f'导入文件缺少必需列: {", ".join(missing)}。')
 
 
 def _row_error(row_number, record, field, message):
@@ -83,23 +128,50 @@ def _row_error(row_number, record, field, message):
     }
 
 
-def parse_device_import(content) -> tuple[list[dict], list[dict]]:
-    """解析 CSV，返回 (合法记录, 错误列表)；不访问数据库。"""
-    text = decode_import_text(content)
-    if not text.strip():
-        raise ValueError('导入文件为空。')
+def _csv_row_iter(text):
     reader = csv.DictReader(io.StringIO(text))
     fieldnames = [str(name or '').strip().lower() for name in (reader.fieldnames or [])]
-    missing = [name for name in REQUIRED_COLUMNS if name not in fieldnames]
-    if missing:
-        raise ValueError(f'导入文件缺少必需列: {", ".join(missing)}。')
+    _require_columns(fieldnames)
+    for index, raw_row in enumerate(reader, start=2):
+        yield index, _clean_row(raw_row)
 
+
+def _xlsx_row_iter(content):
+    from openpyxl import load_workbook
+
+    if isinstance(content, str):
+        raise ValueError('Excel 导入必须上传二进制 .xlsx 文件。')
+    _check_size(content)
+    try:
+        workbook = load_workbook(
+            io.BytesIO(bytes(content)), read_only=True, data_only=True,
+        )
+    except Exception as exc:  # noqa: BLE001 - 文件损坏或非 xlsx
+        raise ValueError('Excel 文件无法解析，请使用导出的 .xlsx 模板。') from exc
+    try:
+        sheet = workbook.active
+        rows = sheet.iter_rows(values_only=True)
+        header = next(rows, None)
+        if header is None:
+            raise ValueError('导入文件为空。')
+        fieldnames = [_cell_text(value).lower() for value in header]
+        _require_columns(fieldnames)
+        for index, values in enumerate(rows, start=2):
+            row = {}
+            for name, value in zip(fieldnames, values):
+                if name:
+                    row[name] = _cell_text(value)
+            yield index, row
+    finally:
+        workbook.close()
+
+
+def _parse_rows(rows):
     records: list[dict] = []
     errors: list[dict] = []
     seen_hostnames: dict[str, int] = {}
     seen_ips: dict[str, int] = {}
-    for index, raw_row in enumerate(reader, start=2):
-        row = _clean_row(raw_row)
+    for index, row in rows:
         if not any(row.values()):
             continue
         if len(records) + len(errors) >= MAX_IMPORT_ROWS:
@@ -170,6 +242,25 @@ def parse_device_import(content) -> tuple[list[dict], list[dict]]:
         else:
             records.append(record)
     return records, errors
+
+
+def parse_device_import(content) -> tuple[list[dict], list[dict]]:
+    """解析 CSV，返回 (合法记录, 错误列表)；不访问数据库。"""
+    text = decode_import_text(content)
+    if not text.strip():
+        raise ValueError('导入文件为空。')
+    return _parse_rows(_csv_row_iter(text))
+
+
+def parse_device_import_file(content, filename='') -> tuple[list[dict], list[dict]]:
+    """按文件扩展名或 xlsx 文件头解析 CSV / Excel，返回 (合法记录, 错误列表)。"""
+    name = str(filename or '').strip().lower()
+    is_xlsx = name.endswith(('.xlsx', '.xlsm'))
+    if not name and isinstance(content, (bytes, bytearray)):
+        is_xlsx = bytes(content[:4]) == b'PK\x03\x04'
+    if is_xlsx:
+        return _parse_rows(_xlsx_row_iter(content))
+    return parse_device_import(content)
 
 
 def plan_import(records, existing_by_hostname, existing_by_ip, *, on_duplicate='skip'):
