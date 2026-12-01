@@ -15,7 +15,7 @@ from rest_framework.response import Response
 
 from netops.core.audit import mirror_event, mirror_failure
 from netops.core.db import engine_connection
-from netops.core.views import NetopsServiceViewSet
+from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
 from .device_import import (
     DEVICE_WRITE_FIELDS,
@@ -23,7 +23,7 @@ from .device_import import (
     credential_ids_found,
     prepare_import,
 )
-from . import snmp_diagnostics
+from . import discovery_ops, snmp_diagnostics
 from .device_tools import (
     build_probe_result,
     icmp_probe,
@@ -526,6 +526,8 @@ class DeviceViewSet(NetopsServiceViewSet):
         'tags': 'netops.device.view',
         'connectivity': 'netops.device.view',
         'snmp_diagnostics': 'netops.device.view',
+        'discover': 'netops.device.manage',
+        'discover_batch': 'netops.device.manage',
         'import_devices': 'netops.device.manage',
         'import_template': 'netops.device.view',
         'import_jobs': 'netops.device.view',
@@ -904,6 +906,67 @@ class DeviceViewSet(NetopsServiceViewSet):
             },
         )
         return Response(result)
+
+    @action(detail=True, methods=['post'])
+    def discover(self, request, pk=None):
+        device = Device.objects.filter(pk=pk).first()
+        if not device:
+            raise NotFound('设备不存在。')
+        try:
+            payload = discovery_ops.discover_device(
+                device.id,
+                request.user.get_username(),
+                self.netops_user(),
+            )
+        except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+            raise translate_engine_exception(exc) from exc
+        mirror_event(
+            request,
+            action='netops.device.discover',
+            title=f'主动发现 {device.hostname or device.id}',
+            summary=(
+                f"观察 {payload.get('observations') or 0} 条，"
+                f"差异 {payload.get('findings') or 0} 条"
+            ),
+            result='success' if payload.get('success') else 'failed',
+            severity='info' if payload.get('success') else 'warning',
+            resource_type='netops.device',
+            resource_id=device.id,
+            resource_name=device.hostname,
+            metadata={
+                'success': payload.get('success'),
+                'discovery_run_id': payload.get('discovery_run_id'),
+                'reconciliation_run_id': payload.get('reconciliation_run_id'),
+                'observations': payload.get('observations'),
+                'findings': payload.get('findings'),
+            },
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['post'], url_path='discover-batch')
+    def discover_batch(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        try:
+            payload = discovery_ops.start_discovery(
+                data.get('device_ids'),
+                request.user.get_username(),
+            )
+        except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+            raise translate_engine_exception(exc) from exc
+        mirror_event(
+            request,
+            action='netops.device.discover_batch',
+            title=f"批量主动发现 {payload.get('device_count') or 0} 台设备",
+            summary=f"作业 {payload.get('job_id') or '-'}",
+            resource_type='netops_job',
+            resource_id=str(payload.get('job_id') or ''),
+            metadata={
+                'device_ids': payload.get('device_ids') or [],
+                'device_count': payload.get('device_count'),
+                'status': payload.get('status'),
+            },
+        )
+        return Response(payload, status=status.HTTP_202_ACCEPTED)
 
     @action(detail=True, methods=['get'])
     def interfaces(self, request, pk=None):

@@ -35,6 +35,17 @@
           <span class="toolbar-desc">设备凭据从凭据中心引用，不在设备记录中保存明文密码。</span>
         </div>
         <div class="workbench-card-actions">
+          <span v-if="selectedRows.length" class="netops-selection-hint">
+            已选 {{ selectedRows.length }} 台
+          </span>
+          <el-button
+            v-if="canManage"
+            :disabled="!selectedRows.length"
+            :loading="batchDiscovering"
+            @click="discoverBatch"
+          >
+            批量发现
+          </el-button>
           <el-button :loading="loading" @click="load">
             <el-icon><RefreshRight /></el-icon>
             刷新
@@ -67,7 +78,15 @@
         </div>
       </div>
 
-      <el-table v-loading="loading" :data="rows" stripe>
+      <el-table
+        ref="deviceTableRef"
+        v-loading="loading"
+        :data="rows"
+        row-key="id"
+        stripe
+        @selection-change="handleSelectionChange"
+      >
+        <el-table-column type="selection" width="44" />
         <el-table-column prop="hostname" label="主机名" min-width="160">
           <template #default="{ row }">
             <el-button link type="primary" @click="openDetail(row)">{{ row.hostname || '-' }}</el-button>
@@ -87,11 +106,21 @@
           <template #default="{ row }">{{ credentialName(row.credential_id) }}</template>
         </el-table-column>
         <el-table-column prop="lifecycle_status" label="生命周期" width="110" />
-        <el-table-column label="操作" width="330" fixed="right">
+        <el-table-column label="操作" width="390" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openDetail(row)">详情</el-button>
             <el-button link type="primary" size="small" @click="openConnectivity(row)">连通性</el-button>
             <el-button link type="primary" size="small" @click="openSnmpDiagnostics(row)">SNMP 诊断</el-button>
+            <el-button
+              v-if="canManage"
+              link
+              type="primary"
+              size="small"
+              :loading="discoveringId === row.id"
+              @click="discoverSingle(row)"
+            >
+              发现
+            </el-button>
             <el-button v-if="canManage" link type="primary" size="small" @click="openDialog(row)">编辑</el-button>
             <el-button v-if="canManage" link type="danger" size="small" @click="remove(row)">删除</el-button>
           </template>
@@ -387,6 +416,8 @@ import { Monitor, Plus, RefreshRight, Upload } from '@element-plus/icons-vue'
 import {
   createDevice,
   deleteDevice,
+  discoverDevice,
+  discoverDevices,
   downloadDeviceImportTemplate,
   getDevice,
   getDeviceSummary,
@@ -415,6 +446,10 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)
 const filters = ref({ search: '', platform: '', status: '', vendor: '' })
+const deviceTableRef = ref(null)
+const selectedRows = ref([])
+const discoveringId = ref('')
+const batchDiscovering = ref(false)
 const summary = ref({ total: 0, online: 0, offline: 0, platforms: [] })
 const vendorOptions = computed(() => [...new Set(rows.value.map((row) => row.vendor).filter(Boolean))])
 
@@ -770,6 +805,70 @@ async function runSnmpDiagnostics() {
   }
 }
 
+function handleSelectionChange(rows) {
+  selectedRows.value = rows
+}
+
+function clearSelection() {
+  selectedRows.value = []
+  deviceTableRef.value?.clearSelection()
+}
+
+async function discoverSingle(row) {
+  if (!row?.id || discoveringId.value) return
+  try {
+    await ElMessageBox.confirm(
+      `将连接 ${row.hostname || row.id} 执行只读发现命令，并把差异写入对账发现；不会修改设备权威字段。`,
+      '主动发现',
+      { type: 'info', confirmButtonText: '开始发现', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  discoveringId.value = row.id
+  try {
+    const data = await discoverDevice(row.id)
+    if (data?.success) {
+      ElMessage.success(
+        `发现完成：观察 ${data.observations || 0} 条，新增差异 ${data.findings || 0} 条`,
+      )
+    } else {
+      ElMessage.warning(data?.error || '设备发现失败')
+    }
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '设备发现失败')
+  } finally {
+    discoveringId.value = ''
+  }
+}
+
+async function discoverBatch() {
+  if (!canManage.value || !selectedRows.value.length || batchDiscovering.value) return
+  try {
+    await ElMessageBox.confirm(
+      `将把选中的 ${selectedRows.value.length} 台设备排入发现队列，由后台逐台执行只读命令；结果进入对账发现，不修改设备权威字段。`,
+      '批量主动发现',
+      { type: 'info', confirmButtonText: '加入队列', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  batchDiscovering.value = true
+  try {
+    const data = await discoverDevices({
+      device_ids: selectedRows.value.map((row) => row.id),
+    })
+    ElMessage.success(
+      `已创建发现作业 ${data?.job_id || '-'}，共 ${data?.device_count || 0} 台设备`,
+    )
+    clearSelection()
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '批量发现入队失败')
+  } finally {
+    batchDiscovering.value = false
+  }
+}
+
 function formatTime(value) {
   if (!value) return '-'
   const date = new Date(value)
@@ -783,6 +882,12 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.netops-selection-hint {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  margin-right: 4px;
+}
+
 .netops-form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

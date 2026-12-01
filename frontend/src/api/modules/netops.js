@@ -60,6 +60,12 @@ export const runDeviceSnmpDiagnostics = (id) => request.post(
   {},
   { timeout: 60000 },
 )
+export const discoverDevice = (id) => request.post(
+  `/netops/devices/${id}/discover/`,
+  {},
+  { timeout: 180000 },
+)
+export const discoverDevices = (data) => request.post('/netops/devices/discover-batch/', data)
 export const listDeviceInterfaces = (id, params = {}) => request.get(`/netops/devices/${id}/interfaces/`, { params })
 export const getDeviceTags = (id) => request.get(`/netops/devices/${id}/tags/`)
 export const setDeviceTags = (id, tagIds) => request.put(`/netops/devices/${id}/tags/`, { tag_ids: tagIds })
