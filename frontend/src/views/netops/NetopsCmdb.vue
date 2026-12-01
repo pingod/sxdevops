@@ -37,6 +37,9 @@
               <el-button type="primary" @click="loadSites">查询</el-button>
             </div>
             <div class="workbench-card-actions">
+              <el-button @click="exportSites">导出 CSV</el-button>
+              <el-button v-if="canManage" @click="downloadSiteTemplate">下载模板</el-button>
+              <el-button v-if="canManage" @click="openSiteImport">导入站点</el-button>
               <el-button v-if="canManage" type="primary" @click="openSiteDialog()">新建站点</el-button>
             </div>
           </div>
@@ -466,6 +469,48 @@
       <template #footer>
         <el-button @click="siteDialog.visible = false">取消</el-button>
         <el-button type="primary" :loading="siteDialog.saving" @click="saveSite">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="siteImportDialog.visible" title="批量导入站点" width="760px" destroy-on-close>
+      <div class="site-import-hint">
+        使用 UTF-8 CSV，站点名称为必填列，单次最多 2000 行 / 5 MB；文件内或台账内重名站点会在写入前被拒绝。
+      </div>
+      <div class="site-import-toolbar">
+        <el-button :loading="siteImportDialog.templateLoading" @click="downloadSiteTemplate">下载模板</el-button>
+        <el-upload
+          v-model:file-list="siteImportDialog.files"
+          :auto-upload="false"
+          :limit="1"
+          accept=".csv"
+          :on-change="onSiteImportFileChange"
+          :on-remove="onSiteImportFileRemove"
+          :on-exceed="onSiteImportExceed"
+        >
+          <el-button>选择 CSV 文件</el-button>
+        </el-upload>
+      </div>
+      <div v-if="siteImportDialog.result" class="site-import-result">
+        <el-alert
+          :type="siteImportDialog.result.failed ? 'warning' : 'success'"
+          :closable="false"
+          show-icon
+          :title="siteImportSummary"
+        />
+        <div v-if="siteImportDialog.result.errors?.length" class="site-import-error-head">
+          <span>失败明细</span>
+          <el-button link type="primary" size="small" @click="downloadSiteImportErrors">下载错误清单</el-button>
+        </div>
+        <el-table v-if="siteImportDialog.result.errors?.length" :data="siteImportDialog.result.errors" size="small" max-height="240">
+          <el-table-column prop="row" label="行号" width="70" />
+          <el-table-column prop="site_name" label="站点名称" min-width="140" />
+          <el-table-column prop="message" label="原因" min-width="240" show-overflow-tooltip />
+        </el-table>
+      </div>
+      <template #footer>
+        <el-button @click="siteImportDialog.visible = false">关闭</el-button>
+        <el-button :disabled="!siteImportDialog.file" :loading="siteImportDialog.saving === 'dry'" @click="submitSiteImport(true)">仅校验</el-button>
+        <el-button type="primary" :disabled="!siteImportDialog.file" :loading="siteImportDialog.saving === 'run'" @click="submitSiteImport(false)">开始导入</el-button>
       </template>
     </el-dialog>
 
@@ -1058,9 +1103,12 @@ import {
   deleteCmdbVrf,
   deleteRackDevice,
   deleteVlanBusinessBinding,
+  downloadCmdbSiteImportTemplate,
+  exportCmdbSites,
   getCmdbRackLayout,
   getCmdbRacksHall,
   getRackDevicePorts,
+  importCmdbSites,
   listCmdbDeviceTypes,
   listCmdbRackTypes,
   listCmdbRacks,
@@ -1141,6 +1189,24 @@ const qualityIssueCodeOptions = [
 const qualityDialog = reactive({ visible: false, saving: false, row: null, note: '' })
 
 const siteDialog = reactive({ visible: false, id: '', saving: false, form: {} })
+const siteImportDialog = reactive({
+  visible: false,
+  file: null,
+  files: [],
+  result: null,
+  saving: '',
+  templateLoading: false,
+})
+const siteImportSummary = computed(() => {
+  const result = siteImportDialog.result
+  if (!result) return ''
+  if (result.dry_run) {
+    return result.failed
+      ? `校验完成：共 ${result.total} 行，${result.failed} 行有问题`
+      : `校验通过：共 ${result.total} 行，可全部导入`
+  }
+  return `导入完成：共 ${result.total} 行，新增 ${result.imported}，失败 ${result.failed}`
+})
 const rackDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const rackBatchDialog = reactive({ visible: false, saving: false, dryRun: false, rows: [] })
 const vlanDialog = reactive({ visible: false, id: '', saving: false, form: {} })
@@ -1537,6 +1603,100 @@ async function removeSite(row) {
   } catch (error) {
     ElMessage.error(errorMessage(error, '删除站点失败'))
   }
+}
+
+function downloadBlob(blob, filename) {
+  const url = window.URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  window.URL.revokeObjectURL(url)
+}
+
+function csvCell(value) {
+  return `"${String(value ?? '').replace(/"/g, '""')}"`
+}
+
+async function exportSites() {
+  try {
+    const params = siteFilters.q ? { q: siteFilters.q } : {}
+    const blob = await exportCmdbSites(params)
+    downloadBlob(blob, 'sites_export.csv')
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '导出站点失败'))
+  }
+}
+
+async function downloadSiteTemplate() {
+  siteImportDialog.templateLoading = true
+  try {
+    const blob = await downloadCmdbSiteImportTemplate()
+    downloadBlob(blob, 'netops-site-import-template.csv')
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '下载模板失败'))
+  } finally {
+    siteImportDialog.templateLoading = false
+  }
+}
+
+function openSiteImport() {
+  siteImportDialog.visible = true
+  siteImportDialog.file = null
+  siteImportDialog.files = []
+  siteImportDialog.result = null
+  siteImportDialog.saving = ''
+}
+
+function onSiteImportFileChange(file) {
+  siteImportDialog.file = file?.raw || null
+  siteImportDialog.files = file ? [file] : []
+  siteImportDialog.result = null
+}
+
+function onSiteImportFileRemove() {
+  siteImportDialog.file = null
+  siteImportDialog.result = null
+}
+
+function onSiteImportExceed() {
+  ElMessage.warning('一次只能选择一个 CSV 文件，请先移除已选文件。')
+}
+
+async function submitSiteImport(dryRun) {
+  if (!siteImportDialog.file) return
+  siteImportDialog.saving = dryRun ? 'dry' : 'run'
+  try {
+    const result = await importCmdbSites(siteImportDialog.file, {
+      dry_run: dryRun ? 'true' : 'false',
+    })
+    siteImportDialog.result = result
+    if (!dryRun && result.imported) {
+      await Promise.all([loadSites(), loadStats()])
+      ElMessage.success(`已导入 ${result.imported} 个站点`)
+    } else if (!dryRun && !result.failed) {
+      ElMessage.success('没有需要导入的站点')
+    }
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '导入站点失败'))
+  } finally {
+    siteImportDialog.saving = ''
+  }
+}
+
+function downloadSiteImportErrors() {
+  const errors = siteImportDialog.result?.errors || []
+  if (!errors.length) return
+  const lines = [
+    ['行号', '站点名称', '原因'],
+    ...errors.map((item) => [item.row, item.site_name, item.message]),
+  ]
+  const csv = `\ufeff${lines.map((line) => line.map(csvCell).join(',')).join('\n')}`
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '')
+  downloadBlob(
+    new Blob([csv], { type: 'text/csv;charset=utf-8' }),
+    `site-import-errors-${stamp}.csv`,
+  )
 }
 
 function openRackDialog(row = null) {
@@ -2552,5 +2712,33 @@ onMounted(async () => {
 .rack-hall-device span {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.site-import-hint {
+  margin-bottom: 12px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.site-import-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.site-import-result {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.site-import-error-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 </style>

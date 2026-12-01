@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 
+from django.http import HttpResponse
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, ValidationError
@@ -18,6 +19,7 @@ from . import odf_ops
 from . import rack_ops_service
 from . import rack_quality_ops
 from . import rack_type_ops
+from . import site_io
 from . import vlan_binding_ops
 from . import reconciliation_ops_service
 from . import services as helpers
@@ -46,6 +48,18 @@ def _paged(request, default_size=20, max_size=200):
 def _query(request, name, default=''):
     value = request.query_params.get(name)
     return default if value is None else str(value).strip()
+
+
+def _exception_text(exc):
+    """把逐行创建时的 DRF/引擎异常收敛为可写入错误清单的文本。"""
+    detail = getattr(exc, 'detail', None)
+    if detail is None:
+        return str(exc) or '创建失败。'
+    if isinstance(detail, (list, tuple)):
+        return '；'.join(str(item) for item in detail)
+    if isinstance(detail, dict):
+        return str(detail.get('detail') or detail)
+    return str(detail)
 
 
 def _auth_context(view, request):
@@ -123,6 +137,9 @@ class SiteViewSet(NetopsServiceViewSet):
     rbac_permissions = {
         'list': 'netops.cmdb.view',
         'retrieve': 'netops.cmdb.view',
+        'export': 'netops.cmdb.view',
+        'import_template': 'netops.cmdb.view',
+        'import_sites': 'netops.cmdb.manage',
         'create': 'netops.cmdb.manage',
         'update': 'netops.cmdb.manage',
         'partial_update': 'netops.cmdb.manage',
@@ -139,6 +156,111 @@ class SiteViewSet(NetopsServiceViewSet):
                 page=page, page_size=page_size,
             )
         return Response(payload)
+
+    @action(detail=False, methods=['get'], url_path='export')
+    def export(self, request):
+        with engine_connection() as conn:
+            rows = self.call_service(
+                'cmdb_service', 'list_sites', conn,
+                tenant_id=_query(request, 'tenant_id'),
+                q=_query(request, 'q') or _query(request, 'search'),
+            )
+        response = HttpResponse(
+            site_io.export_csv(rows).encode('utf-8-sig'),
+            content_type='text/csv; charset=utf-8',
+        )
+        response['Content-Disposition'] = 'attachment; filename="sites_export.csv"'
+        return response
+
+    @action(
+        detail=False, methods=['get'],
+        url_path='import-template', url_name='import-template',
+    )
+    def import_template(self, request):
+        response = HttpResponse(
+            site_io.template_csv().encode('utf-8-sig'),
+            content_type='text/csv; charset=utf-8',
+        )
+        response['Content-Disposition'] = (
+            'attachment; filename="netops-site-import-template.csv"'
+        )
+        return response
+
+    @action(
+        detail=False, methods=['post'],
+        url_path='import', url_name='import',
+    )
+    def import_sites(self, request):
+        upload = request.FILES.get('file')
+        content = upload.read() if upload else request.data.get('content')
+        if not content:
+            raise ValidationError('请上传 CSV 文件或提供 content 字段。')
+        dry_run = helpers.as_bool(request.data.get('dry_run'))
+        try:
+            records, errors = site_io.parse_import(content)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+
+        with engine_connection() as conn:
+            try:
+                existing = site_io.load_existing_names(conn)
+            except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+                raise translate_engine_exception(exc) from exc
+            records, errors = site_io.merge_conflicts(records, errors, existing)
+            failed_rows = len({
+                item.get('row') for item in errors if item.get('row')
+            })
+            base = {
+                'dry_run': dry_run,
+                'total': len(records) + failed_rows,
+                'imported': 0,
+                'failed': failed_rows,
+                'errors': errors,
+                'items': [],
+            }
+            if errors or dry_run:
+                return Response(base)
+
+            created = []
+            failures = []
+            for record in records:
+                row_number = record.get('row', 0)
+                payload = {
+                    key: value for key, value in record.items() if key != 'row'
+                }
+                try:
+                    created.append(self.call_service(
+                        'cmdb_service', 'create_site', conn, **payload,
+                    ))
+                except Exception as exc:  # noqa: BLE001 - 单行失败不阻断其余行
+                    failures.append({
+                        'row': row_number,
+                        'site_name': payload.get('site_name') or '',
+                        'field': '',
+                        'message': _exception_text(exc),
+                    })
+
+            if created or failures:
+                mirror_event(
+                    request,
+                    action='netops.cmdb.site.import',
+                    title='批量导入网络站点',
+                    summary=(
+                        f"新增 {len(created)} 个站点，失败 {len(failures)} 行"
+                    ),
+                    resource_type='site_batch',
+                    metadata={
+                        'created': len(created),
+                        'failed': len(failures),
+                    },
+                )
+            return Response({
+                **base,
+                'imported': len(created),
+                'failed': len(failures),
+                'errors': failures,
+                'items': created,
+            })
 
     def retrieve(self, request, pk=None):
         with engine_connection() as conn:

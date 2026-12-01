@@ -294,6 +294,14 @@ export const previewSnmpPlan = (id) => request.get(`/netops/telemetry/collection
 
 // Wave 4：网络 CMDB
 export const listCmdbSites = (params = {}) => request.get('/netops/cmdb-sites/', { params })
+export const exportCmdbSites = (params = {}) => request.get('/netops/cmdb-sites/export/', { params, responseType: 'blob' })
+export const downloadCmdbSiteImportTemplate = () => request.get('/netops/cmdb-sites/import-template/', { responseType: 'blob' })
+export const importCmdbSites = (file, options = {}) => {
+  const data = new FormData()
+  data.append('file', file)
+  Object.entries(options).forEach(([key, value]) => data.append(key, String(value)))
+  return request.post('/netops/cmdb-sites/import/', data, { timeout: 120000 })
+}
 export const getCmdbSite = (id) => request.get(`/netops/cmdb-sites/${id}/`)
 export const createCmdbSite = (data) => request.post('/netops/cmdb-sites/', data)
 export const updateCmdbSite = (id, data) => request.put(`/netops/cmdb-sites/${id}/`, data)
