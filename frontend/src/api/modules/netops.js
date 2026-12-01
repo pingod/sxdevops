@@ -777,6 +777,8 @@ export const deleteKnowledgeModel = (id) => request.delete(`/netops/knowledge/mo
 export const listKnowledgeUatCases = (params = {}) => request.get('/netops/knowledge/uat/', { params })
 export const signKnowledgeUatCase = (id, data) => request.post(`/netops/knowledge/uat/${id}/sign/`, data)
 export const getKnowledgeUatHistory = (id) => request.get(`/netops/knowledge/uat/${id}/history/`)
+export const listKnowledgeRetrievalTraces = (params = {}) => request.get('/netops/knowledge/retrieval-traces/', { params })
+export const getKnowledgeRetrievalTrace = (id) => request.get(`/netops/knowledge/retrieval-traces/${id}/`)
 
 export async function streamKnowledgeAssistant(data, handlers = {}) {
   const { signal, onEvent } = handlers

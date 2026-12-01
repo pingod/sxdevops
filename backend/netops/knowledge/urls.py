@@ -13,6 +13,7 @@ from .views import (
     KnowledgeOverviewViewSet,
     KnowledgeProviderViewSet,
     KnowledgeReindexJobViewSet,
+    KnowledgeRetrievalTraceViewSet,
     KnowledgeSourceViewSet,
     KnowledgeUatViewSet,
 )
@@ -36,6 +37,11 @@ router.register(
     'knowledge/reindex-jobs',
     KnowledgeReindexJobViewSet,
     basename='netops-knowledge-reindex-job',
+)
+router.register(
+    'knowledge/retrieval-traces',
+    KnowledgeRetrievalTraceViewSet,
+    basename='netops-knowledge-retrieval-trace',
 )
 router.register(
     'knowledge/sources', KnowledgeSourceViewSet, basename='netops-knowledge-source'

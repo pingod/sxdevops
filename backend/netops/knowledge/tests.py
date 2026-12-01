@@ -57,6 +57,7 @@ class KnowledgeRouteTests(SimpleTestCase):
                 'knowledge/providers',
                 'knowledge/models',
                 'knowledge/uat',
+                'knowledge/retrieval-traces',
             },
         )
 

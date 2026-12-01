@@ -684,6 +684,68 @@
             </el-table-column>
           </el-table>
         </el-tab-pane>
+
+        <el-tab-pane label="检索轨迹" name="traces">
+          <div class="netops-diagnostic-stats">
+            <div class="netops-diagnostic-stat">
+              <span class="stat-value">{{ traces.items.length }}</span>
+              <span class="stat-label">当前返回</span>
+            </div>
+            <div class="netops-diagnostic-stat">
+              <span class="stat-value">{{ traceStatusSummary.hit }}</span>
+              <span class="stat-label">命中</span>
+            </div>
+            <div class="netops-diagnostic-stat">
+              <span class="stat-value">{{ traceStatusSummary.no_match }}</span>
+              <span class="stat-label">未命中</span>
+            </div>
+            <div class="netops-diagnostic-stat">
+              <span class="stat-value">{{ traceStatusSummary.clarification_required }}</span>
+              <span class="stat-label">需澄清</span>
+            </div>
+            <div class="netops-diagnostic-stat">
+              <span class="stat-value">{{ traceStatusSummary.not_run }}</span>
+              <span class="stat-label">未运行</span>
+            </div>
+          </div>
+          <div class="netops-toolbar">
+            <span class="netops-device-sub">轨迹仅保存在产生检索的进程内（最多 200 条），重启后清空；字段均为脱敏元数据。</span>
+            <el-select v-model="traceFilters.status" style="width: 150px" @change="loadTraces">
+              <el-option label="全部状态" value="all" />
+              <el-option label="命中" value="hit" />
+              <el-option label="未命中" value="no_match" />
+              <el-option label="需澄清" value="clarification_required" />
+              <el-option label="未运行" value="not_run" />
+            </el-select>
+            <el-select v-model="traceFilters.limit" style="width: 110px" @change="loadTraces">
+              <el-option v-for="size in [20, 50, 100, 200]" :key="size" :label="`${size} 条`" :value="size" />
+            </el-select>
+            <el-button :loading="loading.traces" @click="loadTraces">刷新</el-button>
+          </div>
+          <el-table v-loading="loading.traces" :data="traces.items" size="small" empty-text="暂无检索轨迹">
+            <el-table-column label="时间" width="180">
+              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="traceStatusType(row.status)">{{ traceStatusLabel(row.status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="source" label="来源" width="120" />
+            <el-table-column label="候选 / 去重 / 最终" width="160">
+              <template #default="{ row }">{{ row.candidate_count || 0 }} / {{ row.dedup_document_count || 0 }} / {{ row.final_document_count || 0 }}</template>
+            </el-table-column>
+            <el-table-column label="澄清" width="80">
+              <template #default="{ row }">{{ row.clarification_required ? '是' : '否' }}</template>
+            </el-table-column>
+            <el-table-column prop="trace_id" label="轨迹标识" min-width="180" show-overflow-tooltip />
+            <el-table-column label="操作" width="90" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="openTraceDetail(row)">详情</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -1139,6 +1201,31 @@
       </el-table>
     </el-dialog>
 
+    <el-drawer v-model="traceDetail.visible" title="检索轨迹详情" size="60%">
+      <div v-loading="traceDetail.loading">
+        <template v-if="traceDetail.item">
+          <el-descriptions :column="2" border size="small">
+            <el-descriptions-item label="轨迹标识" :span="2">{{ traceDetail.item.trace_id }}</el-descriptions-item>
+            <el-descriptions-item label="状态">
+              <el-tag size="small" :type="traceStatusType(traceDetail.item.status)">{{ traceStatusLabel(traceDetail.item.status) }}</el-tag>
+            </el-descriptions-item>
+            <el-descriptions-item label="来源">{{ traceDetail.item.source || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="记录时间">{{ formatTime(traceDetail.item.created_at) }}</el-descriptions-item>
+            <el-descriptions-item label="请求标识">{{ traceDetail.item.request_id || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="候选 / 去重 / 最终">
+              {{ traceDetail.item.candidate_count || 0 }} / {{ traceDetail.item.dedup_document_count || 0 }} / {{ traceDetail.item.final_document_count || 0 }}
+            </el-descriptions-item>
+            <el-descriptions-item label="需澄清">{{ traceDetail.item.clarification_required ? '是' : '否' }}</el-descriptions-item>
+            <el-descriptions-item label="查询哈希" :span="2">{{ traceDetail.item.query_hash || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="操作者哈希" :span="2">{{ traceDetail.item.actor_hash || '-' }}</el-descriptions-item>
+          </el-descriptions>
+          <div class="netops-device-sub" style="margin: 14px 0 6px">完整元数据（已脱敏，不含原始查询、分块与凭据）</div>
+          <pre class="netops-trace-json">{{ traceDetailJson }}</pre>
+        </template>
+        <el-empty v-else-if="!traceDetail.loading" description="检索轨迹不存在或已被清理" />
+      </div>
+    </el-drawer>
+
     <el-dialog v-model="uploadDialog.visible" title="上传知识文档" width="560px">
       <el-form label-width="92px">
         <el-form-item label="知识库">
@@ -1218,6 +1305,8 @@ import {
   updateKnowledgeModel,
   deleteKnowledgeModel,
   listKnowledgeUatCases,
+  listKnowledgeRetrievalTraces,
+  getKnowledgeRetrievalTrace,
   signKnowledgeUatCase,
   getKnowledgeUatHistory,
   listKnowledgeConversations,
@@ -1297,6 +1386,7 @@ const loading = reactive({
   providers: false,
   aiModels: false,
   uat: false,
+  traces: false,
 })
 const reindexJob = reactive({ id: '', status: '', operation: '', processed: 0, total: 0, progress_percent: 0, errors: [] })
 let reindexTimer = null
@@ -1375,6 +1465,20 @@ const uat = reactive({
 const uatFilters = reactive({ suite: '', vendor: '', status: 'all', search: '' })
 const uatSignDialog = reactive({ visible: false, saving: false, caseId: '', decision: 'approved', comment: '', evidenceRef: '' })
 const uatHistoryDialog = reactive({ visible: false, loading: false, caseId: '', items: [] })
+const traces = reactive({ items: [], total: 0, limit: 50, status: 'all', redacted: true })
+const traceFilters = reactive({ status: 'all', limit: 50 })
+const traceDetail = reactive({ visible: false, loading: false, item: null })
+const traceStatusSummary = computed(() => {
+  const summary = { hit: 0, no_match: 0, clarification_required: 0, not_run: 0 }
+  for (const item of traces.items) {
+    const status = String(item.status || 'not_run')
+    if (status in summary) summary[status] += 1
+  }
+  return summary
+})
+const traceDetailJson = computed(() => (
+  traceDetail.item ? JSON.stringify(traceDetail.item, null, 2) : ''
+))
 const diagnosticStatusCards = [
   { value: 'open', label: '待处理' },
   { value: 'investigating', label: '排查中' },
@@ -2395,6 +2499,56 @@ async function openUatHistory(row) {
   }
 }
 
+function traceStatusLabel(status) {
+  return {
+    hit: '命中',
+    no_match: '未命中',
+    clarification_required: '需澄清',
+    not_run: '未运行',
+  }[status] || status || '未运行'
+}
+
+function traceStatusType(status) {
+  return {
+    hit: 'success',
+    no_match: 'info',
+    clarification_required: 'warning',
+    not_run: 'info',
+  }[status] || 'info'
+}
+
+async function loadTraces() {
+  loading.traces = true
+  try {
+    const data = await listKnowledgeRetrievalTraces({
+      status: traceFilters.status,
+      limit: traceFilters.limit,
+    })
+    traces.items = Array.isArray(data?.items) ? data.items : []
+    traces.total = Number(data?.total || 0)
+    traces.limit = Number(data?.limit || traceFilters.limit)
+    traces.status = data?.status || traceFilters.status
+    traces.redacted = data?.redacted !== false
+  } catch (error) {
+    traces.items = []
+  } finally {
+    loading.traces = false
+  }
+}
+
+async function openTraceDetail(row) {
+  traceDetail.visible = true
+  traceDetail.item = null
+  traceDetail.loading = true
+  try {
+    traceDetail.item = await getKnowledgeRetrievalTrace(row.trace_id)
+  } catch (error) {
+    traceDetail.visible = false
+  } finally {
+    traceDetail.loading = false
+  }
+}
+
 async function removeConversation(row) {
   try {
     await ElMessageBox.confirm(`确认删除对话「${row.title || '未命名对话'}」？`, '删除对话确认', { type: 'warning' })
@@ -2437,6 +2591,7 @@ function onTabChange() {
   if (activeTab.value === 'modelConfig') loadModelConfig()
   if (activeTab.value === 'diagnostic') loadDiagnosticCases()
   if (activeTab.value === 'uat') loadUat()
+  if (activeTab.value === 'traces') loadTraces()
 }
 
 async function openDocument(row) {
@@ -3027,6 +3182,21 @@ onUnmounted(() => window.clearTimeout(reindexTimer))
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 12px;
+}
+
+.netops-trace-json {
+  margin: 0;
+  padding: 12px;
+  max-height: 420px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--el-text-color-regular);
+  background: var(--el-fill-color-lighter);
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 
 @media (max-width: 900px) {

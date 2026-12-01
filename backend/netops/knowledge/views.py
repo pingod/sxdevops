@@ -8,7 +8,7 @@ from rest_framework.response import Response
 from netops.core.audit import mirror_event
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
-from . import ai_config, assistant, catalog, diagnostics, services, sources, uat
+from . import ai_config, assistant, catalog, diagnostics, services, sources, traces, uat
 
 
 def _run(function, *args, **kwargs):
@@ -674,6 +674,21 @@ class KnowledgeUatViewSet(NetopsServiceViewSet):
     @action(detail=True, methods=['get'], url_path='history')
     def history(self, request, pk=None):
         return Response(_run(uat.case_history, pk, self.netops_user()))
+
+
+class KnowledgeRetrievalTraceViewSet(NetopsServiceViewSet):
+    netops_module = 'knowledge'
+    rbac_permissions = {
+        'list': 'netops.knowledge.view',
+        'retrieve': 'netops.knowledge.view',
+    }
+    lookup_value_regex = '[^/]+'
+
+    def list(self, request):
+        return Response(_run(traces.list_traces, request.query_params))
+
+    def retrieve(self, request, pk=None):
+        return Response(_run(traces.get_trace, pk))
 
 
 class KnowledgeReindexJobViewSet(NetopsServiceViewSet):
