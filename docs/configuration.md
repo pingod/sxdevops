@@ -74,7 +74,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `NETOPS_STORAGE_ROOT` | 配置快照存储目录，默认 `backend/netops/data/storage`；Compose 挂载 `netops_data` 卷 |
 | `NETOPS_CHANGE_ATTACHMENT_ROOT` | 变更工单附件目录，默认 `backend/netops/data/change_order_attachments`；Compose 挂载 `netops_data` 卷，单文件上限 10 MB |
 | `NETOPS_SPOOL_ROOT` | 上传与导出临时目录，默认 `backend/netops/data/spool` |
-| `NETOPS_MONITORING_ARTIFACT_ROOT` | SNMP 采集配置编译产物与采集器运行目录，默认 `backend/netops/data/monitoring/artifacts`；内含 `artifact-v*` 版本包、`current`/`previous`/`runtime`；Compose 建议挂载 `netops_data` 卷 |
+| `NETOPS_MONITORING_ARTIFACT_ROOT` | 监控配置产物与运行目录，默认 `backend/netops/data/monitoring/artifacts`；SNMP 编译包写入 `artifact-v*`/`current`/`previous`，Telemetry 接收器写入 `runtime/telemetry/receiver.json`；Compose 建议挂载 `netops_data` 卷 |
 | `NETOPS_SNMP_EXPORTER_RELOAD_URL` | 可选，snmp-exporter 热加载地址（如 `http://snmp-exporter:9116/-/reload`）；留空时只发布运行目录并标记 `not_configured`，配置后下发/回滚会 POST 该地址，失败返回 503 且保持待加载状态 |
 | `PLAYBOOK_RAW_OUTPUT_RETENTION_DAYS` | Playbook 执行输出加密列的保留天数，默认 `30`，超期后自动清理 |
 | `NETOPS_LIBRENMS_ALLOWED_HOSTS` | LibreNMS 实例 Base URL 允许的主机白名单（逗号分隔，可带端口），默认沿用引擎的 `librenms,localhost,127.0.0.1`；为空时不覆盖引擎默认值 |
