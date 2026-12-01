@@ -194,7 +194,7 @@ services:
       - planning_projects:/app/planning/projects
     command: ["python", "manage.py", "planning_engine"]
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18001/api/health"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18001/api/health', timeout=4).read()"]
       interval: 15s
       timeout: 5s
       retries: 10
