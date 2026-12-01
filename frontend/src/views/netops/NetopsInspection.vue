@@ -48,6 +48,23 @@
 
       <el-tabs v-model="activeTab" class="netops-inspection-tabs" @tab-change="onTabChange">
         <el-tab-pane label="巡检记录" name="runs">
+          <div class="inspection-trend">
+            <div class="inspection-trend-head">
+              <div class="toolbar-head">
+                <span class="toolbar-title">健康趋势</span>
+                <span class="toolbar-desc">按天取当天最后一次巡检的汇总；窗口内共 {{ trendTotals.runs }} 次巡检，最近设备 {{ trendTotals.devices }} 台</span>
+              </div>
+              <el-radio-group v-model="trendDays" size="small" @change="loadTrends">
+                <el-radio-button :value="7">7 天</el-radio-button>
+                <el-radio-button :value="30">30 天</el-radio-button>
+                <el-radio-button :value="90">90 天</el-radio-button>
+              </el-radio-group>
+            </div>
+            <div v-loading="trendLoading" class="inspection-trend-body">
+              <div v-show="trendItems.length" ref="trendChartRef" class="inspection-trend-chart"></div>
+              <el-empty v-if="!trendLoading && !trendItems.length" description="窗口内暂无巡检记录" :image-size="60" />
+            </div>
+          </div>
           <el-table v-loading="loading.runs" :data="runs" stripe @row-click="openRunDetail">
             <el-table-column label="巡检" min-width="220">
               <template #default="{ row }">
@@ -367,9 +384,10 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { DocumentChecked, RefreshRight, VideoPlay } from '@element-plus/icons-vue'
+import echarts from '@/lib/echarts'
 import {
   createInspectionItem,
   createInspectionSchedule,
@@ -377,6 +395,7 @@ import {
   deleteInspectionSchedule,
   exportInspectionReport,
   getInspectionRun,
+  getInspectionTrends,
   listAutomationScripts,
   listInspectionItems,
   listInspectionRuns,
@@ -425,6 +444,59 @@ const loaded = reactive({ runs: false, schedules: false, items: false })
 
 const runDetail = reactive({ visible: false, loading: false, run: null })
 const exportingKey = ref('')
+const trendDays = ref(30)
+const trendItems = ref([])
+const trendTotals = ref({ runs: 0, devices: 0, avg_health_score: 0 })
+const trendLoading = ref(false)
+const trendChartRef = ref()
+let trendChart = null
+
+async function loadTrends() {
+  trendLoading.value = true
+  try {
+    const data = await getInspectionTrends({ days: trendDays.value })
+    trendItems.value = data?.items || []
+    trendTotals.value = data?.totals || { runs: 0, devices: 0, avg_health_score: 0 }
+    await nextTick()
+    renderTrendChart()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载巡检趋势失败'))
+  } finally {
+    trendLoading.value = false
+  }
+}
+
+function renderTrendChart() {
+  if (!trendChartRef.value || !trendItems.value.length) return
+  if (!trendChart) trendChart = echarts.init(trendChartRef.value)
+  const labels = trendItems.value.map((item) => String(item.date || '').slice(5))
+  const series = [
+    ['正常', 'healthy_count', '#16a34a'],
+    ['告警', 'warning_count', '#d97706'],
+    ['异常', 'critical_count', '#dc2626'],
+    ['不可达', 'unreachable_count', '#64748b'],
+  ].map(([name, key, color]) => ({
+    name,
+    type: 'line',
+    smooth: true,
+    symbolSize: 6,
+    data: trendItems.value.map((item) => Number(item[key] || 0)),
+    itemStyle: { color },
+    lineStyle: { color, width: 2 },
+  }))
+  trendChart.setOption({
+    tooltip: { trigger: 'axis' },
+    legend: { top: 0, right: 0 },
+    grid: { left: 8, right: 16, top: 36, bottom: 8, containLabel: true },
+    xAxis: { type: 'category', boundaryGap: false, data: labels },
+    yAxis: { type: 'value', minInterval: 1 },
+    series,
+  }, { notMerge: true })
+}
+
+function onTrendResize() {
+  trendChart?.resize()
+}
 
 async function downloadReport(row, format) {
   const runId = row?.id
@@ -654,7 +726,7 @@ async function submitRun() {
     ElMessage.success(`巡检完成：${result.total_devices || 0} 台设备，严重 ${result.critical_count || 0} 台`)
     runDialog.visible = false
     activeTab.value = 'runs'
-    await loadRuns()
+    await Promise.all([loadRuns(), loadTrends()])
   } catch (error) {
     ElMessage.error(errorMessage(error, '巡检执行失败'))
   } finally {
@@ -833,6 +905,14 @@ async function removeItem(row) {
 onMounted(() => {
   loadRuns()
   loadSchedules()
+  loadTrends()
+  window.addEventListener('resize', onTrendResize)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', onTrendResize)
+  trendChart?.dispose()
+  trendChart = null
 })
 </script>
 
@@ -840,6 +920,27 @@ onMounted(() => {
 .inspection-report-actions {
   margin-top: 12px;
   justify-content: flex-end;
+}
+.inspection-trend {
+  margin-bottom: 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 12px;
+  background: var(--el-bg-color);
+}
+.inspection-trend-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.inspection-trend-body {
+  min-height: 120px;
+}
+.inspection-trend-chart {
+  width: 100%;
+  height: 240px;
 }
 .netops-health-dot {
   display: inline-flex;

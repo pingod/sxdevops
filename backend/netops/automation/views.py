@@ -163,6 +163,7 @@ class InspectionViewSet(NetopsServiceViewSet):
         'list': 'netops.inspection.view',
         'retrieve': 'netops.inspection.view',
         'compare': 'netops.inspection.view',
+        'trends': 'netops.inspection.view',
         'export': 'netops.inspection.view',
         'device_history': 'netops.inspection.view',
         'schedules': 'netops.inspection.view',
@@ -203,6 +204,14 @@ class InspectionViewSet(NetopsServiceViewSet):
         if not other_run_id:
             raise ValidationError('缺少 other_run_id')
         payload = _run(services.compare_inspection_runs, pk, other_run_id)
+        return Response(payload)
+
+    @action(detail=False, methods=['get'])
+    def trends(self, request):
+        payload = _run(
+            services.list_inspection_trends,
+            days=request.query_params.get('days') or 30,
+        )
         return Response(payload)
 
     @action(detail=True, methods=['get'])

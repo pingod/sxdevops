@@ -13,15 +13,13 @@
 
 ## 当前进度
 
-- 已完成：巡检报告导出（本提交）。
-- 下一项：巡检趋势图。
+- 已完成：巡检报告导出、巡检健康趋势图（本提交）。
+- 下一项：巡检关联规则管理。
 
 ## P0 · Wave 5 剩余
 
 - [x] **巡检报告导出** — 已完成（本提交）：Excel/HTML/JSON/PDF 接口与页面入口。
-- [ ] **巡检趋势图**
-  范围：`backend/netops/automation` 新增趋势聚合接口（按天/时间窗口统计 healthy/warning/critical/unreachable 与设备总数），权限 `netops.inspection.view`；`NetopsInspection.vue` 增加趋势图（ECharts），支持 7/30/90 天切换。
-  验收：空数据与跨天数据正确；分模块测试覆盖聚合边界；页面构建通过。
+- [x] **巡检趋势图** — 已完成（本提交）：`GET .../inspection/trends/?days=` 与页面 ECharts 折线，按天取最后一次巡检。
 - [ ] **巡检关联规则管理**
   范围：关联风险规则（`inspection_correlated_risk_rules` 或等价表）CRUD 接口与页面标签页；巡检执行时按规则从指标/发现生成 `correlated_risks_json`。
   验收：规则启停、优先级、命中结果进入报告与详情；权限 `netops.inspection.view/manage`；测试覆盖规则匹配与停用。

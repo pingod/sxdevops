@@ -15,6 +15,7 @@ os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
 from netops.automation import (
+    inspection_trends,
     job_monitor,
     job_runner,
     playbook_runs,
@@ -985,6 +986,54 @@ class JobRunnerLoggingTests(SimpleTestCase):
             job_runner.TERMINAL_STATUSES,
             {'succeeded', 'partially_failed', 'failed', 'cancelled', 'timeout'},
         )
+
+
+class InspectionTrendTests(SimpleTestCase):
+    """巡检趋势按天取最后一次批次，并过滤窗口外记录。"""
+
+    def _runs(self):
+        return [
+            {'id': 'run-old', 'started_at': '2026-11-20T08:00:00', 'status': 'completed',
+             'total_devices': 9, 'healthy_count': 9, 'avg_health_score': 99},
+            {'id': 'run-morning', 'started_at': '2026-11-30T08:00:00', 'status': 'completed',
+             'total_devices': 3, 'healthy_count': 3, 'warning_count': 0,
+             'critical_count': 0, 'unreachable_count': 0, 'avg_health_score': 90},
+            {'id': 'run-evening', 'started_at': '2026-11-30T18:00:00', 'status': 'completed',
+             'total_devices': 4, 'healthy_count': 2, 'warning_count': 1,
+             'critical_count': 1, 'unreachable_count': 0, 'avg_health_score': 70},
+            {'id': 'run-today', 'started_at': '2026-12-01T09:00:00', 'status': 'completed',
+             'total_devices': 5, 'healthy_count': 5, 'warning_count': 0,
+             'critical_count': 0, 'unreachable_count': 0, 'avg_health_score': 95},
+        ]
+
+    def test_build_trend_keeps_latest_run_per_day(self):
+        payload = inspection_trends.build_trend(
+            self._runs(), days=7,
+            now=datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc),
+        )
+        self.assertEqual([item['date'] for item in payload['items']], ['2026-11-30', '2026-12-01'])
+        self.assertEqual(payload['items'][0]['run_id'], 'run-evening')
+        self.assertEqual(payload['items'][0]['warning_count'], 1)
+        self.assertEqual(payload['totals']['runs'], 2)
+        self.assertEqual(payload['totals']['devices'], 5)
+        self.assertEqual(payload['totals']['avg_health_score'], 82.5)
+        self.assertEqual(payload['latest']['run_id'], 'run-today')
+
+    def test_build_trend_filters_window(self):
+        payload = inspection_trends.build_trend(
+            self._runs(), days=1,
+            now=datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc),
+        )
+        self.assertEqual([item['run_id'] for item in payload['items']], ['run-today'])
+
+    def test_build_trend_handles_empty_and_bad_values(self):
+        payload = inspection_trends.build_trend([], days=30)
+        self.assertEqual(payload['items'], [])
+        self.assertEqual(payload['totals'], {'runs': 0, 'devices': 0, 'avg_health_score': 0.0})
+        self.assertIsNone(payload['latest'])
+        self.assertEqual(inspection_trends.normalize_days('abc'), 30)
+        self.assertEqual(inspection_trends.normalize_days(0), 1)
+        self.assertEqual(inspection_trends.normalize_days(999), 365)
 
 
 class InspectionReportTests(SimpleTestCase):

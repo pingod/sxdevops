@@ -306,6 +306,12 @@ def get_inspection_run(run_id):
     return get_inspection_run_detail(run_id)
 
 
+def list_inspection_trends(*, days=30):
+    from . import inspection_trends
+
+    return inspection_trends.inspection_trends(days=days)
+
+
 def compare_inspection_runs(run_id, other_run_id):
     from netops.engine.services.inspection_service import compare_runs
 

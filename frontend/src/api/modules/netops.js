@@ -225,6 +225,7 @@ export const retryAutomationJob = (id) => request.post(`/netops/automation/jobs/
 // Wave 5：巡检
 export const listInspectionRuns = (params = {}) => request.get('/netops/automation/inspection/', { params })
 export const getInspectionRun = (id) => request.get(`/netops/automation/inspection/${id}/`)
+export const getInspectionTrends = (params = {}) => request.get('/netops/automation/inspection/trends/', { params })
 export const exportInspectionReport = (id, format, params = {}) => request.get(
   `/netops/automation/inspection/${id}/export/`,
   { params: { format, ...params }, responseType: 'blob' },
