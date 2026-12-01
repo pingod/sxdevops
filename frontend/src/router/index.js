@@ -662,6 +662,12 @@ const routes = [
         meta: { title: '账号安全', icon: 'Key', permission: 'netops.view' },
       },
       {
+        path: 'netops/access-scopes',
+        name: 'NetopsAccessScopes',
+        component: () => import('@/views/netops/NetopsAccessScopes.vue'),
+        meta: { title: '资源范围', icon: 'Lock', permission: 'netops.admin' },
+      },
+      {
         path: 'netops/reports',
         name: 'NetopsReports',
         component: () => import('@/views/netops/NetopsReports.vue'),

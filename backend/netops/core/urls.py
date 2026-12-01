@@ -2,10 +2,12 @@ from django.urls import path
 from rest_framework.routers import DefaultRouter
 
 from . import views
+from .access_scope_views import AccessScopeViewSet
 from .notification_views import NetopsNotificationViewSet
 
 router = DefaultRouter()
 router.register('notifications', NetopsNotificationViewSet, basename='netops-notification')
+router.register('access-scopes', AccessScopeViewSet, basename='netops-access-scope')
 
 urlpatterns = [
     path('status/', views.NetopsStatusView.as_view(), name='netops-status'),

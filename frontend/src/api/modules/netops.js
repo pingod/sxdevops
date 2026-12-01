@@ -9,6 +9,10 @@ export const enableMfa = (data) => request.post('/netops/security/mfa/enable/', 
 export const verifyMfa = (data) => request.post('/netops/security/mfa/verify/', data)
 export const disableMfa = (data) => request.post('/netops/security/mfa/disable/', data)
 
+export const listNetopsAccessScopes = (params = {}) => request.get('/netops/access-scopes/', { params })
+export const getNetopsAccessScope = (username) => request.get(`/netops/access-scopes/${encodeURIComponent(username)}/`)
+export const updateNetopsAccessScope = (username, data) => request.put(`/netops/access-scopes/${encodeURIComponent(username)}/`, data)
+
 export const listCredentials = (params = {}) => request.get('/netops/credentials/', { params })
 export const getCredential = (id) => request.get(`/netops/credentials/${id}/`)
 export const createCredential = (data) => request.post('/netops/credentials/', data)
