@@ -1,4 +1,5 @@
 """Wave 7 PAM 会话审计与访问申请的单元测试（不访问 nexora 数据库）。"""
+import hashlib
 import json
 import os
 from types import SimpleNamespace
@@ -685,6 +686,270 @@ class PamCommandRiskTests(SimpleTestCase):
         self.assertEqual(
             PamSessionViewSet.rbac_permissions['command_risk'], 'netops.pam.view',
         )
+
+
+class _FakeResult:
+    def __init__(self, row=None):
+        self._row = row
+
+    def fetchone(self):
+        return self._row
+
+
+class _FakeConn:
+    def __init__(self, rows=None):
+        self.rows = list(rows or [])
+        self.statements = []
+        self.committed = False
+
+    def execute(self, sql, params=()):
+        self.statements.append((sql.strip(), params))
+        if sql.lstrip().upper().startswith('SELECT'):
+            return _FakeResult(self.rows.pop(0) if self.rows else None)
+        return _FakeResult()
+
+    def commit(self):
+        self.committed = True
+
+
+class _FakeConnContext:
+    def __init__(self, conn):
+        self.conn = conn
+
+    def __enter__(self):
+        return self.conn
+
+    def __exit__(self, *args):
+        return False
+
+
+class _FakeSftpFile:
+    def __init__(self, sftp, path):
+        self.sftp = sftp
+        self.path = path
+        self.pos = 0
+
+    def seek(self, pos):
+        self.pos = pos
+
+    def write(self, content):
+        data = self.sftp.files[self.path]
+        if self.pos > len(data):
+            data.extend(b'\x00' * (self.pos - len(data)))
+        data[self.pos:self.pos + len(content)] = content
+        self.pos += len(content)
+
+    def read(self, _size=-1):
+        return bytes(self.sftp.files[self.path])
+
+    def close(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class _FakeSftp:
+    def __init__(self, files=None):
+        self.files = {path: bytearray(data) for path, data in (files or {}).items()}
+        self.existing_dirs = set()
+        self.mkdirs = []
+        self.removed = []
+
+    def open(self, path, mode):
+        if mode == 'wb':
+            self.files[path] = bytearray()
+        return _FakeSftpFile(self, path)
+
+    def stat(self, path):
+        if path in self.files:
+            return SimpleNamespace(st_size=len(self.files[path]), st_mode=0o100644)
+        if path in self.mkdirs or path in self.existing_dirs:
+            return SimpleNamespace(st_size=0, st_mode=0o040755)
+        raise IOError(f'no such file: {path}')
+
+    def mkdir(self, path):
+        self.mkdirs.append(path)
+
+    def remove(self, path):
+        self.files.pop(path, None)
+        self.removed.append(path)
+
+    def close(self):
+        pass
+
+
+class PamChunkUploadTests(SimpleTestCase):
+    def _patch_engine(self, conn):
+        return patch.object(transfers, 'engine_connection', return_value=_FakeConnContext(conn))
+
+    @staticmethod
+    def _session():
+        return {'id': 's1', 'status': 'active', 'tenant_id': 't1'}
+
+    @staticmethod
+    def _row(**overrides):
+        row = {
+            'id': 'up_1', 'token_hash': transfers._token_hash('tok'),
+            'session_id': 's1', 'actor_id': 'u1', 'file_name': 'a.bin',
+            'remote_path': '/upload/a.bin', 'total_size': 8, 'received_bytes': 4,
+            'mfa_verified': 1, 'state': 'active', 'created_at': '2026-12-01T00:00:00+00:00',
+        }
+        row.update(overrides)
+        return row
+
+    def test_validate_upload_strips_path_and_bounds_size(self):
+        self.assertEqual(transfers._validate_upload('dir/a.bin', '12'), ('a.bin', 12))
+        with self.assertRaisesMessage(ValueError, '请选择'):
+            transfers._validate_upload('  ', 1)
+        with self.assertRaisesMessage(ValueError, '整数'):
+            transfers._validate_upload('a.bin', 'x')
+        with self.assertRaisesMessage(ValueError, '为空'):
+            transfers._validate_upload('a.bin', 0)
+        with self.assertRaisesMessage(ValueError, '上传上限'):
+            transfers._validate_upload('a.bin', transfers.MAX_UPLOAD_BYTES + 1)
+
+    def test_ensure_remote_dir_creates_missing_levels(self):
+        sftp = _FakeSftp()
+        sftp.existing_dirs = set()
+        self.assertEqual(transfers._ensure_remote_dir(sftp, '/opt/upload'), '/opt/upload')
+        self.assertEqual(sftp.mkdirs, ['/opt', '/opt/upload'])
+
+    def test_ensure_remote_dir_rejects_file_at_path(self):
+        sftp = _FakeSftp({'/opt': b'x'})
+        sftp.existing_dirs = set()
+        with self.assertRaisesMessage(ValueError, '不是目录'):
+            transfers._ensure_remote_dir(sftp, '/opt')
+
+    def test_open_for_append_checks_remote_size(self):
+        sftp = _FakeSftp({'/upload/a.bin': b'abcd'})
+        handle = transfers._open_remote_for_append(sftp, '/upload/a.bin', 4)
+        self.assertEqual(handle.pos, 4)
+        with self.assertRaisesMessage(ValueError, '不一致'):
+            transfers._open_remote_for_append(sftp, '/upload/a.bin', 2)
+        with self.assertRaisesMessage(ValueError, '不存在'):
+            transfers._open_remote_for_append(sftp, '/upload/missing.bin', 1)
+
+    def test_init_upload_blocks_sensitive_file_without_mfa(self):
+        with patch.object(transfers, '_session', return_value=self._session()), \
+                patch.object(transfers, '_audit', return_value={}) as audit, \
+                patch('netops.engine.services.pam_audit_service.evaluate_file_transfer_policy',
+                      return_value={'policy_decision': 'CONFIRM'}):
+            with self.assertRaisesMessage(PermissionError, 'MFA'):
+                transfers.init_upload('s1', '/upload', 'config.bak', 10,
+                                      actor_id='u1', user=None)
+        audit.assert_called_once()
+
+    def test_init_upload_creates_session(self):
+        conn = _FakeConn(rows=[None])
+        with patch.object(transfers, '_session', return_value=self._session()), \
+                self._patch_engine(conn), \
+                patch('netops.engine.services.pam_audit_service.evaluate_file_transfer_policy',
+                      return_value={'policy_decision': 'ALLOW'}):
+            payload = transfers.init_upload('s1', '/upload', 'a.bin', 12,
+                                            actor_id='u1', user=None)
+        self.assertTrue(payload['upload_id'].startswith('up_'))
+        self.assertEqual(payload['offset'], 0)
+        self.assertEqual(payload['total_size'], 12)
+        self.assertEqual(len(payload['token']), 64)
+        self.assertTrue(any(sql.startswith('INSERT') for sql, _ in conn.statements))
+        self.assertTrue(conn.committed)
+
+    def test_init_upload_reuses_active_upload_for_same_size(self):
+        conn = _FakeConn(rows=[self._row(total_size=12, received_bytes=4)])
+        with patch.object(transfers, '_session', return_value=self._session()), \
+                self._patch_engine(conn), \
+                patch('netops.engine.services.pam_audit_service.evaluate_file_transfer_policy',
+                      return_value={'policy_decision': 'ALLOW'}):
+            payload = transfers.init_upload('s1', '/upload', 'a.bin', 12,
+                                            actor_id='u1', user=None)
+        self.assertEqual(payload['upload_id'], 'up_1')
+        self.assertEqual(payload['offset'], 4)
+        self.assertTrue(any(sql.startswith('UPDATE') for sql, _ in conn.statements))
+        self.assertFalse(any(sql.startswith('INSERT') for sql, _ in conn.statements))
+
+    def test_init_upload_supersedes_upload_for_new_size(self):
+        conn = _FakeConn(rows=[self._row(total_size=4, received_bytes=2)])
+        with patch.object(transfers, '_session', return_value=self._session()), \
+                self._patch_engine(conn), \
+                patch('netops.engine.services.pam_audit_service.evaluate_file_transfer_policy',
+                      return_value={'policy_decision': 'ALLOW'}):
+            payload = transfers.init_upload('s1', '/upload', 'a.bin', 12,
+                                            actor_id='u1', user=None)
+        self.assertNotEqual(payload['upload_id'], 'up_1')
+        self.assertTrue(any(
+            sql.startswith('UPDATE') and 'state' in sql and 'superseded' in params
+            for sql, params in conn.statements
+        ))
+        self.assertTrue(any(sql.startswith('INSERT') for sql, _ in conn.statements))
+
+    def test_upload_status_returns_snapshot(self):
+        with patch.object(transfers, '_authorized_upload', return_value=self._row()):
+            payload = transfers.upload_status('s1', 'up_1', 'tok', actor_id='u1')
+        self.assertEqual(payload['received_bytes'], 4)
+        self.assertFalse(payload['completed'])
+
+    def test_upload_chunk_rejects_offset_mismatch(self):
+        with patch.object(transfers, '_session', return_value=self._session()), \
+                patch.object(transfers, '_authorized_upload', return_value=self._row()), \
+                patch.object(transfers, '_connect') as connect:
+            with self.assertRaisesMessage(ValueError, '续传偏移不一致'):
+                transfers.upload_chunk('s1', 'up_1', 'tok', 8, b'efgh',
+                                       actor_id='u1', user=None)
+        connect.assert_not_called()
+
+    def test_upload_chunk_completes_and_audits(self):
+        sftp = _FakeSftp({'/upload/a.bin': b'abcd'})
+        conn = _FakeConn()
+        with patch.object(transfers, '_session', return_value=self._session()), \
+                patch.object(transfers, '_authorized_upload', return_value=self._row()), \
+                patch.object(transfers, '_connect', return_value=(SimpleNamespace(close=lambda: None), sftp)), \
+                self._patch_engine(conn), \
+                patch.object(transfers, '_audit', return_value={'ok': True}) as audit:
+            payload = transfers.upload_chunk('s1', 'up_1', 'tok', 4, b'efgh',
+                                             actor_id='u1', user=None)
+        self.assertTrue(payload['completed'])
+        self.assertEqual(bytes(sftp.files['/upload/a.bin']), b'abcdefgh')
+        self.assertEqual(payload['received_bytes'], 8)
+        audit.assert_called_once()
+        audit_kwargs = audit.call_args.kwargs
+        self.assertEqual(audit_kwargs['content_hash'], hashlib.sha256(b'abcdefgh').hexdigest())
+        self.assertTrue(any(sql.startswith('UPDATE') for sql, _ in conn.statements))
+
+    def test_upload_chunk_rejects_checksum_mismatch(self):
+        sftp = _FakeSftp({'/upload/a.bin': b'abcd'})
+        with patch.object(transfers, '_session', return_value=self._session()), \
+                patch.object(transfers, '_authorized_upload', return_value=self._row()), \
+                patch.object(transfers, '_connect', return_value=(SimpleNamespace(close=lambda: None), sftp)), \
+                self._patch_engine(_FakeConn()), \
+                patch.object(transfers, '_audit', return_value={}) as audit:
+            with self.assertRaisesMessage(ValueError, '校验失败'):
+                transfers.upload_chunk('s1', 'up_1', 'tok', 4, b'efgh',
+                                       actor_id='u1', user=None, sha256='bad')
+        self.assertIn('/upload/a.bin', sftp.removed)
+        audit.assert_not_called()
+
+    def test_routes_and_permissions(self):
+        self.assertEqual(
+            reverse('netops-pam-session-file-upload-init', kwargs={'pk': 's1'}),
+            '/api/netops/pam/sessions/s1/files/upload/init/',
+        )
+        self.assertEqual(
+            reverse('netops-pam-session-file-upload-chunk', kwargs={'pk': 's1'}),
+            '/api/netops/pam/sessions/s1/files/upload/chunk/',
+        )
+        self.assertEqual(
+            reverse('netops-pam-session-file-upload-status', kwargs={'pk': 's1'}),
+            '/api/netops/pam/sessions/s1/files/upload/status/',
+        )
+        for action_name in ('file_upload_init', 'file_upload_chunk', 'file_upload_status'):
+            self.assertEqual(
+                PamSessionViewSet.rbac_permissions[action_name], 'netops.pam.operate',
+                action_name,
+            )
 
 
 class PamTransferTests(SimpleTestCase):

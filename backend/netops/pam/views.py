@@ -64,6 +64,9 @@ class PamSessionViewSet(NetopsServiceViewSet):
         'command_risk': 'netops.pam.view',
         'file_download': 'netops.pam.operate',
         'file_upload': 'netops.pam.operate',
+        'file_upload_init': 'netops.pam.operate',
+        'file_upload_chunk': 'netops.pam.operate',
+        'file_upload_status': 'netops.pam.operate',
         'takeover': 'netops.pam.operate',
         'kill': 'netops.pam.operate',
         'create': 'netops.pam.request',
@@ -292,6 +295,61 @@ class PamSessionViewSet(NetopsServiceViewSet):
             resource_id=pk,
         )
         return Response(payload, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'], url_path='files/upload/init')
+    def file_upload_init(self, request, pk=None):
+        data = request.data or {}
+        payload = _run(
+            transfers.init_upload,
+            pk,
+            data.get('path') or '/',
+            data.get('filename') or '',
+            data.get('size'),
+            actor_id=request.user.get_username(),
+            user=request.user,
+            mfa_code=data.get('mfa_code') or '',
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'], url_path='files/upload/chunk')
+    def file_upload_chunk(self, request, pk=None):
+        upload = request.FILES.get('file')
+        if upload is None:
+            raise ValidationError('缺少上传分片')
+        content = upload.read(transfers.MAX_CHUNK_BYTES + 1)
+        payload = _run(
+            transfers.upload_chunk,
+            pk,
+            (request.data or {}).get('upload_id') or '',
+            (request.data or {}).get('token') or '',
+            (request.data or {}).get('offset') or 0,
+            content,
+            actor_id=request.user.get_username(),
+            user=request.user,
+            sha256=(request.data or {}).get('sha256') or '',
+        )
+        if payload.get('completed'):
+            mirror_event(
+                request=request,
+                action='pam.transfer.upload',
+                title=f'PAM 会话文件上传 {payload.get("file_name")}',
+                summary=f'{payload.get("total_size", 0)} 字节（分片上传）',
+                severity='warning',
+                resource_type='netops_pam_session',
+                resource_id=pk,
+            )
+        return Response(payload)
+
+    @action(detail=True, methods=['get'], url_path='files/upload/status')
+    def file_upload_status(self, request, pk=None):
+        payload = _run(
+            transfers.upload_status,
+            pk,
+            request.query_params.get('upload_id') or '',
+            request.query_params.get('token') or '',
+            actor_id=request.user.get_username(),
+        )
+        return Response(payload)
 
     @action(detail=True, methods=['get'])
     def transfers(self, request, pk=None):

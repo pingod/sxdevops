@@ -16,7 +16,22 @@
       <el-button size="small" type="primary" :loading="loading" @click="loadFiles">浏览</el-button>
       <el-input v-model="mfaCode" size="small" maxlength="6" placeholder="敏感文件 MFA 动态码" style="width: 200px" />
       <el-button size="small" :loading="uploading" @click="pickFile">上传文件</el-button>
+      <el-button size="small" :loading="uploading" @click="pickDirectory">上传目录</el-button>
       <input ref="fileInput" type="file" class="pam-files-hidden" @change="onFileChange" />
+      <input ref="dirInput" type="file" webkitdirectory multiple class="pam-files-hidden" @change="onDirectoryChange" />
+    </div>
+    <div v-if="uploading || uploadProgress.total" class="pam-files-upload">
+      <el-progress
+        :percentage="uploadProgress.percent"
+        :status="uploadProgress.failed ? 'warning' : undefined"
+        :stroke-width="8"
+        style="flex: 1"
+      />
+      <span class="pam-files-sub">
+        {{ uploadProgress.done }}/{{ uploadProgress.total }}
+        <template v-if="uploadProgress.current">· {{ uploadProgress.current }}</template>
+        <template v-if="uploadProgress.failed">· 失败 {{ uploadProgress.failed }}</template>
+      </span>
     </div>
 
     <el-table v-loading="loading" :data="files" stripe size="small" max-height="360">
@@ -39,7 +54,7 @@
       <template #empty><el-empty description="目录为空或无可读文件" :image-size="70" /></template>
     </el-table>
     <div class="pam-files-hint">
-      下载上限 20 MB、上传上限 10 MB；配置文件与固件等敏感文件需要 MFA 动态码，全部传输写入审计。
+      下载上限 20 MB、上传上限 10 MB；大文件按 5 MB 分片上传并支持断点续传，目录一次最多 200 个文件。配置文件与固件等敏感文件需要 MFA 动态码，全部传输写入审计。
     </div>
 
     <div class="pam-files-section-title">传输审计</div>
@@ -70,9 +85,10 @@ import { nextTick, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   downloadPamSessionFile,
+  initPamSessionUpload,
   listPamSessionFiles,
   listPamSessionTransfers,
-  uploadPamSessionFile,
+  uploadPamSessionChunk,
 } from '@/api/modules/netops'
 
 const props = defineProps({
@@ -91,6 +107,10 @@ const downloading = ref('')
 const uploading = ref(false)
 const mfaCode = ref('')
 const fileInput = ref(null)
+const dirInput = ref(null)
+const uploadProgress = ref({ total: 0, done: 0, failed: 0, percent: 0, current: '' })
+const MAX_DIRECTORY_UPLOAD_FILES = 200
+const DEFAULT_CHUNK_SIZE = 5 * 1024 * 1024
 
 function formatSize(bytes) {
   const size = Number(bytes || 0)
@@ -173,24 +193,113 @@ function pickFile() {
   fileInput.value?.click()
 }
 
+function pickDirectory() {
+  dirInput.value?.click()
+}
+
+function joinRemote(base, relative) {
+  const segments = [base || '/', relative || '']
+    .join('/')
+    .split('/')
+    .filter(Boolean)
+  return `/${segments.join('/')}`
+}
+
+function remoteDirFor(file) {
+  const relative = String(file.webkitRelativePath || '')
+  const slash = relative.lastIndexOf('/')
+  if (slash < 0) return path.value || '/'
+  return joinRemote(path.value, relative.slice(0, slash))
+}
+
+async function fileSha256(file) {
+  if (!globalThis.crypto?.subtle) return ''
+  const buffer = await file.arrayBuffer()
+  const digest = await crypto.subtle.digest('SHA-256', buffer)
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+async function uploadOne(file, remoteDir) {
+  const initForm = new FormData()
+  initForm.append('path', remoteDir)
+  initForm.append('filename', file.name)
+  initForm.append('size', String(file.size))
+  if (mfaCode.value.trim()) initForm.append('mfa_code', mfaCode.value.trim())
+  const init = await initPamSessionUpload(props.sessionId, initForm)
+  const uploadId = init?.upload_id
+  const token = init?.token
+  if (!uploadId || !token) throw new Error('上传会话创建失败')
+  const chunkSize = Number(init?.chunk_size) || DEFAULT_CHUNK_SIZE
+  const total = Number(init?.total_size) || file.size
+  let offset = Number(init?.offset || 0)
+  const digest = await fileSha256(file)
+  while (offset < total) {
+    const end = Math.min(offset + chunkSize, total)
+    const form = new FormData()
+    form.append('upload_id', uploadId)
+    form.append('token', token)
+    form.append('offset', String(offset))
+    form.append('file', file.slice(offset, end), file.name)
+    if (end >= total && digest) form.append('sha256', digest)
+    const result = await uploadPamSessionChunk(props.sessionId, form)
+    offset = Number(result?.offset ?? end)
+    uploadProgress.value.percent = total ? Math.round((offset / total) * 100) : 100
+    uploadProgress.value.current = `${file.name} ${formatSize(offset)}/${formatSize(total)}`
+  }
+}
+
+async function uploadQueue(list) {
+  if (!list.length) return
+  uploading.value = true
+  uploadProgress.value = {
+    total: list.length,
+    done: 0,
+    failed: 0,
+    percent: 0,
+    current: list[0].name,
+  }
+  let firstError = ''
+  try {
+    for (const file of list) {
+      uploadProgress.value.current = file.name
+      uploadProgress.value.percent = 0
+      try {
+        await uploadOne(file, remoteDirFor(file))
+        uploadProgress.value.done += 1
+      } catch (error) {
+        uploadProgress.value.failed += 1
+        if (!firstError) firstError = `${file.name}：${errorMessage(error, '上传失败')}`
+      }
+    }
+  } finally {
+    uploading.value = false
+  }
+  await Promise.all([loadFiles(), loadTransfers()])
+  if (uploadProgress.value.failed) {
+    ElMessage.error(`${uploadProgress.value.failed} 个文件上传失败。${firstError}`)
+  } else {
+    ElMessage.success(`已上传 ${uploadProgress.value.done} 个文件，传输已记录审计`)
+  }
+}
+
 async function onFileChange(event) {
   const file = event?.target?.files?.[0]
   event.target.value = ''
   if (!file) return
-  uploading.value = true
-  try {
-    const form = new FormData()
-    form.append('path', path.value || '/')
-    form.append('file', file)
-    if (mfaCode.value.trim()) form.append('mfa_code', mfaCode.value.trim())
-    await uploadPamSessionFile(props.sessionId, form)
-    ElMessage.success('文件已上传，传输已记录审计')
-    await Promise.all([loadFiles(), loadTransfers()])
-  } catch (error) {
-    ElMessage.error(errorMessage(error, '上传失败；敏感文件请填写 MFA 动态码'))
-  } finally {
-    uploading.value = false
+  await uploadQueue([file])
+}
+
+async function onDirectoryChange(event) {
+  const list = Array.from(event?.target?.files || [])
+  event.target.value = ''
+  if (!list.length) return
+  if (list.length > MAX_DIRECTORY_UPLOAD_FILES) {
+    ElMessage.warning(`目录一次最多上传 ${MAX_DIRECTORY_UPLOAD_FILES} 个文件，请分批选择`)
+    return
   }
+  await uploadQueue(list)
 }
 
 function reset() {
@@ -200,6 +309,7 @@ function reset() {
   mfaCode.value = ''
   downloading.value = ''
   uploading.value = false
+  uploadProgress.value = { total: 0, done: 0, failed: 0, percent: 0, current: '' }
 }
 
 watch(
@@ -222,6 +332,12 @@ watch(
 }
 .pam-files-hidden {
   display: none;
+}
+.pam-files-upload {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
 }
 .pam-files-hint {
   margin-top: 8px;
