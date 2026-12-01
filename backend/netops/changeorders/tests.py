@@ -1,4 +1,5 @@
 """变更工单的单元测试（不访问 nexora 数据库）。"""
+import contextlib
 import os
 import tempfile
 from unittest import mock
@@ -165,6 +166,39 @@ class ChangeOrderPayloadTests(SimpleTestCase):
                 services.transition_order(
                     'o-1', {'status': 'approved'}, {'id': 'u-2', 'username': 't', 'role': 'Operator'}
                 )
+
+    def test_transition_writes_in_app_notification(self):
+        order = {
+            'id': 'o-1', 'status': 'draft', 'order_number': 'CHG-1',
+            'title': '核心交换机升级', 'requester_id': 'u-1',
+            'assigned_initial_reviewer_id': 'u-2', 'assigned_final_approver_id': '',
+        }
+        updated = {**order, 'status': 'initial_review'}
+        engine = mock.Mock()
+        engine.update_change_order.return_value = updated
+        with mock.patch.object(services, 'get_order', return_value=order), \
+                mock.patch.object(
+                    services, '_connection',
+                    return_value=contextlib.nullcontext(object()),
+                ), \
+                mock.patch.object(services, '_engine', return_value=engine), \
+                mock.patch(
+                    'netops.core.notifications.user_ids_for_roles',
+                    return_value=['u-admin'],
+                ), \
+                mock.patch(
+                    'netops.core.notifications.notify_users', return_value=1,
+                ) as notify:
+            services.transition_order(
+                'o-1', {'status': 'initial_review'},
+                {'id': 'u-9', 'username': 't', 'role': 'Operator'},
+            )
+        notify.assert_called_once()
+        recipients = set(notify.call_args.args[0])
+        self.assertEqual(recipients, {'u-1', 'u-2', 'u-admin'})
+        self.assertEqual(notify.call_args.kwargs['category'], 'change_order')
+        self.assertEqual(notify.call_args.kwargs['ref_id'], 'o-1')
+        self.assertEqual(notify.call_args.kwargs['exclude_user_id'], 'u-9')
 
     def test_requester_cannot_approve_own_order(self):
         with mock.patch.object(

@@ -1002,6 +1002,25 @@ def create_execution(payload, *, user, request_user=None):
         conn.commit()
 
     if approvals:
+        try:
+            from netops.core import notifications
+
+            notifications.notify_roles(
+                {str(item.get('required_role') or 'Administrator') for item in approvals},
+                exclude_user_id=str((user or {}).get('id') or ''),
+                category='playbook',
+                title=f'Playbook 待审批：{scenario_name}',
+                body=(
+                    f'{author} 提交了 {len(device_ids)} 台设备的执行申请，'
+                    f'等待 {len(approvals)} 个审批步骤。'
+                ),
+                link='/netops/playbooks',
+                ref_type='playbook_execution',
+                ref_id=execution_id,
+                dedupe_key=f'playbook-approval:{execution_id}',
+            )
+        except Exception:  # noqa: BLE001 - 通知失败不阻断执行创建
+            logger.warning('playbook approval notification failed', exc_info=True)
         _emit(execution_id, {
             'type': 'approval_required',
             'status': 'awaiting_approval',

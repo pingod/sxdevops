@@ -156,3 +156,170 @@ class NetopsMfaRouteTests(SimpleTestCase):
         self.assertEqual(
             reverse('netops-mfa-disable'), '/api/netops/security/mfa/disable/'
         )
+
+class _FakeCursor:
+    def __init__(self, rows=None, rowcount=0):
+        self.rows = list(rows or [])
+        self.rowcount = rowcount
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def fetchall(self):
+        return list(self.rows)
+
+
+class _FakeConnection:
+    def __init__(self, cursors):
+        self.cursors = list(cursors)
+        self.calls = []
+        self.committed = False
+
+    def execute(self, sql, params=()):
+        self.calls.append((sql, list(params)))
+        return self.cursors.pop(0)
+
+    def commit(self):
+        self.committed = True
+
+
+class NetopsNotificationServiceTests(SimpleTestCase):
+    def _call(self, cursors):
+        import contextlib
+        from unittest import mock
+
+        from netops.core import notifications
+
+        conn = _FakeConnection(cursors)
+        patcher = mock.patch.object(
+            notifications.db, 'engine_connection',
+            return_value=contextlib.nullcontext(conn),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return conn
+
+    def test_notify_users_skips_actor_and_duplicate_ids(self):
+        from netops.core import notifications
+
+        conn = self._call([_FakeCursor(rowcount=1)])
+        inserted = notifications.notify_users(
+            ['u-1', 'u-1', 'u-2', ''], exclude_user_id='u-2',
+            category='change_order', title='待初审',
+        )
+        self.assertEqual(inserted, 1)
+        self.assertEqual(len(conn.calls), 1)
+        self.assertEqual(conn.calls[0][1][1], 'u-1')
+        self.assertIn('ON CONFLICT DO NOTHING', conn.calls[0][0])
+        self.assertTrue(conn.committed)
+
+    def test_notify_users_requires_title(self):
+        from netops.core import notifications
+
+        self._call([])
+        with self.assertRaisesMessage(ValueError, '消息标题不能为空'):
+            notifications.notify_users(['u-1'], category='system')
+
+    def test_notify_users_rejects_unknown_category(self):
+        from netops.core import notifications
+
+        self._call([])
+        with self.assertRaisesMessage(ValueError, '不支持的消息分类'):
+            notifications.notify_users(['u-1'], category='spam', title='T')
+
+    def test_list_notifications_envelope(self):
+        from netops.core import notifications
+
+        created = datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc)
+        conn = self._call([
+            _FakeCursor([{'total': 3}]),
+            _FakeCursor([{'total': 2}]),
+            _FakeCursor([{
+                'id': 'n-1', 'category': 'change_order', 'title': '待初审',
+                'body': '', 'link': '/netops/change-orders', 'ref_type': 'change_order',
+                'ref_id': 'o-1', 'read_at': None, 'created_at': created,
+            }]),
+        ])
+        payload = notifications.list_notifications(
+            {'id': 'sx-tester'}, {'page': '2', 'page_size': '5', 'unread': '1'},
+        )
+        self.assertEqual(payload['total'], 3)
+        self.assertEqual(payload['unread'], 2)
+        self.assertEqual(payload['page'], 2)
+        self.assertEqual(payload['items'][0]['read'], False)
+        self.assertEqual(payload['items'][0]['created_at'], '2026-12-01T08:00:00+00:00')
+        self.assertIn('read_at IS NULL', conn.calls[2][0])
+        self.assertEqual(conn.calls[2][1][-2:], [5, 5])
+
+    def test_list_notifications_rejects_unknown_category(self):
+        from netops.core import notifications
+
+        self._call([])
+        with self.assertRaisesMessage(ValueError, '不支持的消息分类'):
+            notifications.list_notifications(
+                {'id': 'sx-tester'}, {'category': 'unknown'},
+            )
+
+    def test_summary_totals_categories(self):
+        from netops.core import notifications
+
+        self._call([_FakeCursor([
+            {'category': 'change_order', 'total': 3, 'unread': 2},
+            {'category': 'sla', 'total': 1, 'unread': 1},
+        ])])
+        payload = notifications.summary({'id': 'sx-tester'})
+        self.assertEqual(payload['total'], 4)
+        self.assertEqual(payload['unread'], 3)
+        self.assertEqual(len(payload['categories']), 2)
+
+    def test_mark_read_scopes_to_owner(self):
+        from netops.core import notifications
+
+        read_at = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+        conn = self._call([_FakeCursor([{
+            'id': 'n-1', 'category': 'playbook', 'title': '待审批', 'body': '',
+            'link': '/netops/playbooks', 'ref_type': 'playbook_execution',
+            'ref_id': 'e-1', 'read_at': read_at, 'created_at': read_at,
+        }])])
+        payload = notifications.mark_read({'id': 'sx-tester'}, 'n-1')
+        self.assertTrue(payload['read'])
+        self.assertEqual(conn.calls[0][1], ['n-1', 'sx-tester'])
+
+    def test_mark_read_missing_message_raises(self):
+        from netops.core import notifications
+
+        self._call([_FakeCursor([])])
+        with self.assertRaisesMessage(LookupError, '消息不存在'):
+            notifications.mark_read({'id': 'sx-tester'}, 'n-404')
+
+    def test_mark_all_read_returns_updated(self):
+        from netops.core import notifications
+
+        self._call([_FakeCursor([], rowcount=4)])
+        self.assertEqual(notifications.mark_all_read({'id': 'sx-tester'}), {'updated': 4})
+
+
+class NetopsNotificationRouteTests(SimpleTestCase):
+    def test_routes_are_reversible(self):
+        self.assertEqual(reverse('netops-notification-list'), '/api/netops/notifications/')
+        self.assertEqual(
+            reverse('netops-notification-summary'), '/api/netops/notifications/summary/'
+        )
+        self.assertEqual(
+            reverse('netops-notification-read', args=['n-1']),
+            '/api/netops/notifications/n-1/read/',
+        )
+        self.assertEqual(
+            reverse('netops-notification-read-all'),
+            '/api/netops/notifications/read-all/',
+        )
+
+    def test_view_permission_mapping(self):
+        from netops.core.notification_views import NetopsNotificationViewSet
+
+        self.assertEqual(
+            NetopsNotificationViewSet.rbac_permissions['list'], 'netops.view'
+        )
+        self.assertEqual(
+            NetopsNotificationViewSet.rbac_permissions['read_all'], 'netops.view'
+        )

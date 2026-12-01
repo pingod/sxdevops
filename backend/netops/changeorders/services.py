@@ -5,6 +5,70 @@
 """
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger('netops.changeorders')
+
+TRANSITION_LABELS = {
+    'draft': '草稿',
+    'initial_review': '待初审',
+    'final_review': '待终审',
+    'approved': '已批准',
+    'implementing': '实施中',
+    'completed': '已完成',
+    'implementation_review': '待实施复核',
+    'implementation_result_review': '待结果复核',
+    'rollback_in_progress': '回滚中',
+    'rolled_back': '已回滚',
+    'rejected': '已驳回',
+    'failed': '实施失败',
+    'cancelled': '已取消',
+    'pending': '待审批',
+    'executing': '执行中',
+}
+# 需要管理员关注的流转：新审批、结果复核与最终结论。
+ADMIN_NOTIFY_STATUSES = {
+    'initial_review', 'final_review', 'implementation_result_review',
+    'approved', 'rejected', 'cancelled',
+}
+
+
+def _notify_transition(order, status, actor_id, comment=''):
+    """把状态流转写成相关人员的站内消息；通知失败不影响流转结果。"""
+    from netops.core import notifications
+
+    order_id = str(order.get('id') or '')
+    label = TRANSITION_LABELS.get(status, status)
+    order_number = str(order.get('order_number') or order_id)
+    order_title = str(order.get('title') or '').strip()
+    title = f'变更工单{label}：{order_number}'
+    body = f'工单「{order_title}」已流转为{label}。' if order_title else f'工单已流转为{label}。'
+    if comment:
+        body = f'{body}\n意见：{comment}'
+    recipients = {
+        value for value in (
+            str(order.get('requester_id') or '').strip(),
+            str(order.get('assigned_initial_reviewer_id') or '').strip(),
+            str(order.get('assigned_final_approver_id') or '').strip(),
+        ) if value
+    }
+    try:
+        if status in ADMIN_NOTIFY_STATUSES:
+            recipients.update(notifications.user_ids_for_roles(['Administrator']))
+        notifications.notify_users(
+            recipients,
+            exclude_user_id=actor_id,
+            category='change_order',
+            title=title,
+            body=body,
+            link='/netops/change-orders',
+            ref_type='change_order',
+            ref_id=order_id,
+        )
+    except Exception:  # noqa: BLE001 - 通知失败不阻断状态流转
+        logger.warning('change order notification failed', exc_info=True)
+
+
 def _text(value, field, limit, *, required=False):
     text = str(value or '').strip()
     if not text:
@@ -235,6 +299,7 @@ def transition_order(order_id, data, user):
                 conn, order_id, comment, user, comment_type,
             )
             conn.commit()
+    _notify_transition({**order, **(updated or {})}, status, actor_id, comment)
     return updated
 
 

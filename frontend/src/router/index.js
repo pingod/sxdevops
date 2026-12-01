@@ -446,6 +446,12 @@ const routes = [
         meta: { title: '网络运维概览', icon: 'Promotion', permission: 'netops.view' },
       },
       {
+        path: 'netops/notifications',
+        name: 'NetopsNotifications',
+        component: () => import('@/views/netops/NetopsNotifications.vue'),
+        meta: { title: '站内消息', icon: 'Bell', permission: 'netops.view' },
+      },
+      {
         path: 'netops/credentials',
         name: 'NetopsCredentials',
         component: () => import('@/views/netops/NetopsCredentials.vue'),

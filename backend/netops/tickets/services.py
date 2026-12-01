@@ -7,10 +7,13 @@
 """
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
 from netops.core.db import engine_connection
+
+logger = logging.getLogger('netops.tickets')
 
 INCIDENT_ACTIONS = {
     'assign', 'claim', 'start', 'request_confirmation',
@@ -863,8 +866,23 @@ def run_sla_sweep(limit=100):
         'enabled': True, 'evaluated': evaluated, 'claimed': len(rows),
         'sent': 0, 'failed': 0, 'suppressed': 0,
     }
+    from netops.core import notifications
+
     for row in rows:
         payload = service_request_service.ticket_notification_delivery_payload(row)
+        try:
+            notifications.notify_users(
+                [str(row['recipient_user_id'])],
+                category='sla',
+                title=str(payload.get('title') or '工单通知'),
+                body=str(payload.get('message') or 'SLA 计时有更新'),
+                link='/netops/tickets',
+                ref_type='ticket_notification',
+                ref_id=str(row.get('id') or ''),
+                dedupe_key=f'sla-notification:{row.get("id")}',
+            )
+        except Exception:  # noqa: BLE001 - 站内消息失败不阻断外部投递
+            logger.warning('sla in-app notification failed', exc_info=True)
         with engine_connection() as conn:
             try:
                 results = notification_service.dispatch_to_user_ids(

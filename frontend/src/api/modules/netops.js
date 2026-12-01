@@ -740,3 +740,9 @@ export const reviewChangeOrderResult = (id, data) => request.post(`/netops/chang
 export const getChangeOrderReminders = () => request.get('/netops/change-orders/reminders/')
 export const bulkTransitionChangeOrders = (data) => request.post('/netops/change-orders/bulk-transition/', data)
 export const exportChangeOrders = (params = {}) => request.get('/netops/change-orders/export/', { params, responseType: 'blob' })
+
+// ── 站内消息 ──
+export const listNetopsNotifications = (params = {}) => request.get('/netops/notifications/', { params })
+export const getNetopsNotificationSummary = () => request.get('/netops/notifications/summary/')
+export const markNetopsNotificationRead = (id) => request.post(`/netops/notifications/${id}/read/`)
+export const markAllNetopsNotificationsRead = () => request.post('/netops/notifications/read-all/')
