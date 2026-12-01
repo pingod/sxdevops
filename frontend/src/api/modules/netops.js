@@ -572,6 +572,13 @@ export const approvePamAccessRequest = (id, data = {}) => request.post(`/netops/
 export const rejectPamAccessRequest = (id, data = {}) => request.post(`/netops/pam/access-requests/${id}/reject/`, data)
 export const listPamAssets = (params = {}) => request.get('/netops/pam/assets/', { params })
 
+// ── Wave 7 PAM Windows 资产 WinRM 管理 ──
+export const listPamWindowsAssets = (params = {}) => request.get('/netops/pam/windows/', { params })
+export const testPamWindowsAsset = (id) => request.post(`/netops/pam/windows/${id}/test/`)
+export const getPamWindowsSummary = (id) => request.get(`/netops/pam/windows/${id}/summary/`)
+export const listPamWindowsServices = (id, params = {}) => request.get(`/netops/pam/windows/${id}/services/`, { params })
+export const runPamWindowsServiceAction = (id, serviceName, data) => request.post(`/netops/pam/windows/${id}/services/${encodeURIComponent(serviceName)}/actions/`, data)
+
 // ── Wave 8 运行报表 ──
 export const getReportsDashboard = (params = {}) => request.get('/netops/reports/dashboard/', { params })
 export const exportReports = (params = {}) => request.get('/netops/reports/export/', { params, responseType: 'blob' })

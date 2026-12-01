@@ -330,6 +330,10 @@
             <el-pagination v-model:current-page="tacacsFilters.page" v-model:page-size="tacacsFilters.page_size" :total="tacacs.total" :page-sizes="[10, 20, 50]" layout="total, sizes, prev, pager, next" @current-change="loadTacacs" @size-change="resetTacacs" />
           </div>
         </el-tab-pane>
+
+        <el-tab-pane label="Windows 资产" name="windows">
+          <PamWindowsAssets v-if="activeTab === 'windows'" />
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -817,6 +821,7 @@ import PamSessionFilesDialog from '@/components/netops/PamSessionFilesDialog.vue
 import PamSessionReplayDialog from '@/components/netops/PamSessionReplayDialog.vue'
 import PamTakeoverDialog from '@/components/netops/PamTakeoverDialog.vue'
 import PamTerminalDialog from '@/components/netops/PamTerminalDialog.vue'
+import PamWindowsAssets from '@/components/netops/PamWindowsAssets.vue'
 import {
   approvePamAccessRequest,
   checkPamJitGrant,

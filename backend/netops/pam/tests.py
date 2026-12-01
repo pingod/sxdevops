@@ -41,6 +41,7 @@ class PamRouteTests(SimpleTestCase):
                 'pam/remote-desktop',
                 'pam/batch-operations',
                 'pam/tacacs',
+                'pam/windows',
             },
         )
 

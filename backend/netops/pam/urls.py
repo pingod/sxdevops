@@ -10,6 +10,7 @@ from .views import (
     PamSessionViewSet,
     PamTacacsViewSet,
 )
+from .windows_views import PamWindowsViewSet
 
 router = DefaultRouter()
 router.register('pam/sessions', PamSessionViewSet, basename='netops-pam-session')
@@ -29,5 +30,6 @@ router.register(
     basename='netops-pam-batch-operation',
 )
 router.register('pam/tacacs', PamTacacsViewSet, basename='netops-pam-tacacs')
+router.register('pam/windows', PamWindowsViewSet, basename='netops-pam-windows')
 
 urlpatterns = [*router.urls]

@@ -122,6 +122,9 @@
 
 ## P4 · 工单、服务与 PAM
 
+- [ ] **Windows 资产 WinRM 管理** — 吸收 NEXORA `api/windows_management.py`：新增 `pam/windows` 资产清单、连通性测试、系统概览、服务分页与受控启停接口；PAM 页新增「Windows 资产」页签；`pywinrm` 加入依赖。
+  范围：`backend/netops/pam/windows.py`（Windows 资产查询）、`windows_views.py`（5 个接口与权限）、路由与测试、`PamWindowsAssets.vue` 与 PAM 页签、依赖与文档。
+  验收：非 Windows/未启用 WinRM/缺管理地址被拒；测试与服务变更写审计并镜像事件墙；服务启停校验动作、确认与原因，关键服务保护；接口不返回凭据与指纹；单元测试、check 与前端构建通过。
 - [x] **SLA 通知全局投递状态可见** — 已完成（提交 7a8f376）：通知设置返回 `automatic_enabled`/`delivery_enabled`/`blocked_reason`，扫描结果带全局开关状态，SLA 页面在全局自动通知关闭时明确提示不会投递。
   范围：SLA 通知设置返回字段、扫描结果、页面提示。
   验收：开关组合状态正确；全局关闭时页面可见阻断提示；47 个工单用例与前端构建通过。
