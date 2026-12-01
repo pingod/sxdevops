@@ -13,6 +13,12 @@ export const listNetopsAccessScopes = (params = {}) => request.get('/netops/acce
 export const getNetopsAccessScope = (username) => request.get(`/netops/access-scopes/${encodeURIComponent(username)}/`)
 export const updateNetopsAccessScope = (username, data) => request.put(`/netops/access-scopes/${encodeURIComponent(username)}/`, data)
 
+export const listNetopsAuditEvents = (params = {}) => request.get('/netops/audit/events/', { params })
+export const getNetopsAuditEvent = (id) => request.get(`/netops/audit/events/${encodeURIComponent(id)}/`)
+export const getNetopsAuditSummary = () => request.get('/netops/audit/events/summary/')
+export const getNetopsAuditOptions = () => request.get('/netops/audit/events/options/')
+export const exportNetopsAuditEvents = (params = {}) => request.get('/netops/audit/events/export/', { params, responseType: 'blob' })
+
 export const listCredentials = (params = {}) => request.get('/netops/credentials/', { params })
 export const getCredential = (id) => request.get(`/netops/credentials/${id}/`)
 export const createCredential = (data) => request.post('/netops/credentials/', data)

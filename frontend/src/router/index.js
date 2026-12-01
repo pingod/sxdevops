@@ -668,6 +668,12 @@ const routes = [
         meta: { title: '账号安全', icon: 'Key', permission: 'netops.view' },
       },
       {
+        path: 'netops/audit',
+        name: 'NetopsAudit',
+        component: () => import('@/views/netops/NetopsAudit.vue'),
+        meta: { title: '网络审计', icon: 'Document', permission: 'netops.audit.view' },
+      },
+      {
         path: 'netops/access-scopes',
         name: 'NetopsAccessScopes',
         component: () => import('@/views/netops/NetopsAccessScopes.vue'),

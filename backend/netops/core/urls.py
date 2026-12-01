@@ -3,11 +3,13 @@ from rest_framework.routers import DefaultRouter
 
 from . import views
 from .access_scope_views import AccessScopeViewSet
+from .audit_views import NetopsAuditEventViewSet
 from .notification_views import NetopsNotificationViewSet
 
 router = DefaultRouter()
 router.register('notifications', NetopsNotificationViewSet, basename='netops-notification')
 router.register('access-scopes', AccessScopeViewSet, basename='netops-access-scope')
+router.register('audit/events', NetopsAuditEventViewSet, basename='netops-audit-event')
 
 urlpatterns = [
     path('status/', views.NetopsStatusView.as_view(), name='netops-status'),

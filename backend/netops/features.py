@@ -17,6 +17,7 @@ DEFAULT_MODULES = ('core',)
 
 # 权限码第二段 -> 模块开关名
 PERMISSION_MODULE_MAP = {
+    'audit': 'core',
     'credential': 'inventory',
     'device': 'inventory',
     'tag': 'inventory',
