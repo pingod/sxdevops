@@ -106,6 +106,20 @@ class Command(BaseCommand):
             misfire_grace_time=120,
         )
 
+    def _register_rotation_recovery(self, scheduler):
+        """每分钟收敛崩溃进程遗留的凭据轮换任务。"""
+        from netops.inventory.rotation import recover_stale_jobs
+
+        scheduler.add_job(
+            recover_stale_jobs,
+            'interval',
+            minutes=1,
+            id='netops_rotation_recovery',
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=120,
+        )
 
     def _register_report_subscriptions(self, scheduler):
         """每分钟创建到期报表订阅并执行待推送/待重试记录。"""
@@ -129,6 +143,7 @@ class Command(BaseCommand):
         sync_scheduler_jobs(scheduler)
         self._register_inspection_master(scheduler)
         self._register_rotation_sweep(scheduler)
+        self._register_rotation_recovery(scheduler)
         self._register_capacity_snapshot(scheduler)
         self._register_sla_sweep(scheduler)
         self._register_report_subscriptions(scheduler)

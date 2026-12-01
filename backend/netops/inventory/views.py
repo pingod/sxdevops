@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
-import logging
-import threading
 import uuid
 
 from django.db import DatabaseError, IntegrityError, transaction
@@ -29,9 +27,12 @@ from .device_tools import (
     template_xlsx,
 )
 from .models import Device, Interface
-from .rotation import ROTATION_ROLES, get_rotation_job, list_rotation_jobs
-
-logger = logging.getLogger(__name__)
+from .rotation import (
+    ROTATION_ROLES,
+    get_rotation_job,
+    list_rotation_jobs,
+    start_rotation_job,
+)
 
 CREDENTIAL_FIELDS = (
     'credential_name', 'credential_type', 'username', 'account_role', 'password',
@@ -220,21 +221,7 @@ def _snmp_stage(device, device_row):
 
 
 def _start_rotation_job(job_id):
-    from netops.engine.services.credential_password_sync_service import (
-        run_credential_password_sync_job,
-    )
-
-    def runner():
-        try:
-            run_credential_password_sync_job(job_id)
-        except Exception:  # noqa: BLE001 - 后台任务失败写入作业状态
-            logger.exception('credential rotation job failed: %s', job_id)
-
-    threading.Thread(
-        target=runner,
-        name=f'netops-rotation-{job_id}',
-        daemon=True,
-    ).start()
+    start_rotation_job(job_id)
 
 
 def _validate_rotation_password(value):

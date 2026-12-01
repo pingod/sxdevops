@@ -1,8 +1,10 @@
 """凭据密码轮换的历史查询与定时计划判断。"""
 from __future__ import annotations
 
+import logging
+import os
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
@@ -10,9 +12,38 @@ from django.conf import settings
 ROTATION_ROLES = ('normal', 'admin', 'enable')
 ROTATION_PAGE_SIZE = 20
 ROTATION_MAX_PAGE_SIZE = 100
+ROTATION_QUEUED_TIMEOUT_ENV = 'NETOPS_ROTATION_QUEUED_TIMEOUT'
+ROTATION_RUN_TIMEOUT_ENV = 'NETOPS_ROTATION_RUN_TIMEOUT'
+DEFAULT_QUEUED_TIMEOUT = 600
+DEFAULT_RUN_TIMEOUT = 3600
+
+logger = logging.getLogger('netops.inventory.rotation')
 
 _sweep_lock = threading.Lock()
 _last_sweep_date = None
+
+
+def _timeout_seconds(name, default):
+    try:
+        value = int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
+
+
+def _parse_time(value):
+    if value in (None, ''):
+        return None
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        try:
+            parsed = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+        except (TypeError, ValueError):
+            return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
 
 
 def _job_row(row):
@@ -135,3 +166,102 @@ def run_scheduled_rotation(now=None):
 def reset_schedule_guard():
     global _last_sweep_date
     _last_sweep_date = None
+
+
+def start_rotation_job(job_id):
+    """在后台线程执行轮换任务；调度器恢复排队任务时复用同一入口。"""
+    from netops.engine.services.credential_password_sync_service import (
+        run_credential_password_sync_job,
+    )
+
+    def runner():
+        try:
+            run_credential_password_sync_job(job_id)
+        except Exception:  # noqa: BLE001 - 后台任务失败写入作业状态
+            logger.exception('credential rotation job failed: %s', job_id)
+
+    threading.Thread(
+        target=runner,
+        name=f'netops-rotation-{job_id}',
+        daemon=True,
+    ).start()
+
+
+def recover_stale_rotation_jobs(conn, now=None, *, queued_timeout=None,
+                                run_timeout=None):
+    """收敛崩溃进程遗留的轮换任务。
+
+    ``queued`` 且超过排队时限的任务尚未改动设备，重新派发执行；
+    ``preflight``/``running`` 的任务可能已改过部分设备，标记为
+    ``manual_intervention`` 并释放凭据锁，要求人工核对。
+    """
+    now_dt = now or datetime.now(timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+    now_text = now_dt.replace(microsecond=0).isoformat()
+    queued_limit = queued_timeout or _timeout_seconds(
+        ROTATION_QUEUED_TIMEOUT_ENV, DEFAULT_QUEUED_TIMEOUT,
+    )
+    run_limit = run_timeout or _timeout_seconds(
+        ROTATION_RUN_TIMEOUT_ENV, DEFAULT_RUN_TIMEOUT,
+    )
+    rows = conn.execute(
+        """SELECT job_id, credential_id, status, created_at, updated_at
+           FROM credential_password_sync_jobs
+           WHERE status IN ('queued', 'preflight', 'running')""",
+    ).fetchall()
+    resumed = []
+    manual = 0
+    for raw in rows:
+        row = raw if isinstance(raw, dict) else dict(raw)
+        status = str(row.get('status') or '')
+        reference = _parse_time(row.get('updated_at') or row.get('created_at'))
+        if reference is None:
+            continue
+        limit = queued_limit if status == 'queued' else run_limit
+        if (now_dt - reference).total_seconds() <= limit:
+            continue
+        job_id = row['job_id']
+        if status == 'queued':
+            conn.execute(
+                'UPDATE credential_password_sync_jobs SET updated_at = ? WHERE job_id = ?',
+                (now_text, job_id),
+            )
+            resumed.append(job_id)
+            continue
+        message = '进程重启，执行中断且设备密码状态未知，请人工核对'
+        conn.execute(
+            """UPDATE credential_password_sync_jobs
+                  SET status = 'manual_intervention',
+                      central_commit_status = 'manual_intervention',
+                      updated_at = ?
+                WHERE job_id = ?""",
+            (now_text, job_id),
+        )
+        conn.execute(
+            """UPDATE job_targets
+                  SET status = 'failed', error_message = ?, finished_at = ?
+                WHERE id IN (
+                    SELECT job_target_id FROM credential_password_sync_targets
+                     WHERE job_id = ?
+                )
+                  AND status NOT IN ('succeeded', 'failed', 'cancelled', 'timeout')""",
+            (message, now_text, job_id),
+        )
+        conn.execute(
+            'DELETE FROM credential_password_sync_locks WHERE job_id = ?', (job_id,),
+        )
+        manual += 1
+    if resumed or manual:
+        conn.commit()
+    for job_id in resumed:
+        start_rotation_job(job_id)
+    return {'resumed': len(resumed), 'manual_intervention': manual}
+
+
+def recover_stale_jobs():
+    """调度器入口：打开引擎连接并收敛遗留任务。"""
+    from netops.core.db import engine_connection
+
+    with engine_connection() as conn:
+        return recover_stale_rotation_jobs(conn)

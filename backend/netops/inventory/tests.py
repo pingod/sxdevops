@@ -363,6 +363,75 @@ class RotationScheduleTests(SimpleTestCase):
         self.assertFalse(sweep.called)
 
 
+
+class RotationRecoveryTests(SimpleTestCase):
+    class _Conn:
+        def __init__(self, rows):
+            self.rows = rows
+            self.statements = []
+            self.commits = 0
+
+        def execute(self, sql, params=()):
+            self.statements.append((' '.join(sql.split()), params))
+            if 'FROM credential_password_sync_jobs' in sql and 'SELECT job_id, credential_id' in sql:
+                return _RotationCursor(self.rows)
+            return _RotationCursor([])
+
+        def commit(self):
+            self.commits += 1
+
+    def _now(self):
+        from datetime import datetime, timezone
+
+        return datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+
+    def test_queued_job_is_redispatched_and_running_job_needs_manual_check(self):
+        from unittest.mock import patch
+
+        from netops.inventory import rotation
+
+        conn = self._Conn([
+            {'job_id': 'job-queued', 'credential_id': 'cred-1', 'status': 'queued',
+             'created_at': '2026-12-01T10:00:00+00:00',
+             'updated_at': '2026-12-01T10:00:00+00:00'},
+            {'job_id': 'job-running', 'credential_id': 'cred-2', 'status': 'running',
+             'created_at': '2026-12-01T08:00:00+00:00',
+             'updated_at': '2026-12-01T08:00:00+00:00'},
+            {'job_id': 'job-fresh', 'credential_id': 'cred-3', 'status': 'running',
+             'created_at': '2026-12-01T11:59:00+00:00',
+             'updated_at': '2026-12-01T11:59:00+00:00'},
+        ])
+        with patch.object(rotation, 'start_rotation_job') as dispatch:
+            result = rotation.recover_stale_rotation_jobs(conn, now=self._now())
+
+        self.assertEqual(result, {'resumed': 1, 'manual_intervention': 1})
+        dispatch.assert_called_once_with('job-queued')
+        sqls = [item[0] for item in conn.statements]
+        self.assertEqual(sqls[0].split()[0], 'SELECT')
+        self.assertTrue(any(sql.startswith('UPDATE credential_password_sync_jobs SET updated_at') for sql in sqls))
+        self.assertTrue(any("status = 'manual_intervention'" in sql for sql in sqls))
+        self.assertTrue(any(sql.startswith('UPDATE job_targets') for sql in sqls))
+        self.assertTrue(any(sql.startswith('DELETE FROM credential_password_sync_locks') for sql in sqls))
+        self.assertTrue(all('job-fresh' not in str(item[1]) for item in conn.statements))
+        self.assertEqual(conn.commits, 1)
+
+    def test_recovery_is_noop_when_nothing_is_stale(self):
+        from unittest.mock import patch
+
+        from netops.inventory import rotation
+
+        conn = self._Conn([
+            {'job_id': 'job-fresh', 'credential_id': 'cred-1', 'status': 'queued',
+             'created_at': '2026-12-01T11:59:00+00:00',
+             'updated_at': '2026-12-01T11:59:00+00:00'},
+        ])
+        with patch.object(rotation, 'start_rotation_job') as dispatch:
+            result = rotation.recover_stale_rotation_jobs(conn, now=self._now())
+        self.assertEqual(result, {'resumed': 0, 'manual_intervention': 0})
+        dispatch.assert_not_called()
+        self.assertEqual(conn.commits, 0)
+
+
 class RotationPasswordValidationTests(SimpleTestCase):
     def test_rejects_short_or_long_passwords(self):
         from rest_framework.exceptions import ValidationError
