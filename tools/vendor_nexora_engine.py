@@ -97,6 +97,12 @@ TEXT_PATCHES = [
         '        return\n',
     ),
     (
+        'services/inspection_service.py',
+        "                'SELECT * FROM inspection_correlation_rules WHERE enabled = 1'\n",
+        "                'SELECT * FROM inspection_correlation_rules WHERE enabled = 1 '\n"
+        "                'ORDER BY priority ASC, id ASC'\n",
+    ),
+    (
         'services/ip_locator_service.py',
         '    init_db()\n\n# 模块加载时建表\ntry:\n    _ensure_arp_cache_table()\n'
         'except Exception:\n    logger.warning("[IPLocator] arp_cache table init deferred")\n',

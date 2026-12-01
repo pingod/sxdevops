@@ -15,6 +15,7 @@ os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
 from netops.automation import (
+    inspection_rules,
     inspection_trends,
     job_monitor,
     job_runner,
@@ -98,6 +99,14 @@ class AutomationRouteTests(SimpleTestCase):
                 kwargs={'device_id': 'device-1'},
             ),
             '/api/netops/automation/inspection/devices/device-1/history/',
+        )
+        self.assertEqual(
+            reverse('netops-inspection-rules'),
+            '/api/netops/automation/inspection/rules/',
+        )
+        self.assertEqual(
+            reverse('netops-inspection-rule-detail', kwargs={'rule_id': 'rule-1'}),
+            '/api/netops/automation/inspection/rules/rule-1/',
         )
 
     def test_script_routes_are_reversible(self):
@@ -265,6 +274,27 @@ class AutomationFeatureTests(SimpleTestCase):
 
 
 class AutomationPermissionTests(SimpleTestCase):
+    def test_inspection_rules_read_requires_view(self):
+        self.assertEqual(
+            self._codes(InspectionViewSet, 'rules', 'GET'),
+            ('netops.inspection.view',),
+        )
+        self.assertEqual(
+            self._codes(InspectionViewSet, 'rule_detail', 'GET'),
+            ('netops.inspection.view',),
+        )
+
+    def test_inspection_rules_write_requires_manage(self):
+        self.assertEqual(
+            self._codes(InspectionViewSet, 'rules', 'POST'),
+            ('netops.inspection.manage',),
+        )
+        for method in ('PUT', 'PATCH', 'DELETE'):
+            self.assertEqual(
+                self._codes(InspectionViewSet, 'rule_detail', method),
+                ('netops.inspection.manage',),
+            )
+
     def _codes(self, view_class, action, method, path='/'):
         view = view_class()
         view.action = action
@@ -1256,3 +1286,169 @@ class AutomationWebSocketRoutingTests(SimpleTestCase):
         from netops.automation import routing
 
         self.assertEqual(routing._build(), [])
+
+
+class _RuleCursor:
+    def __init__(self, row=None, rows=None, rowcount=0):
+        self._row = row
+        self._rows = rows or []
+        self.rowcount = rowcount
+
+    def fetchone(self):
+        return self._row
+
+    def fetchall(self):
+        return self._rows
+
+
+class _RuleConnection:
+    def __init__(self, responses):
+        self._responses = list(responses)
+        self.calls = []
+
+    def execute(self, sql, params=None):
+        self.calls.append((sql, tuple(params or ())))
+        return self._responses.pop(0)
+
+    def commit(self):
+        return None
+
+    def close(self):
+        return None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class InspectionRuleTests(SimpleTestCase):
+    """关联规则的校验、列表过滤与写入口径（不连接真实数据库）。"""
+
+    def test_validate_rule_fills_defaults_and_parses_json(self):
+        rule = inspection_rules.validate_rule(
+            {
+                'id': 'rule_custom',
+                'name_zh': '自定义规则',
+                'conditions': '[{"metric": "cpu_util", "op": ">", "value": 80}]',
+                'enabled': 'false',
+                'priority': 9999,
+            }
+        )
+        self.assertEqual(rule['name'], 'rule_custom')
+        self.assertEqual(rule['severity'], 'warning')
+        self.assertEqual(rule['enabled'], 0)
+        self.assertEqual(rule['priority'], 1000)
+        self.assertEqual(
+            rule['conditions'], [{'metric': 'cpu_util', 'op': '>', 'value': 80}]
+        )
+
+    def test_validate_rule_rejects_invalid_payloads(self):
+        base = {
+            'id': 'rule_x',
+            'name_zh': '测试规则',
+            'conditions': [{'metric': 'cpu_util', 'op': '>', 'value': 80}],
+        }
+        cases = [
+            ({**base, 'id': 'bad id'}, '规则标识'),
+            ({**base, 'name_zh': ' '}, '中文名称'),
+            ({**base, 'severity': 'fatal'}, '风险等级'),
+            ({**base, 'conditions': []}, '至少需要一条'),
+            ({**base, 'conditions': {'metric': 'cpu'}}, '至少需要一条'),
+            (
+                {**base, 'conditions': [{'metric': '', 'op': '>', 'value': 1}]},
+                '缺少指标',
+            ),
+            (
+                {**base, 'conditions': [{'metric': 'cpu', 'op': '~', 'value': 1}]},
+                '运算符',
+            ),
+            (
+                {**base, 'conditions': [{'metric': 'cpu', 'op': '>', 'value': None}]},
+                '缺少阈值',
+            ),
+            (
+                {**base, 'conditions': [{'metric': 'cpu', 'op': '>', 'value': 1}] * 21},
+                '不能超过',
+            ),
+        ]
+        for payload, message in cases:
+            with self.subTest(message=message):
+                with self.assertRaisesMessage(ValueError, message):
+                    inspection_rules.validate_rule(payload)
+
+    def test_rule_row_parses_conditions_and_legacy_priority(self):
+        row = inspection_rules._row(
+            {
+                'id': 'rule_x',
+                'conditions_json': '[{"metric": "mem_util", "op": ">", "value": 85}]',
+                'enabled': 0,
+                'priority': None,
+            }
+        )
+        self.assertEqual(
+            row['conditions'], [{'metric': 'mem_util', 'op': '>', 'value': 85}]
+        )
+        self.assertFalse(row['enabled'])
+        self.assertEqual(row['priority'], 100)
+        broken = inspection_rules._row(
+            {'id': 'rule_y', 'conditions_json': 'not-json', 'enabled': 1}
+        )
+        self.assertEqual(broken['conditions'], [])
+
+    def test_list_rules_applies_filters_and_paging(self):
+        connection = _RuleConnection(
+            [
+                _RuleCursor(row={'total': 2}),
+                _RuleCursor(
+                    rows=[
+                        {
+                            'id': 'rule_x',
+                            'name_zh': '测试规则',
+                            'conditions_json': '[]',
+                            'enabled': 1,
+                        }
+                    ]
+                ),
+            ]
+        )
+        with mock.patch.object(
+            inspection_rules, 'engine_connection', return_value=connection
+        ):
+            payload = inspection_rules.list_rules(
+                q='Loop', severity='critical', enabled='false', page=2, page_size=5
+            )
+        count_sql, count_params = connection.calls[0]
+        list_sql, list_params = connection.calls[1]
+        self.assertIn('LOWER(name_zh) LIKE ?', count_sql)
+        self.assertEqual(count_params[:5], ('%loop%',) * 4 + ('critical',))
+        self.assertIn('enabled = ?', list_sql)
+        self.assertIn('ORDER BY priority ASC', list_sql)
+        self.assertEqual(list_params[-2:], (5, 5))
+        self.assertEqual(payload['total'], 2)
+        self.assertEqual(payload['page'], 2)
+        self.assertEqual(payload['total_pages'], 1)
+        self.assertEqual(payload['items'][0]['id'], 'rule_x')
+
+    def test_create_rule_rejects_duplicate_id(self):
+        connection = _RuleConnection([_RuleCursor(row={'?': 1})])
+        with mock.patch.object(
+            inspection_rules, 'engine_connection', return_value=connection
+        ):
+            with self.assertRaisesMessage(ValueError, '规则标识已存在'):
+                inspection_rules.create_rule(
+                    {
+                        'id': 'rule_x',
+                        'name_zh': '测试规则',
+                        'conditions': [{'metric': 'cpu_util', 'op': '>', 'value': 80}],
+                    }
+                )
+
+    def test_delete_missing_rule_raises_lookup_error(self):
+        connection = _RuleConnection([_RuleCursor(rowcount=0)])
+        with mock.patch.object(
+            inspection_rules, 'engine_connection', return_value=connection
+        ):
+            with self.assertRaisesMessage(LookupError, '关联规则不存在'):
+                inspection_rules.delete_rule('missing')

@@ -241,6 +241,10 @@ export const listInspectionItems = (params = {}) => request.get('/netops/automat
 export const createInspectionItem = (data) => request.post('/netops/automation/inspection/items/', data)
 export const updateInspectionItem = (id, data) => request.put(`/netops/automation/inspection/items/${id}/`, data)
 export const deleteInspectionItem = (id) => request.delete(`/netops/automation/inspection/items/${id}/`)
+export const listInspectionRules = (params = {}) => request.get('/netops/automation/inspection/rules/', { params })
+export const createInspectionRule = (data) => request.post('/netops/automation/inspection/rules/', data)
+export const updateInspectionRule = (id, data) => request.put(`/netops/automation/inspection/rules/${id}/`, data)
+export const deleteInspectionRule = (id) => request.delete(`/netops/automation/inspection/rules/${id}/`)
 
 // Wave 5：脚本库
 export const listAutomationScripts = (params = {}) => request.get('/netops/automation/scripts/', { params })

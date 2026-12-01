@@ -312,6 +312,38 @@ def list_inspection_trends(*, days=30):
     return inspection_trends.inspection_trends(days=days)
 
 
+def list_inspection_rules(*, q='', severity='', enabled=None, page=1, page_size=20):
+    from . import inspection_rules
+
+    return inspection_rules.list_rules(
+        q=q, severity=severity, enabled=enabled, page=page, page_size=page_size
+    )
+
+
+def get_inspection_rule(rule_id):
+    from . import inspection_rules
+
+    return inspection_rules.get_rule(rule_id)
+
+
+def create_inspection_rule(data):
+    from . import inspection_rules
+
+    return inspection_rules.create_rule(data)
+
+
+def update_inspection_rule(rule_id, data):
+    from . import inspection_rules
+
+    return inspection_rules.update_rule(rule_id, data)
+
+
+def delete_inspection_rule(rule_id):
+    from . import inspection_rules
+
+    return inspection_rules.delete_rule(rule_id)
+
+
 def compare_inspection_runs(run_id, other_run_id):
     from netops.engine.services.inspection_service import compare_runs
 

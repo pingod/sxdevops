@@ -222,6 +222,58 @@
             <el-pagination v-model:current-page="itemFilters.page" v-model:page-size="itemFilters.page_size" :total="itemTotal" :page-sizes="[10, 20, 50]" layout="total, sizes, prev, pager, next" @current-change="loadItems" @size-change="resetItems" />
           </div>
         </el-tab-pane>
+
+        <el-tab-pane label="关联规则" name="rules">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-input v-model="ruleFilters.q" clearable placeholder="搜索规则 / 说明" style="width: 220px" @keyup.enter="resetRules" />
+              <el-select v-model="ruleFilters.severity" clearable placeholder="风险等级" style="width: 140px">
+                <el-option label="严重" value="critical" />
+                <el-option label="警告" value="warning" />
+              </el-select>
+              <el-button type="primary" @click="resetRules">查询</el-button>
+              <el-button v-if="canManage" @click="openRuleDialog()">新建规则</el-button>
+            </div>
+          </div>
+          <el-table v-loading="loading.rules" :data="rules" stripe>
+            <el-table-column label="规则" min-width="230">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.name_zh || row.name }}</span>
+                  <span class="netops-device-sub">{{ row.id }} · 优先级 {{ row.priority }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="等级" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.severity === 'critical' ? 'danger' : row.severity === 'warning' ? 'warning' : 'info'">
+                  {{ severityLabel(row.severity) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="触发条件" min-width="280">
+              <template #default="{ row }">{{ ruleConditionsText(row) }}</template>
+            </el-table-column>
+            <el-table-column label="处置建议" min-width="220" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.suggestion || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="启用" width="90">
+              <template #default="{ row }">
+                <el-switch :model-value="row.enabled" :disabled="!canManage" @change="(value) => toggleRule(row, value)" />
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="130" fixed="right">
+              <template #default="{ row }">
+                <el-button v-if="canManage" link type="primary" size="small" @click="openRuleDialog(row)">编辑</el-button>
+                <el-button v-if="canManage" link type="danger" size="small" @click="removeRule(row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无关联规则" :image-size="80" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination v-model:current-page="ruleFilters.page" v-model:page-size="ruleFilters.page_size" :total="ruleTotal" :page-sizes="[10, 20, 50]" layout="total, sizes, prev, pager, next" @current-change="loadRules" @size-change="resetRules" />
+          </div>
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -274,9 +326,14 @@
           <el-table-column label="CPU / 内存" width="140">
             <template #default="{ row }">{{ metricValue(row.cpu_usage) }} / {{ metricValue(row.memory_usage) }}</template>
           </el-table-column>
-          <el-table-column label="发现" min-width="220">
+          <el-table-column label="发现" min-width="200">
             <template #default="{ row }">
               <span>{{ findingSummary(row.findings_json) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="关联风险" min-width="200">
+            <template #default="{ row }">
+              <span>{{ correlatedRiskSummary(row.correlated_risks_json) }}</span>
             </template>
           </el-table-column>
           <template #empty><el-empty description="暂无设备结果" :image-size="70" /></template>
@@ -380,6 +437,48 @@
         <el-button type="primary" :loading="itemDialog.saving" @click="submitItem">保存</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="ruleDialog.visible" :title="ruleDialog.originalId ? '编辑关联规则' : '新建关联规则'" width="760px">
+      <el-form label-width="110px">
+        <el-form-item label="规则标识">
+          <el-input v-model="ruleDialog.form.id" :disabled="Boolean(ruleDialog.originalId)" placeholder="英文、数字、下划线或短横线" />
+        </el-form-item>
+        <el-form-item label="中文名称"><el-input v-model="ruleDialog.form.name_zh" placeholder="如 二层环路风险" /></el-form-item>
+        <el-form-item label="英文名称"><el-input v-model="ruleDialog.form.name" placeholder="如 l2_loop_risk" /></el-form-item>
+        <el-form-item label="风险等级">
+          <el-select v-model="ruleDialog.form.severity" style="width: 100%">
+            <el-option label="严重" value="critical" />
+            <el-option label="警告" value="warning" />
+            <el-option label="提示" value="info" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="优先级">
+          <el-input-number v-model="ruleDialog.form.priority" :min="1" :max="1000" />
+          <span class="netops-form-hint">数值越小越先匹配，影响报告中的风险排序</span>
+        </el-form-item>
+        <el-form-item label="触发条件">
+          <div class="inspection-rule-conditions">
+            <div v-for="(condition, index) in ruleDialog.form.conditions" :key="index" class="inspection-rule-condition">
+              <el-input v-model="condition.metric" placeholder="指标，如 cpu_util" />
+              <el-select v-model="condition.op" style="width: 100px">
+                <el-option v-for="op in ruleOperators" :key="op" :label="op" :value="op" />
+              </el-select>
+              <el-input v-model="condition.value" placeholder="阈值，如 80" style="width: 130px" />
+              <el-button link type="danger" :disabled="ruleDialog.form.conditions.length <= 1" @click="removeRuleCondition(index)">移除</el-button>
+            </div>
+            <el-button size="small" @click="addRuleCondition">添加条件</el-button>
+            <div class="netops-form-hint">全部条件同时满足才触发；指标名与巡检采集指标一致。</div>
+          </div>
+        </el-form-item>
+        <el-form-item label="规则说明"><el-input v-model="ruleDialog.form.description" type="textarea" :rows="2" /></el-form-item>
+        <el-form-item label="处置建议"><el-input v-model="ruleDialog.form.suggestion" type="textarea" :rows="2" /></el-form-item>
+        <el-form-item label="启用"><el-switch v-model="ruleDialog.form.enabled" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="ruleDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="ruleDialog.saving" @click="submitRule">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -390,18 +489,22 @@ import { DocumentChecked, RefreshRight, VideoPlay } from '@element-plus/icons-vu
 import echarts from '@/lib/echarts'
 import {
   createInspectionItem,
+  createInspectionRule,
   createInspectionSchedule,
   deleteInspectionItem,
+  deleteInspectionRule,
   deleteInspectionSchedule,
   exportInspectionReport,
   getInspectionRun,
   getInspectionTrends,
   listAutomationScripts,
   listInspectionItems,
+  listInspectionRules,
   listInspectionRuns,
   listInspectionSchedules,
   runInspection,
   updateInspectionItem,
+  updateInspectionRule,
   updateInspectionSchedule,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
@@ -429,7 +532,7 @@ const scopePlaceholders = {
 }
 
 const activeTab = ref('runs')
-const loading = reactive({ runs: false, schedules: false, items: false })
+const loading = reactive({ runs: false, schedules: false, items: false, rules: false })
 const runs = ref([])
 const runTotal = ref(0)
 const schedules = ref([])
@@ -437,10 +540,14 @@ const scheduleTotal = ref(0)
 const items = ref([])
 const itemTotal = ref(0)
 const itemFacets = ref({})
+const rules = ref([])
+const ruleTotal = ref(0)
 const runFilters = reactive({ page: 1, page_size: 20 })
 const scheduleFilters = reactive({ page: 1, page_size: 20 })
 const itemFilters = reactive({ q: '', category: '', method: '', page: 1, page_size: 20 })
-const loaded = reactive({ runs: false, schedules: false, items: false })
+const ruleFilters = reactive({ q: '', severity: '', page: 1, page_size: 20 })
+const loaded = reactive({ runs: false, schedules: false, items: false, rules: false })
+const ruleOperators = ['>', '>=', '<', '<=', '==', '!=']
 
 const runDetail = reactive({ visible: false, loading: false, run: null })
 const exportingKey = ref('')
@@ -538,6 +645,12 @@ const runDialog = reactive({
 })
 const scheduleDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const itemDialog = reactive({ visible: false, id: '', saving: false, form: {} })
+const ruleDialog = reactive({
+  visible: false,
+  originalId: '',
+  saving: false,
+  form: emptyRuleForm(),
+})
 const inspectionScripts = ref([])
 const inspectionScriptLoading = ref(false)
 
@@ -605,6 +718,16 @@ function findingSummary(value) {
   }
 }
 
+function correlatedRiskSummary(value) {
+  try {
+    const risks = typeof value === 'string' ? JSON.parse(value || '[]') : value
+    if (!Array.isArray(risks) || !risks.length) return '-'
+    return risks.map((item) => item.rule_name || item.name_zh || '关联风险').join('；')
+  } catch {
+    return '-'
+  }
+}
+
 function formatTime(value) {
   if (!value) return '-'
   const date = new Date(value)
@@ -664,6 +787,23 @@ async function loadItems() {
   }
 }
 
+async function loadRules() {
+  loading.rules = true
+  try {
+    const params = { ...ruleFilters }
+    if (!params.q) delete params.q
+    if (!params.severity) delete params.severity
+    const data = await listInspectionRules(params)
+    rules.value = data?.items || []
+    ruleTotal.value = data?.total || 0
+    loaded.rules = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载关联规则失败'))
+  } finally {
+    loading.rules = false
+  }
+}
+
 function resetRuns() {
   runFilters.page = 1
   loadRuns()
@@ -679,16 +819,23 @@ function resetItems() {
   loadItems()
 }
 
+function resetRules() {
+  ruleFilters.page = 1
+  loadRules()
+}
+
 function onTabChange(name) {
   if (name === 'runs' && !loaded.runs) loadRuns()
   if (name === 'schedules' && !loaded.schedules) loadSchedules()
   if (name === 'items' && !loaded.items) loadItems()
+  if (name === 'rules' && !loaded.rules) loadRules()
 }
 
 function reloadActive() {
   if (activeTab.value === 'runs') loadRuns()
   else if (activeTab.value === 'schedules') loadSchedules()
-  else loadItems()
+  else if (activeTab.value === 'items') loadItems()
+  else loadRules()
 }
 
 async function openRunDetail(row) {
@@ -902,6 +1049,141 @@ async function removeItem(row) {
   }
 }
 
+function emptyRuleForm() {
+  return {
+    id: '',
+    name: '',
+    name_zh: '',
+    severity: 'warning',
+    priority: 100,
+    conditions: [{ metric: '', op: '>', value: '' }],
+    description: '',
+    suggestion: '',
+    enabled: true,
+  }
+}
+
+function severityLabel(value) {
+  return { critical: '严重', warning: '警告', info: '提示' }[value] || value || '-'
+}
+
+function ruleConditionsText(row) {
+  const conditions = Array.isArray(row?.conditions) ? row.conditions : []
+  if (!conditions.length) return '-'
+  return conditions.map((item) => `${item.metric} ${item.op} ${item.value}`).join(' 且 ')
+}
+
+function addRuleCondition() {
+  if (ruleDialog.form.conditions.length >= 20) return
+  ruleDialog.form.conditions.push({ metric: '', op: '>', value: '' })
+}
+
+function removeRuleCondition(index) {
+  if (ruleDialog.form.conditions.length <= 1) return
+  ruleDialog.form.conditions.splice(index, 1)
+}
+
+function openRuleDialog(row = null) {
+  ruleDialog.originalId = row?.id || ''
+  ruleDialog.form = row
+    ? {
+        id: row.id,
+        name: row.name || '',
+        name_zh: row.name_zh || '',
+        severity: row.severity || 'warning',
+        priority: row.priority ?? 100,
+        conditions: (row.conditions || []).map((item) => ({
+          metric: item.metric || '',
+          op: item.op || '>',
+          value: item.value ?? '',
+        })),
+        description: row.description || '',
+        suggestion: row.suggestion || '',
+        enabled: Boolean(row.enabled),
+      }
+    : emptyRuleForm()
+  if (!ruleDialog.form.conditions.length) {
+    ruleDialog.form.conditions = [{ metric: '', op: '>', value: '' }]
+  }
+  ruleDialog.visible = true
+}
+
+async function submitRule() {
+  const form = ruleDialog.form
+  if (!ruleDialog.originalId && !String(form.id || '').trim()) {
+    ElMessage.warning('请填写规则标识')
+    return
+  }
+  if (!String(form.name_zh || '').trim()) {
+    ElMessage.warning('请填写规则中文名称')
+    return
+  }
+  const conditions = []
+  for (const [index, item] of form.conditions.entries()) {
+    const metric = String(item.metric || '').trim()
+    const rawValue = String(item.value ?? '').trim()
+    if (!metric || rawValue === '') {
+      ElMessage.warning(`第 ${index + 1} 条条件缺少指标或阈值`)
+      return
+    }
+    const numeric = Number(rawValue)
+    conditions.push({
+      metric,
+      op: item.op || '>',
+      value: Number.isNaN(numeric) ? rawValue : numeric,
+    })
+  }
+  ruleDialog.saving = true
+  try {
+    const payload = {
+      id: String(form.id || '').trim(),
+      name: String(form.name || '').trim(),
+      name_zh: String(form.name_zh || '').trim(),
+      severity: form.severity,
+      priority: form.priority,
+      conditions,
+      description: String(form.description || '').trim(),
+      suggestion: String(form.suggestion || '').trim(),
+      enabled: form.enabled,
+    }
+    if (ruleDialog.originalId) await updateInspectionRule(ruleDialog.originalId, payload)
+    else await createInspectionRule(payload)
+    ElMessage.success('关联规则已保存')
+    ruleDialog.visible = false
+    await loadRules()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '保存关联规则失败'))
+  } finally {
+    ruleDialog.saving = false
+  }
+}
+
+async function toggleRule(row, value) {
+  try {
+    const updated = await updateInspectionRule(row.id, { enabled: value })
+    row.enabled = Boolean(updated?.enabled ?? value)
+    ElMessage.success(row.enabled ? '规则已启用' : '规则已停用')
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '更新规则状态失败'))
+    await loadRules()
+  }
+}
+
+async function removeRule(row) {
+  try {
+    await ElMessageBox.confirm(`确认删除关联规则「${row.name_zh || row.name}」？`, '删除规则', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteInspectionRule(row.id)
+    ElMessage.success('关联规则已删除')
+    await loadRules()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '删除关联规则失败'))
+  }
+}
+
 onMounted(() => {
   loadRuns()
   loadSchedules()
@@ -941,6 +1223,19 @@ onBeforeUnmount(() => {
 .inspection-trend-chart {
   width: 100%;
   height: 240px;
+}
+.inspection-rule-conditions {
+  width: 100%;
+}
+.inspection-rule-condition {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-bottom: 8px;
+}
+.inspection-rule-condition .el-input:first-child {
+  flex: 1;
 }
 .netops-health-dot {
   display: inline-flex;

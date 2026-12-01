@@ -169,6 +169,8 @@ class InspectionViewSet(NetopsServiceViewSet):
         'schedules': 'netops.inspection.view',
         'schedule_detail': 'netops.inspection.view',
         'items': 'netops.inspection.view',
+        'rules': 'netops.inspection.view',
+        'rule_detail': 'netops.inspection.view',
     }
 
     def get_permissions(self):
@@ -182,6 +184,10 @@ class InspectionViewSet(NetopsServiceViewSet):
         if action_name == 'schedule_detail' and method != 'GET':
             return [IsAuthenticated(), build_rbac_permission('netops.inspection.manage')()]
         if action_name == 'items' and method == 'POST':
+            return [IsAuthenticated(), build_rbac_permission('netops.inspection.manage')()]
+        if action_name == 'rules' and method != 'GET':
+            return [IsAuthenticated(), build_rbac_permission('netops.inspection.manage')()]
+        if action_name == 'rule_detail' and method != 'GET':
             return [IsAuthenticated(), build_rbac_permission('netops.inspection.manage')()]
         return super().get_permissions()
 
@@ -380,6 +386,58 @@ class InspectionViewSet(NetopsServiceViewSet):
             resource_name=str(payload.get('name') or ''),
         )
         return Response(payload)
+
+    @action(detail=False, methods=['get', 'post'], url_path='rules')
+    def rules(self, request):
+        if request.method == 'GET':
+            page, page_size = _paged(request)
+            payload = _run(
+                services.list_inspection_rules,
+                q=request.query_params.get('q') or '',
+                severity=request.query_params.get('severity') or '',
+                enabled=request.query_params.get('enabled'),
+                page=page,
+                page_size=page_size,
+            )
+            return Response(payload)
+        payload = _run(services.create_inspection_rule, request.data or {})
+        mirror_event(
+            request=request,
+            action='inspection.rule.create',
+            title=f'创建关联规则 {payload.get("name_zh")}',
+            summary=str(payload.get('severity') or ''),
+            resource_type='netops_inspection_rule',
+            resource_id=str(payload.get('id') or ''),
+            resource_name=str(payload.get('name_zh') or ''),
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    @action(
+        detail=False,
+        methods=['get', 'put', 'patch', 'delete'],
+        url_path=r'rules/(?P<rule_id>[^/.]+)',
+    )
+    def rule_detail(self, request, rule_id=None):
+        if request.method == 'GET':
+            return Response(_run(services.get_inspection_rule, rule_id))
+        if request.method == 'DELETE':
+            payload = _run(services.delete_inspection_rule, rule_id)
+        else:
+            payload = _run(
+                services.update_inspection_rule, rule_id, request.data or {}
+            )
+        action_label = {'DELETE': '删除', 'POST': '创建'}.get(request.method, '更新')
+        mirror_event(
+            request=request,
+            action=f'inspection.rule.{request.method.lower()}',
+            title=f'{action_label}关联规则 {rule_id}',
+            summary=str(payload.get('name_zh') or ''),
+            resource_type='netops_inspection_rule',
+            resource_id=str(rule_id),
+            resource_name=str(payload.get('name_zh') or ''),
+        )
+        return Response(payload)
+
 
 def _is_netops_admin(user):
     from rbac.services import user_has_permissions

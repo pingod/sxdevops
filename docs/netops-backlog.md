@@ -13,15 +13,15 @@
 
 ## 当前进度
 
-- 已完成：巡检报告导出、巡检健康趋势图（本提交）。
-- 下一项：巡检关联规则管理。
+- 已完成：巡检报告导出、巡检健康趋势图、巡检关联规则管理（本提交）。
+- 下一项：Playbook 工单 MFA 复核与命令级比对。
 
 ## P0 · Wave 5 剩余
 
 - [x] **巡检报告导出** — 已完成（本提交）：Excel/HTML/JSON/PDF 接口与页面入口。
 - [x] **巡检趋势图** — 已完成（本提交）：`GET .../inspection/trends/?days=` 与页面 ECharts 折线，按天取最后一次巡检。
-- [ ] **巡检关联规则管理**
-  范围：关联风险规则（`inspection_correlated_risk_rules` 或等价表）CRUD 接口与页面标签页；巡检执行时按规则从指标/发现生成 `correlated_risks_json`。
+- [x] **巡检关联规则管理** — 已完成（本提交）：`inspection_correlation_rules` 增加优先级与 5 条默认规则，规则 CRUD 接口/页面标签页，启停即时清空引擎缓存，命中结果进入详情与报告。
+  范围：关联风险规则（`inspection_correlation_rules`）CRUD 接口与页面标签页；巡检执行时按规则从指标/发现生成 `correlated_risks_json`。
   验收：规则启停、优先级、命中结果进入报告与详情；权限 `netops.inspection.view/manage`；测试覆盖规则匹配与停用。
 - [ ] **Playbook 工单 MFA 复核与命令级比对**
   范围：绑定变更工单的执行在启动前要求 MFA 动态码（复用 `netops_mfa_verifications` 最近验证窗口与 TOTP 校验）；把工单冻结的命令/步骤与实际下发命令比对，不一致时拒绝或标记并写审计；执行详情展示比对结果。

@@ -1136,7 +1136,8 @@ def _get_correlation_rules_cached() -> list[dict]:
         conn_rules = get_db_connection()
         try:
             rule_rows = conn_rules.execute(
-                'SELECT * FROM inspection_correlation_rules WHERE enabled = 1'
+                'SELECT * FROM inspection_correlation_rules WHERE enabled = 1 '
+                'ORDER BY priority ASC, id ASC'
             ).fetchall()
             rules_list = [dict(r) for r in rule_rows]
         finally:
