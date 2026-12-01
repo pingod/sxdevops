@@ -415,13 +415,60 @@ class TelemetryViewSet(NetopsServiceViewSet):
         )
         return Response(result)
 
-    @action(detail=False, methods=['get'], url_path='module-variants')
+    @action(detail=False, methods=['get', 'post'], url_path='module-variants')
     def module_variants(self, request):
+        if request.method == 'POST':
+            _require_manage(request)
+            with engine_connection() as conn:
+                try:
+                    result = snmp_service.create_variant(conn, request.data)
+                except Exception as exc:  # noqa: BLE001
+                    raise translate_engine_exception(exc) from exc
+            mirror_event(
+                request,
+                action='netops.snmp.variant.add',
+                title=f'新增 SNMP 采集变体 {result.get("variant_key")}',
+                resource_type='netops.monitoring.snmp_variant',
+                resource_id=result.get('id', ''),
+                resource_name=result.get('variant_key', ''),
+            )
+            return Response(result, status=status.HTTP_201_CREATED)
         with engine_connection() as conn:
             payload = snmp_service.list_variants(
                 conn, str(request.query_params.get('module_id') or '') or None,
             )
         return Response(payload)
+
+    @action(
+        detail=False, methods=['get', 'patch', 'put', 'delete'],
+        url_path=r'module-variants/(?P<variant_id>[^/]+)',
+    )
+    def module_variant_detail(self, request, variant_id=None):
+        if request.method == 'GET':
+            with engine_connection() as conn:
+                result = snmp_service.get_variant(conn, variant_id)
+            if not result:
+                raise NotFound('SNMP 采集变体不存在。')
+            return Response(result)
+        _require_manage(request)
+        with engine_connection() as conn:
+            try:
+                if request.method == 'DELETE':
+                    result = snmp_service.delete_variant(conn, variant_id)
+                else:
+                    result = snmp_service.update_variant(conn, variant_id, request.data)
+            except Exception as exc:  # noqa: BLE001
+                raise translate_engine_exception(exc) from exc
+        deleted = request.method == 'DELETE'
+        mirror_event(
+            request,
+            action='netops.snmp.variant.del' if deleted else 'netops.snmp.variant.edit',
+            title='删除 SNMP 采集变体' if deleted else f'更新 SNMP 采集变体 {result.get("variant_key")}',
+            resource_type='netops.monitoring.snmp_variant',
+            resource_id=variant_id,
+            resource_name=result.get('variant_key', ''),
+        )
+        return Response(result)
 
     # ----- SNMP 采集计划 -----
 

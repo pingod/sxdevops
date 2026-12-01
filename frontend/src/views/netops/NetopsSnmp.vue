@@ -47,6 +47,10 @@
             <el-icon><Plus /></el-icon>
             新建模块
           </el-button>
+          <el-button v-if="canManage && activeTab === 'variants'" type="primary" @click="openVariantDialog()">
+            <el-icon><Plus /></el-icon>
+            新建变体
+          </el-button>
         </div>
       </div>
 
@@ -138,6 +142,46 @@
             </el-table-column>
             <template #empty>
               <el-empty description="暂无采集模块" :image-size="80" />
+            </template>
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane label="采集变体" name="variants">
+          <el-table v-loading="loading" :data="variants" stripe>
+            <el-table-column prop="variant_key" label="变体键" min-width="170" />
+            <el-table-column prop="display_name" label="名称" min-width="160" />
+            <el-table-column label="所属模块" width="180">
+              <template #default="{ row }">{{ moduleLabel(row.module_id) }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="variantStatusType(row.status)">{{ row.status || 'DRAFT' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="启用" width="80">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '是' : '否' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="机型 / 平台" min-width="200">
+              <template #default="{ row }">
+                <span>{{ (row.supported_models || []).join(', ') || '不限机型' }}</span>
+                <span v-if="(row.supported_platforms || []).length" class="netops-device-sub">
+                  {{ (row.supported_platforms || []).join(', ') }}
+                </span>
+              </template>
+            </el-table-column>
+            <el-table-column label="更新时间" width="170">
+              <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
+            </el-table-column>
+            <el-table-column v-if="canManage" label="操作" width="130" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="openVariantDialog(row)">编辑</el-button>
+                <el-button link type="danger" size="small" @click="removeVariant(row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无采集变体" :image-size="80" />
             </template>
           </el-table>
         </el-tab-pane>
@@ -239,6 +283,66 @@
       </template>
     </el-dialog>
 
+    <el-dialog
+      v-model="variantDialogVisible"
+      :title="variantEditing ? '编辑 SNMP 采集变体' : '新建 SNMP 采集变体'"
+      width="680px"
+    >
+      <el-form label-width="120px">
+        <el-form-item label="所属模块" required>
+          <el-select v-model="variantForm.module_id" filterable placeholder="选择采集模块" style="width: 100%">
+            <el-option
+              v-for="module in modules"
+              :key="module.id"
+              :label="`${module.module_key} · ${module.display_name}`"
+              :value="module.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="变体键" required>
+          <el-input v-model="variantForm.variant_key" :disabled="Boolean(variantEditing)" maxlength="160" />
+        </el-form-item>
+        <el-form-item label="名称" required>
+          <el-input v-model="variantForm.display_name" maxlength="200" />
+        </el-form-item>
+        <el-form-item label="状态">
+          <el-select v-model="variantForm.status" style="width: 100%">
+            <el-option label="草稿（DRAFT）" value="DRAFT" />
+            <el-option label="已验证（TESTED）" value="TESTED" />
+            <el-option label="已发布（PUBLISHED）" value="PUBLISHED" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="支持机型">
+          <el-input v-model="variantForm.supported_models" placeholder="逗号分隔，留空表示不限机型" />
+        </el-form-item>
+        <el-form-item label="支持平台">
+          <el-input v-model="variantForm.supported_platforms" placeholder="逗号分隔，例如 huawei_vrp, cisco_iosxe" />
+        </el-form-item>
+        <el-form-item label="最大重复次数">
+          <el-input-number v-model="variantForm.max_repetitions" :min="1" controls-position="right" />
+        </el-form-item>
+        <el-form-item label="重试次数">
+          <el-input-number v-model="variantForm.retries" :min="0" controls-position="right" />
+        </el-form-item>
+        <el-form-item label="请求超时 ms">
+          <el-input-number v-model="variantForm.request_timeout_ms" :min="100" :step="100" controls-position="right" />
+        </el-form-item>
+        <el-form-item label="采集超时 ms">
+          <el-input-number v-model="variantForm.scrape_timeout_ms" :min="100" :step="100" controls-position="right" />
+        </el-form-item>
+        <el-form-item label="启用">
+          <el-switch v-model="variantForm.enabled" />
+        </el-form-item>
+        <div class="netops-form-hint">
+          采集计划只编译 TESTED / PUBLISHED 状态的变体；变体键创建后不可修改，采集超时必须大于请求超时。
+        </div>
+      </el-form>
+      <template #footer>
+        <el-button @click="variantDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="variantSaving" @click="saveVariant">保存</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="previewVisible" title="采集计划预览" width="860px">
       <div v-loading="previewLoading">
         <el-descriptions v-if="preview" :column="3" border size="small">
@@ -274,14 +378,17 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Connection, Plus, RefreshRight } from '@element-plus/icons-vue'
 import {
   createSnmpModule,
+  createSnmpModuleVariant,
   createSnmpPlan,
   deleteSnmpModule,
+  deleteSnmpModuleVariant,
   deleteSnmpPlan,
   listSnmpModuleVariants,
   listSnmpModules,
   listSnmpPlans,
   previewSnmpPlan,
   updateSnmpModule,
+  updateSnmpModuleVariant,
   updateSnmpPlan,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
@@ -322,6 +429,23 @@ const moduleForm = reactive({
   enabled: true,
 })
 
+const variantDialogVisible = ref(false)
+const variantSaving = ref(false)
+const variantEditing = ref(null)
+const variantForm = reactive({
+  module_id: '',
+  variant_key: '',
+  display_name: '',
+  status: 'DRAFT',
+  supported_models: '',
+  supported_platforms: '',
+  max_repetitions: 25,
+  retries: 2,
+  request_timeout_ms: 3000,
+  scrape_timeout_ms: 20000,
+  enabled: true,
+})
+
 const previewVisible = ref(false)
 const previewLoading = ref(false)
 const preview = ref(null)
@@ -349,6 +473,15 @@ function variantsFor(moduleKey) {
   const module = modules.value.find(item => item.module_key === moduleKey)
   if (!module) return []
   return variants.value.filter(item => item.module_id === module.id)
+}
+
+function moduleLabel(moduleId) {
+  const module = modules.value.find(item => item.id === moduleId)
+  return module ? `${module.module_key} · ${module.display_name}` : '未知模块'
+}
+
+function variantStatusType(status) {
+  return { PUBLISHED: 'success', TESTED: 'primary', DRAFT: 'info' }[status] || 'info'
 }
 
 function onPlanModuleChange(entry) {
@@ -547,6 +680,89 @@ async function removeModule(row) {
     await loadAll()
   } catch (error) {
     ElMessage.error(errorText(error, '删除采集模块失败'))
+  }
+}
+
+function openVariantDialog(row = null) {
+  variantEditing.value = row?.id || null
+  Object.assign(variantForm, {
+    module_id: row?.module_id || '',
+    variant_key: row?.variant_key || '',
+    display_name: row?.display_name || '',
+    status: row?.status || 'DRAFT',
+    supported_models: (row?.supported_models || []).join(', '),
+    supported_platforms: (row?.supported_platforms || []).join(', '),
+    max_repetitions: row?.max_repetitions ?? 25,
+    retries: row?.retries ?? 2,
+    request_timeout_ms: row?.request_timeout_ms ?? 3000,
+    scrape_timeout_ms: row?.scrape_timeout_ms ?? 20000,
+    enabled: row ? Boolean(row.enabled) : true,
+  })
+  variantDialogVisible.value = true
+}
+
+function splitList(value) {
+  return String(value || '')
+    .split(/[,，]/)
+    .map(item => item.trim())
+    .filter(Boolean)
+}
+
+async function saveVariant() {
+  if (!variantForm.module_id || !variantForm.variant_key.trim() || !variantForm.display_name.trim()) {
+    ElMessage.warning('请填写所属模块、变体键与名称')
+    return
+  }
+  if (variantForm.scrape_timeout_ms <= variantForm.request_timeout_ms) {
+    ElMessage.warning('采集超时必须大于请求超时')
+    return
+  }
+  const payload = {
+    module_id: variantForm.module_id,
+    display_name: variantForm.display_name.trim(),
+    status: variantForm.status,
+    supported_models: splitList(variantForm.supported_models),
+    supported_platforms: splitList(variantForm.supported_platforms),
+    max_repetitions: variantForm.max_repetitions,
+    retries: variantForm.retries,
+    request_timeout_ms: variantForm.request_timeout_ms,
+    scrape_timeout_ms: variantForm.scrape_timeout_ms,
+    enabled: variantForm.enabled,
+  }
+  variantSaving.value = true
+  try {
+    if (variantEditing.value) {
+      await updateSnmpModuleVariant(variantEditing.value, payload)
+      ElMessage.success('采集变体已更新')
+    } else {
+      await createSnmpModuleVariant({ ...payload, variant_key: variantForm.variant_key.trim() })
+      ElMessage.success('采集变体已创建')
+    }
+    variantDialogVisible.value = false
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, '保存采集变体失败'))
+  } finally {
+    variantSaving.value = false
+  }
+}
+
+async function removeVariant(row) {
+  try {
+    await ElMessageBox.confirm(
+      `删除采集变体 ${row.variant_key}？仍被采集计划或分配引用时不能删除。`,
+      '删除变体',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await deleteSnmpModuleVariant(row.id)
+    ElMessage.success('采集变体已删除')
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, '删除采集变体失败'))
   }
 }
 

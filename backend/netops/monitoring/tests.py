@@ -224,6 +224,169 @@ class SnmpPlanPreviewTests(SimpleTestCase):
         self.assertEqual(preview['coverage']['unmatched_online_devices'], 1)
 
 
+class VariantCursor:
+    def __init__(self, row=None, rows=None):
+        self._row = row
+        self._rows = rows or []
+        self.rowcount = 1
+
+    def fetchone(self):
+        return self._row
+
+    def fetchall(self):
+        return self._rows
+
+
+class VariantConn:
+    """按 SQL 分支返回内存数据的假连接，覆盖变体 CRUD 的读写路径。"""
+
+    def __init__(self):
+        self.modules = {
+            'module-if': {
+                'id': 'module-if', 'module_key': 'if_mib', 'display_name': 'IF-MIB',
+                'enabled': 1, 'built_in': 0,
+            },
+        }
+        self.variants = {
+            'variant-if': {
+                'id': 'variant-if', 'module_id': 'module-if', 'variant_key': 'if_std',
+                'display_name': '标准接口', 'status': 'PUBLISHED', 'enabled': 1,
+                'max_repetitions': 25, 'retries': 2, 'request_timeout_ms': 3000,
+                'scrape_timeout_ms': 20000, 'supported_models': '["S5735"]',
+                'supported_version_scope': '[]', 'verified_models': '[]',
+                'verified_versions': '[]', 'mib_bundle_id': '', 'mib_hash': '',
+                'supported_platforms': '[]', 'oid_config_json': '{}',
+                'created_at': '2026-01-01T00:00:00+00:00',
+                'updated_at': '2026-01-01T00:00:00+00:00',
+            },
+        }
+        self.plans = []
+        self.assignments = 0
+        self.committed = False
+        self.rolled_back = False
+        self.last_sql = ''
+
+    def execute(self, sql, params=()):
+        self.last_sql = sql
+        text = ' '.join(sql.split())
+        if text.startswith('SELECT * FROM snmp_modules WHERE id'):
+            return VariantCursor(self.modules.get(params[0]))
+        if text.startswith('SELECT * FROM snmp_module_variants WHERE id'):
+            return VariantCursor(self.variants.get(params[0]))
+        if text.startswith('SELECT * FROM snmp_module_variants ORDER BY'):
+            return VariantCursor(rows=list(self.variants.values()))
+        if text.startswith('SELECT id, name, config_json FROM monitoring_collection_plans'):
+            return VariantCursor(rows=self.plans)
+        if text.startswith('SELECT COUNT(*) AS total FROM monitoring_collection_assignments'):
+            return VariantCursor({'total': self.assignments})
+        if text.startswith('INSERT INTO snmp_module_variants'):
+            columns = text.split('(', 1)[1].split(')', 1)[0]
+            names = [name.strip() for name in columns.split(',')]
+            row = dict(zip(names, params))
+            self.variants[row['id']] = row
+            return VariantCursor()
+        if text.startswith('UPDATE snmp_module_variants SET'):
+            set_part = text[len('UPDATE snmp_module_variants SET '):].split(' WHERE ')[0]
+            names = [part.split('=')[0].strip() for part in set_part.split(',')]
+            row = self.variants[params[-1]]
+            for name, value in zip(names, params[:-1]):
+                row[name] = value
+            return VariantCursor()
+        if text.startswith('DELETE FROM snmp_module_variants'):
+            self.variants.pop(params[0], None)
+            return VariantCursor()
+        raise AssertionError(text)
+
+    def commit(self):
+        self.committed = True
+
+    def rollback(self):
+        self.rolled_back = True
+
+
+class SnmpVariantServiceTests(SimpleTestCase):
+    def test_create_variant_requires_existing_module(self):
+        conn = VariantConn()
+        with self.assertRaisesRegex(LookupError, '采集模块不存在'):
+            snmp_service.create_variant(conn, {
+                'module_id': 'module-missing', 'variant_key': 'x', 'display_name': 'X',
+            })
+
+    def test_create_variant_normalizes_defaults_and_lists(self):
+        conn = VariantConn()
+        result = snmp_service.create_variant(conn, {
+            'module_id': 'module-if',
+            'variant_key': 'if_huawei',
+            'display_name': '华为接口',
+            'supported_models': 'S5735, CE6865',
+            'supported_platforms': ['huawei_vrp'],
+        })
+        self.assertEqual(result['status'], 'DRAFT')
+        self.assertTrue(result['enabled'])
+        self.assertEqual(result['supported_models'], ['S5735', 'CE6865'])
+        self.assertEqual(result['supported_platforms'], ['huawei_vrp'])
+        self.assertEqual(result['max_repetitions'], 25)
+        self.assertTrue(conn.committed)
+        self.assertIn('if_huawei', {row['variant_key'] for row in conn.variants.values()})
+
+    def test_create_variant_rejects_unknown_status_and_bad_timeout(self):
+        conn = VariantConn()
+        with self.assertRaisesRegex(ValueError, 'DRAFT'):
+            snmp_service.create_variant(conn, {
+                'module_id': 'module-if', 'variant_key': 'x', 'display_name': 'X',
+                'status': 'ENABLED',
+            })
+        with self.assertRaisesRegex(ValueError, '采集超时'):
+            snmp_service.create_variant(conn, {
+                'module_id': 'module-if', 'variant_key': 'y', 'display_name': 'Y',
+                'request_timeout_ms': 5000, 'scrape_timeout_ms': 5000,
+            })
+
+    def test_update_variant_updates_fields_and_keeps_variant_key(self):
+        conn = VariantConn()
+        result = snmp_service.update_variant(conn, 'variant-if', {
+            'display_name': '标准接口 v2',
+            'status': 'TESTED',
+            'enabled': False,
+            'variant_key': 'should_be_ignored',
+        })
+        self.assertEqual(result['display_name'], '标准接口 v2')
+        self.assertEqual(result['status'], 'TESTED')
+        self.assertFalse(result['enabled'])
+        self.assertEqual(result['variant_key'], 'if_std')
+
+    def test_update_variant_rejects_empty_payload_and_bad_timeout(self):
+        conn = VariantConn()
+        with self.assertRaisesRegex(ValueError, '没有可更新'):
+            snmp_service.update_variant(conn, 'variant-if', {})
+        with self.assertRaisesRegex(ValueError, '采集超时'):
+            snmp_service.update_variant(conn, 'variant-if', {'request_timeout_ms': 20000})
+
+    def test_delete_variant_blocks_plan_and_assignment_references(self):
+        conn = VariantConn()
+        conn.plans = [{
+            'id': 'plan-1', 'name': '接口采集',
+            'config_json': '{"modules": [{"module": "if_mib", "variant": "if_std"}]}',
+        }]
+        with self.assertRaisesRegex(ValueError, '接口采集'):
+            snmp_service.delete_variant(conn, 'variant-if')
+        conn.plans = []
+        conn.assignments = 2
+        with self.assertRaisesRegex(ValueError, '2 条采集分配'):
+            snmp_service.delete_variant(conn, 'variant-if')
+        conn.assignments = 0
+        result = snmp_service.delete_variant(conn, 'variant-if')
+        self.assertTrue(result['deleted'])
+        self.assertNotIn('variant-if', conn.variants)
+
+    def test_list_variants_parses_arrays_and_omits_raw_oid_config(self):
+        conn = VariantConn()
+        payload = snmp_service.list_variants(conn)
+        item = payload['items'][0]
+        self.assertEqual(item['supported_models'], ['S5735'])
+        self.assertNotIn('oid_config_json', item)
+
+
 class AlertSilenceValidationTests(SimpleTestCase):
     def test_silence_requires_reason(self):
         with self.assertRaisesRegex(ValueError, '原因'):

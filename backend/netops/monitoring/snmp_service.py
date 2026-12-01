@@ -14,6 +14,16 @@ MODULE_FIELDS = (
     'display_name', 'vendor', 'cli_platform', 'feature_domain',
     'description', 'metric_group', 'walk_fingerprint', 'enabled',
 )
+VARIANT_LIST_FIELDS = (
+    'supported_models', 'supported_version_scope', 'verified_models',
+    'verified_versions', 'supported_platforms',
+)
+VARIANT_FIELDS = (
+    'display_name', 'status', 'enabled', 'max_repetitions', 'retries',
+    'request_timeout_ms', 'scrape_timeout_ms', 'mib_bundle_id', 'mib_hash',
+    'oid_config_json', *VARIANT_LIST_FIELDS,
+)
+VARIANT_STATUSES = ('DRAFT', 'TESTED', 'PUBLISHED')
 COLLECTOR_FIELDS = (
     'name', 'code', 'site_id', 'collector_type', 'management_address',
     'remote_write_endpoint', 'max_concurrency', 'queue_disk_limit_mb', 'enabled',
@@ -339,13 +349,226 @@ def list_variants(conn, module_id=None):
         rows = conn.execute(
             'SELECT * FROM snmp_module_variants ORDER BY variant_key',
         ).fetchall()
+    return {'items': [serialize_variant(row) for row in rows], 'total': len(rows)}
+
+
+def _variant_oid_config(payload):
+    value = payload.get('oid_config')
+    if value is None:
+        value = payload.get('oid_config_json')
+    if value in (None, ''):
+        return {}
+    if isinstance(value, str):
+        value = _json_value(value, {})
+    if not isinstance(value, dict):
+        raise ValueError('OID 配置必须是对象。')
+    return value
+
+
+def _variant_list(value, field):
+    if value in (None, ''):
+        return []
+    if isinstance(value, str):
+        value = value.replace('，', ',').split(',')
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(f'{field}必须是列表。')
     items = []
-    for row in rows:
+    for entry in value:
+        text = str(entry or '').strip()
+        if text and text not in items:
+            items.append(text[:200])
+    return items
+
+
+def _variant_int(value, field, default, minimum):
+    if value in (None, ''):
+        return default
+    try:
+        number = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f'{field}必须是整数。') from exc
+    if number < minimum:
+        raise ValueError(f'{field}不能小于 {minimum}。')
+    return number
+
+
+def _variant_status(value):
+    status = str(value or 'DRAFT').strip().upper()
+    if status not in VARIANT_STATUSES:
+        raise ValueError('变体状态仅支持 DRAFT、TESTED、PUBLISHED。')
+    return status
+
+
+def serialize_variant(row, include_config=False):
+    item = dict(row)
+    for field in VARIANT_LIST_FIELDS:
+        item[field] = _json_value(item.get(field), [])
+    item['enabled'] = bool(item.get('enabled'))
+    raw_config = item.pop('oid_config_json', '{}')
+    if include_config:
+        item['oid_config'] = _json_value(raw_config, {})
+    return item
+
+
+def get_variant(conn, variant_id):
+    row = conn.execute(
+        'SELECT * FROM snmp_module_variants WHERE id = ?', (variant_id,),
+    ).fetchone()
+    if not row:
+        return None
+    return serialize_variant(row, include_config=True)
+
+
+def create_variant(conn, payload):
+    module_id = str(payload.get('module_id') or '').strip()
+    variant_key = str(payload.get('variant_key') or '').strip()
+    display_name = str(payload.get('display_name') or '').strip()
+    if not module_id:
+        raise ValueError('采集模块不能为空。')
+    if not variant_key:
+        raise ValueError('变体键不能为空。')
+    if not display_name:
+        raise ValueError('变体名称不能为空。')
+    if not get_module(conn, module_id):
+        raise LookupError('采集模块不存在。')
+    status = _variant_status(payload.get('status'))
+    now = _now()
+    variant_id = f'variant-{uuid.uuid4().hex[:16]}'
+    values = {
+        'module_id': module_id,
+        'variant_key': variant_key[:160],
+        'display_name': display_name[:200],
+        'status': status,
+        'enabled': 1 if payload.get('enabled', True) is not False else 0,
+        'max_repetitions': _variant_int(payload.get('max_repetitions'), '最大重复次数', 25, 1),
+        'retries': _variant_int(payload.get('retries'), '重试次数', 2, 0),
+        'request_timeout_ms': _variant_int(payload.get('request_timeout_ms'), '请求超时', 3000, 100),
+        'scrape_timeout_ms': _variant_int(payload.get('scrape_timeout_ms'), '采集超时', 20000, 100),
+        'mib_bundle_id': str(payload.get('mib_bundle_id') or '')[:160],
+        'mib_hash': str(payload.get('mib_hash') or '')[:128],
+        'oid_config_json': json.dumps(_variant_oid_config(payload), ensure_ascii=False, sort_keys=True),
+    }
+    if values['scrape_timeout_ms'] <= values['request_timeout_ms']:
+        raise ValueError('采集超时必须大于请求超时。')
+    for field in VARIANT_LIST_FIELDS:
+        values[field] = json.dumps(
+            _variant_list(payload.get(field), field), ensure_ascii=False,
+        )
+    columns = ('id', *values, 'created_at', 'updated_at')
+    try:
+        conn.execute(
+            f"INSERT INTO snmp_module_variants ({', '.join(columns)}) "
+            f"VALUES ({', '.join('?' for _ in columns)})",
+            (variant_id, *values.values(), now, now),
+        )
+        conn.commit()
+    except Exception as exc:  # noqa: BLE001
+        conn.rollback()
+        if 'unique' in str(exc).casefold() or 'duplicate' in str(exc).casefold():
+            raise ValueError(f'采集变体 {variant_key} 已存在。') from exc
+        raise
+    return get_variant(conn, variant_id)
+
+
+def update_variant(conn, variant_id, payload):
+    current = get_variant(conn, variant_id)
+    if not current:
+        raise LookupError('采集变体不存在。')
+    updates = {}
+    if 'module_id' in payload:
+        module_id = str(payload.get('module_id') or '').strip()
+        if not module_id:
+            raise ValueError('采集模块不能为空。')
+        if not get_module(conn, module_id):
+            raise LookupError('采集模块不存在。')
+        updates['module_id'] = module_id
+    if 'display_name' in payload:
+        display_name = str(payload.get('display_name') or '').strip()
+        if not display_name:
+            raise ValueError('变体名称不能为空。')
+        updates['display_name'] = display_name[:200]
+    if 'status' in payload:
+        updates['status'] = _variant_status(payload.get('status'))
+    if 'enabled' in payload:
+        updates['enabled'] = 1 if payload.get('enabled') is not False else 0
+    int_fields = (
+        ('max_repetitions', '最大重复次数', 1),
+        ('retries', '重试次数', 0),
+        ('request_timeout_ms', '请求超时', 100),
+        ('scrape_timeout_ms', '采集超时', 100),
+    )
+    for field, label, minimum in int_fields:
+        if field in payload:
+            updates[field] = _variant_int(
+                payload.get(field), label, current.get(field), minimum,
+            )
+    if 'mib_bundle_id' in payload:
+        updates['mib_bundle_id'] = str(payload.get('mib_bundle_id') or '')[:160]
+    if 'mib_hash' in payload:
+        updates['mib_hash'] = str(payload.get('mib_hash') or '')[:128]
+    if 'oid_config' in payload or 'oid_config_json' in payload:
+        updates['oid_config_json'] = json.dumps(
+            _variant_oid_config(payload), ensure_ascii=False, sort_keys=True,
+        )
+    for field in VARIANT_LIST_FIELDS:
+        if field in payload:
+            updates[field] = json.dumps(
+                _variant_list(payload.get(field), field), ensure_ascii=False,
+            )
+    if not updates:
+        raise ValueError('没有可更新的变体字段。')
+    request_timeout = updates.get('request_timeout_ms', current.get('request_timeout_ms'))
+    scrape_timeout = updates.get('scrape_timeout_ms', current.get('scrape_timeout_ms'))
+    if _int(scrape_timeout) <= _int(request_timeout):
+        raise ValueError('采集超时必须大于请求超时。')
+    updates['updated_at'] = _now()
+    assignments = ', '.join(f'{field} = ?' for field in updates)
+    conn.execute(
+        f'UPDATE snmp_module_variants SET {assignments} WHERE id = ?',
+        tuple(updates.values()) + (variant_id,),
+    )
+    conn.commit()
+    return get_variant(conn, variant_id)
+
+
+def list_plans_referencing_variant(conn, variant_key):
+    names = []
+    for row in conn.execute(
+        'SELECT id, name, config_json FROM monitoring_collection_plans',
+    ).fetchall():
         item = dict(row)
-        item.pop('oid_config_json', None)
-        item['enabled'] = bool(item.get('enabled'))
-        items.append(item)
-    return {'items': items, 'total': len(items)}
+        config = _json_value(item.get('config_json'), {})
+        entries = config.get('modules') if isinstance(config, dict) else []
+        if any(
+            str(entry.get('variant') or entry.get('variant_key') or '') == str(variant_key)
+            for entry in entries if isinstance(entry, dict)
+        ):
+            names.append(str(item.get('name') or item.get('id') or ''))
+    return names
+
+
+def count_variant_assignments(conn, variant_id):
+    row = conn.execute(
+        'SELECT COUNT(*) AS total FROM monitoring_collection_assignments '
+        'WHERE module_variant_id = ?',
+        (variant_id,),
+    ).fetchone()
+    return _int(dict(row).get('total') if row else 0)
+
+
+def delete_variant(conn, variant_id):
+    current = get_variant(conn, variant_id)
+    if not current:
+        raise LookupError('采集变体不存在。')
+    references = list_plans_referencing_variant(conn, current.get('variant_key'))
+    if references:
+        raise ValueError(f"采集变体仍被采集计划引用：{', '.join(references[:5])}")
+    assignments = count_variant_assignments(conn, variant_id)
+    if assignments:
+        raise ValueError(f'采集变体仍被 {assignments} 条采集分配引用，请先重新编译采集计划。')
+    conn.execute('DELETE FROM snmp_module_variants WHERE id = ?', (variant_id,))
+    conn.commit()
+    return {'id': variant_id, 'deleted': True}
 
 
 def list_plans(conn, search=''):
