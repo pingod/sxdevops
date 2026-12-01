@@ -359,6 +359,75 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="stackImportVisible" title="导入堆叠成员" width="860px" destroy-on-close>
+      <el-form label-position="top">
+        <el-form-item label="成员数据（CSV，首行可为表头）">
+          <el-input
+            v-model="stackImportText"
+            type="textarea"
+            :rows="7"
+            placeholder="stack_asset_tag,member_number,physical_asset_tag,serial_number,model,rack_name,u_start,u_height,notes"
+          />
+        </el-form-item>
+      </el-form>
+      <div class="netops-stack-hint">
+        堆叠资产标签可填逻辑堆叠设备的资产标签或主机名；U 位、型号与备注可留空；单次最多 1000 行。
+      </div>
+      <div v-if="stackPreview" class="netops-stack-summary">
+        共 {{ stackPreview.summary.total }} 行，新增 {{ stackPreview.summary.create }}，
+        更新 {{ stackPreview.summary.update }}，不变 {{ stackPreview.summary.existing }}，
+        冲突 {{ stackPreview.summary.conflict }}
+      </div>
+      <el-table
+        v-if="stackPreview?.conflicts?.length"
+        :data="stackPreview.conflicts"
+        size="small"
+        max-height="200"
+        class="netops-stack-summary"
+      >
+        <el-table-column prop="row_number" label="行" width="60" />
+        <el-table-column prop="field_label" label="字段" width="120" />
+        <el-table-column prop="message" label="冲突" min-width="280" show-overflow-tooltip />
+      </el-table>
+      <template #footer>
+        <el-button @click="stackImportVisible = false">取消</el-button>
+        <el-button :loading="stackPreviewLoading" @click="runStackPreview">预览</el-button>
+        <el-button
+          type="primary"
+          :loading="stackCommitLoading"
+          :disabled="!stackPreview?.can_commit"
+          @click="submitStackImport"
+        >提交</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="stackReplaceVisible"
+      :title="`更换堆叠成员 #${stackReplaceTarget.member_number || ''}`"
+      width="520px"
+      destroy-on-close
+    >
+      <el-form label-width="110px">
+        <el-form-item label="原序列号">{{ stackReplaceTarget.serial_number || '-' }}</el-form-item>
+        <el-form-item label="新序列号" required>
+          <el-input v-model="stackReplaceForm.new_serial_number" placeholder="必填，且不能与旧序列号相同" />
+        </el-form-item>
+        <el-form-item label="物理资产标签">
+          <el-input v-model="stackReplaceForm.new_physical_asset_tag" />
+        </el-form-item>
+        <el-form-item label="型号">
+          <el-input v-model="stackReplaceForm.new_model" placeholder="留空沿用原型号" />
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="stackReplaceForm.notes" type="textarea" :rows="2" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="stackReplaceVisible = false">取消</el-button>
+        <el-button type="primary" :loading="stackReplaceLoading" @click="submitStackReplace">确认更换</el-button>
+      </template>
+    </el-dialog>
+
     <el-drawer v-model="detailVisible" :title="detail.hostname || '设备详情'" size="640px">
       <el-descriptions :column="2" border size="small">
         <el-descriptions-item label="管理 IP">{{ detail.ip_address || '-' }}</el-descriptions-item>
@@ -398,6 +467,62 @@
 
       <div class="netops-detail-section">
         <div class="netops-detail-head">
+          <span>堆叠成员（{{ stackMembers.length }}）</span>
+          <div>
+            <el-switch
+              v-model="stackIncludeHistory"
+              size="small"
+              active-text="含历史"
+              style="margin-right: 10px"
+              @change="loadStackMembers(detail.id)"
+            />
+            <el-button link type="primary" size="small" :loading="stackLoading" @click="loadStackMembers(detail.id)">刷新</el-button>
+            <el-button
+              v-if="canManage"
+              link
+              type="primary"
+              size="small"
+              :disabled="!stackLinked"
+              :loading="stackReconcileLoading"
+              @click="reconcileStack"
+            >SNMP 对账</el-button>
+            <el-button v-if="canManage" link type="primary" size="small" @click="openStackImport">导入</el-button>
+          </div>
+        </div>
+        <el-alert v-if="stackError" type="error" :closable="false" show-icon :title="stackError" />
+        <el-alert
+          v-else-if="!stackLinked"
+          type="info"
+          :closable="false"
+          show-icon
+          title="当前设备未关联物理资产，无法维护堆叠成员或进行 SNMP 对账。"
+        />
+        <template v-else>
+          <el-table :data="stackMembers" size="small" max-height="260">
+            <el-table-column prop="member_number" label="成员" width="62" />
+            <el-table-column prop="serial_number" label="序列号" min-width="130" show-overflow-tooltip />
+            <el-table-column prop="model" label="型号" min-width="110" show-overflow-tooltip />
+            <el-table-column label="机架" min-width="110">
+              <template #default="{ row }">{{ row.rack_name || '-' }}{{ row.u_start ? ` U${row.u_start}` : '' }}</template>
+            </el-table-column>
+            <el-table-column label="对账" width="100">
+              <template #default="{ row }">{{ stackReconcileLabel(row.reconciliation_status) }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="76">
+              <template #default="{ row }">{{ stackStatusLabel(row.status) }}</template>
+            </el-table-column>
+            <el-table-column v-if="canManage" label="操作" width="64">
+              <template #default="{ row }">
+                <el-button v-if="row.status === 'active'" link type="primary" size="small" @click="openStackReplace(row)">更换</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <el-empty v-if="!stackMembers.length" description="暂无堆叠成员数据" :image-size="70" />
+        </template>
+      </div>
+
+      <div class="netops-detail-section">
+        <div class="netops-detail-head">
           <span>标签</span>
           <el-button v-if="canManageTags" link type="primary" size="small" :loading="tagSaving" @click="saveTags">保存标签</el-button>
         </div>
@@ -414,6 +539,7 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Monitor, Plus, RefreshRight, Upload } from '@element-plus/icons-vue'
 import {
+  commitStackMemberImport,
   createDevice,
   deleteDevice,
   discoverDevice,
@@ -426,8 +552,12 @@ import {
   getDeviceImportJob,
   listCredentials,
   listDeviceInterfaces,
+  listDeviceStackMembers,
   listDevices,
   listTagDefinitions,
+  previewStackMemberImport,
+  reconcileDeviceStackMembers,
+  replaceStackMember,
   runDeviceSnmpDiagnostics,
   setDeviceTags,
   testDeviceConnectivity,
@@ -473,6 +603,22 @@ const interfaceTotal = ref(0)
 const tagDefinitions = ref([])
 const selectedTagIds = ref([])
 const tagSaving = ref(false)
+
+const stackMembers = ref([])
+const stackLinked = ref(true)
+const stackIncludeHistory = ref(false)
+const stackLoading = ref(false)
+const stackError = ref('')
+const stackReconcileLoading = ref(false)
+const stackImportVisible = ref(false)
+const stackImportText = ref('')
+const stackPreview = ref(null)
+const stackPreviewLoading = ref(false)
+const stackCommitLoading = ref(false)
+const stackReplaceVisible = ref(false)
+const stackReplaceTarget = ref({})
+const stackReplaceForm = ref(defaultStackReplaceForm())
+const stackReplaceLoading = ref(false)
 
 const importVisible = ref(false)
 const importFiles = ref([])
@@ -544,6 +690,15 @@ function defaultForm() {
     snmp_credential_id: '',
     management_port: 22,
     snmp_port: 161,
+  }
+}
+
+function defaultStackReplaceForm() {
+  return {
+    new_serial_number: '',
+    new_physical_asset_tag: '',
+    new_model: '',
+    notes: '',
   }
 }
 
@@ -639,7 +794,169 @@ async function openDetail(row) {
   const data = await listDeviceInterfaces(row.id, { page: 1, page_size: 200 })
   interfaces.value = data?.items || []
   interfaceTotal.value = data?.total || 0
+  stackMembers.value = []
+  stackPreview.value = null
+  stackError.value = ''
   detailVisible.value = true
+  await loadStackMembers(row.id)
+}
+
+async function loadStackMembers(deviceId) {
+  if (!deviceId) return
+  stackLoading.value = true
+  stackError.value = ''
+  try {
+    const data = await listDeviceStackMembers(deviceId, {
+      include_history: stackIncludeHistory.value ? 1 : 0,
+    })
+    stackMembers.value = data?.items || []
+    stackLinked.value = data?.linked !== false
+  } catch (error) {
+    stackMembers.value = []
+    stackError.value = error?.response?.data?.detail || '堆叠成员加载失败'
+  } finally {
+    stackLoading.value = false
+  }
+}
+
+function stackStatusLabel(status) {
+  return { active: '活动', replaced: '已更换', retired: '已退役' }[status] || status || '-'
+}
+
+function stackReconcileLabel(status) {
+  return {
+    unverified: '未核对',
+    matched: '一致',
+    missing_in_snmp: 'SNMP 缺失',
+    sn_mismatch: '序列号不一致',
+  }[status] || status || '-'
+}
+
+async function reconcileStack() {
+  if (!detail.value.id) return
+  await ElMessageBox.confirm(
+    '将按 SNMP 机箱观测更新成员对账状态，不会改写人工维护的资产标签与机架位置。继续？',
+    '堆叠成员对账',
+    { type: 'info' },
+  )
+  stackReconcileLoading.value = true
+  try {
+    const result = await reconcileDeviceStackMembers(detail.value.id)
+    ElMessageBox.alert(
+      `匹配 ${result.matched_count || 0}，SNMP 缺失 ${result.missing_count || 0}，`
+        + `序列号不一致 ${result.mismatch_count || 0}，未登记机箱 ${result.unregistered_count || 0}。`,
+      '对账完成',
+      { type: 'success' },
+    )
+    await loadStackMembers(detail.value.id)
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '堆叠成员对账失败')
+  } finally {
+    stackReconcileLoading.value = false
+  }
+}
+
+const STACK_IMPORT_HEADERS = [
+  'stack_asset_tag', 'member_number', 'physical_asset_tag', 'serial_number',
+  'model', 'rack_name', 'u_start', 'u_height', 'notes',
+]
+
+function parseStackImport(text) {
+  const lines = String(text || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+  if (!lines.length) return []
+  let headers = STACK_IMPORT_HEADERS
+  let start = 0
+  const first = lines[0].split(',').map((cell) => cell.trim().toLowerCase())
+  if (first.includes('stack_asset_tag') || first.includes('member_number')) {
+    headers = first
+    start = 1
+  }
+  const rows = []
+  for (let index = start; index < lines.length; index += 1) {
+    const cells = lines[index].split(',').map((cell) => cell.trim())
+    if (cells.every((cell) => !cell)) continue
+    const row = {}
+    headers.forEach((key, column) => {
+      if (key) row[key] = cells[column] ?? ''
+    })
+    if (headers[headers.length - 1] === 'notes' && cells.length > headers.length) {
+      row.notes = cells.slice(headers.length - 1).join(',')
+    }
+    rows.push(row)
+  }
+  return rows
+}
+
+function openStackImport() {
+  stackImportVisible.value = true
+  stackPreview.value = null
+  stackImportText.value = `${STACK_IMPORT_HEADERS.join(',')}\n`
+}
+
+async function runStackPreview() {
+  const rows = parseStackImport(stackImportText.value)
+  if (!rows.length) {
+    ElMessage.warning('请粘贴堆叠成员数据。')
+    return
+  }
+  stackPreviewLoading.value = true
+  try {
+    stackPreview.value = await previewStackMemberImport(rows)
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '导入预览失败')
+  } finally {
+    stackPreviewLoading.value = false
+  }
+}
+
+async function submitStackImport() {
+  const rows = parseStackImport(stackImportText.value)
+  if (!rows.length) {
+    ElMessage.warning('请粘贴堆叠成员数据。')
+    return
+  }
+  stackCommitLoading.value = true
+  try {
+    const result = await commitStackMemberImport(rows)
+    ElMessage.success(
+      `导入完成：新增 ${result.created || 0}，更新 ${result.updated || 0}，不变 ${result.unchanged || 0}`,
+    )
+    stackImportVisible.value = false
+    if (detail.value.id) await loadStackMembers(detail.value.id)
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '堆叠成员导入失败')
+  } finally {
+    stackCommitLoading.value = false
+  }
+}
+
+function openStackReplace(row) {
+  stackReplaceTarget.value = row
+  stackReplaceForm.value = {
+    new_serial_number: '',
+    new_physical_asset_tag: row.physical_asset_tag || '',
+    new_model: row.model || '',
+    notes: '',
+  }
+  stackReplaceVisible.value = true
+}
+
+async function submitStackReplace() {
+  if (!stackReplaceForm.value.new_serial_number.trim()) {
+    ElMessage.warning('请输入新序列号。')
+    return
+  }
+  stackReplaceLoading.value = true
+  try {
+    await replaceStackMember(stackReplaceTarget.value.id, stackReplaceForm.value)
+    ElMessage.success('堆叠成员已更换。')
+    stackReplaceVisible.value = false
+    if (detail.value.id) await loadStackMembers(detail.value.id)
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '堆叠成员更换失败')
+  } finally {
+    stackReplaceLoading.value = false
+  }
 }
 
 async function saveTags() {
@@ -966,5 +1283,17 @@ onMounted(async () => {
 
 .netops-snmp-lldp-head {
   margin-top: 16px;
+}
+
+.netops-stack-hint {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.netops-stack-summary {
+  margin-top: 10px;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
 }
 </style>

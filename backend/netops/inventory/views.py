@@ -23,7 +23,7 @@ from .device_import import (
     credential_ids_found,
     prepare_import,
 )
-from . import discovery_ops, snmp_diagnostics
+from . import discovery_ops, snmp_diagnostics, stack_member_ops
 from .device_tools import (
     build_probe_result,
     icmp_probe,
@@ -528,6 +528,8 @@ class DeviceViewSet(NetopsServiceViewSet):
         'snmp_diagnostics': 'netops.device.view',
         'discover': 'netops.device.manage',
         'discover_batch': 'netops.device.manage',
+        'stack_members': 'netops.device.view',
+        'stack_members_reconcile': 'netops.device.manage',
         'import_devices': 'netops.device.manage',
         'import_template': 'netops.device.view',
         'import_jobs': 'netops.device.view',
@@ -968,6 +970,57 @@ class DeviceViewSet(NetopsServiceViewSet):
         )
         return Response(payload, status=status.HTTP_202_ACCEPTED)
 
+    @action(detail=True, methods=['get'], url_path='stack-members')
+    def stack_members(self, request, pk=None):
+        device = Device.objects.filter(pk=pk).first()
+        if not device:
+            raise NotFound('设备不存在。')
+        include_history = str(
+            request.query_params.get('include_history') or ''
+        ).strip().lower() in {'1', 'true', 'yes'}
+        try:
+            payload = stack_member_ops.list_members(
+                getattr(device, 'asset_id', None),
+                include_history=include_history,
+            )
+        except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+            raise translate_engine_exception(exc) from exc
+        return Response(payload)
+
+    @action(
+        detail=True, methods=['post'],
+        url_path='stack-members/reconcile',
+    )
+    def stack_members_reconcile(self, request, pk=None):
+        device = Device.objects.filter(pk=pk).first()
+        if not device:
+            raise NotFound('设备不存在。')
+        try:
+            payload = stack_member_ops.reconcile(getattr(device, 'asset_id', None))
+        except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+            raise translate_engine_exception(exc) from exc
+        mirror_event(
+            request,
+            action='netops.device.stack_members_reconcile',
+            title=f'堆叠成员 SNMP 对账 {device.hostname or device.id}',
+            summary=(
+                f"匹配 {payload.get('matched_count') or 0}，"
+                f"缺失 {payload.get('missing_count') or 0}，"
+                f"不一致 {payload.get('mismatch_count') or 0}"
+            ),
+            resource_type='netops.device',
+            resource_id=device.id,
+            resource_name=device.hostname,
+            metadata={
+                'asset_id': payload.get('asset_id'),
+                'matched_count': payload.get('matched_count'),
+                'missing_count': payload.get('missing_count'),
+                'mismatch_count': payload.get('mismatch_count'),
+                'unregistered_count': payload.get('unregistered_count'),
+            },
+        )
+        return Response(payload)
+
     @action(detail=True, methods=['get'])
     def interfaces(self, request, pk=None):
         if not Device.objects.filter(pk=pk).exists():
@@ -1019,6 +1072,94 @@ class DeviceViewSet(NetopsServiceViewSet):
             )
             return Response({'items': payload, 'total': len(payload)})
         return Response({'items': _device_tags(pk)})
+
+
+class StackMemberViewSet(NetopsServiceViewSet):
+    """堆叠成员导入与更换；成员列表与对账挂在设备详情下。"""
+
+    netops_module = 'inventory'
+    rbac_permissions = {
+        'import_preview': 'netops.device.manage',
+        'import_commit': 'netops.device.manage',
+        'replace': 'netops.device.manage',
+    }
+
+    @action(detail=False, methods=['post'], url_path='import/preview')
+    def import_preview(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        try:
+            payload = stack_member_ops.preview(data.get('rows'))
+        except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+            raise translate_engine_exception(exc) from exc
+        mirror_event(
+            request,
+            action='netops.stack_member.import_preview',
+            title=f"堆叠成员导入预览 {payload['summary']['total']} 行",
+            summary=(
+                f"冲突 {payload['summary']['conflict']} 行，"
+                f"可提交：{'是' if payload['can_commit'] else '否'}"
+            ),
+            resource_type='netops_stack_member_import',
+            metadata={
+                'summary': payload['summary'],
+                'can_commit': payload['can_commit'],
+            },
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['post'], url_path='import')
+    def import_commit(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        try:
+            payload = stack_member_ops.commit(
+                data.get('rows'),
+                request.user.get_username(),
+                self.netops_user(),
+            )
+        except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+            raise translate_engine_exception(exc) from exc
+        mirror_event(
+            request,
+            action='netops.stack_member.import_commit',
+            title=(
+                f"堆叠成员导入 新增 {payload['created']}、"
+                f"更新 {payload['updated']}、不变 {payload['unchanged']}"
+            ),
+            resource_type='netops_stack_member_import',
+            metadata={
+                'created': payload['created'],
+                'updated': payload['updated'],
+                'unchanged': payload['unchanged'],
+            },
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'])
+    def replace(self, request, pk=None):
+        data = request.data if isinstance(request.data, dict) else {}
+        try:
+            payload = stack_member_ops.replace(
+                pk,
+                data,
+                request.user.get_username(),
+                self.netops_user(),
+            )
+        except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+            raise translate_engine_exception(exc) from exc
+        new_member = payload.get('new_member') or {}
+        mirror_event(
+            request,
+            action='netops.stack_member.replace',
+            title=f"更换堆叠成员 {new_member.get('serial_number') or pk}",
+            resource_type='netops_stack_member',
+            resource_id=str(new_member.get('id') or pk),
+            metadata={
+                'asset_id': new_member.get('asset_id'),
+                'member_number': new_member.get('member_number'),
+                'status': new_member.get('status'),
+            },
+        )
+        return Response(payload)
 
 
 class TagViewSet(NetopsServiceViewSet):

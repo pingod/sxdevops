@@ -17,7 +17,9 @@ from netops.inventory.views import (
 class InventoryRouterTests(SimpleTestCase):
     def test_wave1_routes_are_registered(self):
         prefixes = {prefix for prefix, _viewset, _basename in router.registry}
-        self.assertEqual(prefixes, {'credentials', 'devices', 'tags'})
+        self.assertEqual(
+            prefixes, {'credentials', 'devices', 'stack-members', 'tags'},
+        )
 
 
 class PayloadWhitelistTests(SimpleTestCase):

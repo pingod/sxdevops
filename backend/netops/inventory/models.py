@@ -20,6 +20,7 @@ class Device(models.Model):
     role = models.CharField(max_length=64, blank=True, default='')
     site = models.CharField(max_length=128, blank=True, default='')
     site_id = models.CharField(max_length=64, blank=True, default='')
+    asset_id = models.CharField(max_length=64, null=True, blank=True)
     rack_id = models.CharField(max_length=64, blank=True, default='')
     device_type_id = models.CharField(max_length=64, blank=True, default='')
     device_category = models.CharField(max_length=32, blank=True, default='')
