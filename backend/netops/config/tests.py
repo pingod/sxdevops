@@ -87,6 +87,7 @@ class ConfigRoutesTests(SimpleTestCase):
             'snapshots', 'backup-runs', 'backup-policies',
             'config-diff', 'config-baselines', 'config-drift',
             'config-templates', 'config-search', 'textfsm-templates',
+            'compliance',
         })
 
 

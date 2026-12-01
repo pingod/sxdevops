@@ -295,10 +295,12 @@ def run_compliance_audit(
         ).fetchall()
         snapshot_map = {row["device_id"]: int(row["count"]) for row in snapshot_rows}
 
-        open_findings = conn.execute(
-            "SELECT * FROM compliance_findings WHERE status != 'resolved'"
+        # Include resolved rows: a finding that fails again must reopen its
+        # existing row instead of inserting a duplicate fingerprint.
+        existing_rows = conn.execute(
+            "SELECT * FROM compliance_findings"
         ).fetchall()
-        existing_map = {row["fingerprint"]: dict(row) for row in open_findings}
+        existing_map = {row["fingerprint"]: dict(row) for row in existing_rows}
 
         now = utc_now_iso()
         active_fingerprints: set[str] = set()
@@ -328,7 +330,11 @@ def run_compliance_audit(
 
                 existing = existing_map.get(fingerprint)
                 if existing:
-                    new_status = existing.get("status") if existing.get("status") == "accepted" else "open"
+                    skipped = {"accepted", "accepted_risk"}
+                    new_status = (
+                        existing.get("status")
+                        if existing.get("status") in skipped else "open"
+                    )
                     conn.execute(
                         '''
                         UPDATE compliance_findings
@@ -386,6 +392,8 @@ def run_compliance_audit(
 
         target_device_ids = {d["id"] for d in device_rows}
         for fingerprint, finding in existing_map.items():
+            if finding.get("status") == "resolved":
+                continue
             if finding.get("device_id") not in target_device_ids:
                 continue
             if fingerprint in active_fingerprints:

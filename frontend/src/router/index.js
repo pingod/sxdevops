@@ -506,6 +506,12 @@ const routes = [
         meta: { title: 'TextFSM 模板', icon: 'Document', permission: 'netops.config.view' },
       },
       {
+        path: 'netops/compliance',
+        name: 'NetopsCompliance',
+        component: () => import('@/views/netops/NetopsCompliance.vue'),
+        meta: { title: '配置合规', icon: 'CircleCheck', permission: 'netops.config.view' },
+      },
+      {
         path: 'netops/monitoring',
         name: 'NetopsMonitoring',
         component: () => import('@/views/netops/NetopsMonitoring.vue'),

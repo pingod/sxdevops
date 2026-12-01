@@ -2,6 +2,7 @@
 from django.urls import path
 from rest_framework.routers import DefaultRouter
 
+from .compliance_views import ComplianceViewSet
 from .views import (
     ConfigBackupPolicyViewSet,
     ConfigBackupRunViewSet,
@@ -30,6 +31,7 @@ router.register('config-drift', ConfigDriftViewSet, basename='netops-config-drif
 router.register('config-templates', ConfigTemplateViewSet, basename='netops-config-template')
 router.register('config-search', ConfigSearchViewSet, basename='netops-config-search')
 router.register('textfsm-templates', TextfsmTemplateViewSet, basename='netops-textfsm-template')
+router.register('compliance', ComplianceViewSet, basename='netops-compliance')
 
 urlpatterns = [
     path('run-now/', ConfigRunNowView.as_view(), name='netops-config-run-now'),

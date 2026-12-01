@@ -285,6 +285,7 @@ const menuItems = [
       { path: '/netops/config/templates', visibilityKey: 'netops.templates', title: '配置模板', icon: 'Tickets', permission: 'netops.config.view' },
       { path: '/netops/config/search', visibilityKey: 'netops.search', title: '配置搜索', icon: 'Search', permission: 'netops.config.view' },
       { path: '/netops/config/textfsm', visibilityKey: 'netops.textfsm', title: 'TextFSM 模板', icon: 'Document', permission: 'netops.config.view' },
+      { path: '/netops/compliance', visibilityKey: 'netops.compliance', title: '配置合规', icon: 'CircleCheck', permission: 'netops.config.view' },
       { path: '/netops/monitoring', visibilityKey: 'netops.monitoring', title: '监控总览', icon: 'Odometer', permission: 'netops.monitoring.view' },
       { path: '/netops/alerts', visibilityKey: 'netops.alerts', title: '告警中心', icon: 'BellFilled', permission: 'netops.alert.view' },
       { path: '/netops/incidents', visibilityKey: 'netops.incidents', title: '故障事件', icon: 'WarningFilled', permission: 'netops.incident.view' },

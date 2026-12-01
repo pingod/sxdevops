@@ -96,6 +96,13 @@ export const getDriftDeviceDiff = (deviceId, params = {}) => request.get(`/netop
 export const setDriftDeviceBaseline = (deviceId, data) => request.put(`/netops/config-drift/devices/${deviceId}/baseline/`, data)
 export const clearDriftDeviceBaseline = (deviceId) => request.delete(`/netops/config-drift/devices/${deviceId}/baseline/`)
 
+export const getComplianceOverview = () => request.get('/netops/compliance/overview/')
+export const listComplianceRules = () => request.get('/netops/compliance/rules/')
+export const listComplianceFindings = (params = {}) => request.get('/netops/compliance/findings/', { params })
+export const getComplianceFinding = (id) => request.get(`/netops/compliance/findings/${id}/`)
+export const updateComplianceFinding = (id, data) => request.put(`/netops/compliance/findings/${id}/`, data)
+export const runComplianceAudit = (data = {}) => request.post('/netops/compliance/run/', data)
+
 export const listConfigTemplates = (params = {}) => request.get('/netops/config-templates/', { params })
 export const getConfigTemplate = (id) => request.get(`/netops/config-templates/${id}/`)
 export const createConfigTemplate = (data) => request.post('/netops/config-templates/', data)
