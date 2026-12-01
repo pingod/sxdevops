@@ -6,7 +6,8 @@ from unittest.mock import patch
 
 from cryptography.fernet import Fernet
 from django.contrib.auth import get_user_model
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
+from django.urls import reverse
 from rest_framework.test import APIClient
 
 from eventwall.models import EventRecord
@@ -615,6 +616,94 @@ class CadDesignerHostingTests(TestCase):
     def test_path_traversal_is_rejected(self):
         response = self.client.get('/dc-designer-app/../backend/manage.py')
         self.assertEqual(response.status_code, 404)
+
+
+class TwinObjectParseTests(SimpleTestCase):
+    def test_parses_device_objects_and_skips_structure(self):
+        from . import objects as twin_objects
+
+        payload = self._parse(twin_objects)
+        self.assertEqual(payload['summary']['total'], 2)
+        self.assertEqual(payload['summary']['by_type'], {'cabinet': 1, 'ups': 1})
+        self.assertEqual([item['name'] for item in payload['items']], ['A01', 'UPS-1'])
+        self.assertEqual(payload['items'][0]['monitor_device_ids'], [3, 7])
+
+    def test_monitor_ids_drop_non_integers_and_duplicates(self):
+        from . import objects as twin_objects
+
+        content = json.dumps({'objects': [{
+            'id': 'cab-1', 'type': 'cabinet',
+            'props': {'name': 'A01', 'monitor': {'deviceIds': [2, 2, True, '3', 5]}},
+        }]}, ensure_ascii=False)
+        payload = twin_objects.parse_objects(content)
+        self.assertEqual(payload['items'][0]['monitor_device_ids'], [2, 5])
+        self.assertEqual(payload['summary']['monitor_device_count'], 2)
+
+    def test_numeric_fields_are_rounded_and_invalid_values_ignored(self):
+        from . import objects as twin_objects
+
+        content = json.dumps({'objects': [{
+            'id': 'cab-1', 'type': 'cabinet', 'x': 1000.456, 'rotation': '90',
+            'props': {'w': 600, 'h': True, 'u': 42},
+        }]}, ensure_ascii=False)
+        item = twin_objects.parse_objects(content)['items'][0]
+        self.assertEqual(item['x'], 1000.46)
+        self.assertIsNone(item['rotation'])
+        self.assertIsNone(item['height'])
+        self.assertEqual(item['u_capacity'], 42)
+
+    def test_broken_json_and_wrong_root_raise(self):
+        from . import objects as twin_objects
+
+        with self.assertRaisesRegex(ValueError, '无法解析'):
+            twin_objects.parse_objects('{not json')
+        with self.assertRaisesRegex(ValueError, '根节点'):
+            twin_objects.parse_objects('[]')
+        payload = twin_objects.parse_objects(json.dumps({'objects': 'nope'}))
+        self.assertEqual(payload['summary']['total'], 0)
+
+    def test_csv_has_bom_and_headers(self):
+        from . import objects as twin_objects
+
+        payload = self._parse(twin_objects)
+        text = twin_objects.render_csv(payload)
+        self.assertTrue(text.startswith('\ufeff'))
+        self.assertIn('对象ID,类型,名称', text)
+        self.assertIn('A01', text)
+        self.assertIn('3 7', text)
+
+    def test_objects_actions_require_twin_view(self):
+        from .views import TwinProjectViewSet
+
+        self.assertEqual(TwinProjectViewSet.rbac_permissions['objects'], ('datacenter.twin.view',))
+        self.assertEqual(
+            TwinProjectViewSet.rbac_permissions['objects_export'],
+            ('datacenter.twin.view',),
+        )
+
+    def test_object_routes_are_reversible(self):
+        self.assertEqual(
+            reverse('twin-project-objects', kwargs={'pk': 1}),
+            '/api/datacenter/twin/projects/1/objects/',
+        )
+        self.assertEqual(
+            reverse('twin-project-objects-export', kwargs={'pk': 1}),
+            '/api/datacenter/twin/projects/1/objects/export/',
+        )
+
+    def _parse(self, twin_objects):
+        content = json.dumps({
+            'name': '机房-A',
+            'objects': [
+                {'id': 'wall-1', 'type': 'wall', 'x1': 0, 'y1': 0, 'x2': 6000, 'y2': 0},
+                {'id': 'cab-1', 'type': 'cabinet', 'x': 1000, 'y': 1200, 'rotation': 0,
+                 'props': {'name': 'A01', 'w': 600, 'd': 1200, 'h': 2000, 'u': 42,
+                           'monitor': {'deviceIds': [7, 3]}}},
+                {'id': 'ups-1', 'type': 'ups', 'x': 2000, 'y': 1200,
+                 'props': {'w': 600, 'd': 1200, 'h': 2000}},
+            ],
+        }, ensure_ascii=False)
+        return twin_objects.parse_objects(content)
 
 
 def json_upload_text(text, filename='room.json'):

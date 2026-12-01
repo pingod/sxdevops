@@ -45,6 +45,7 @@
           <span v-if="liveStamp" class="twin-live-chip" :class="{ 'is-error': liveError }">
             {{ liveError ? '监控状态获取失败' : `监控更新于 ${liveStamp}` }}
           </span>
+          <el-button :icon="List" :disabled="!selected || loading" @click="openObjectsDialog">设备清单</el-button>
           <el-button v-if="canManage" :icon="EditPen" @click="$router.push('/datacenter/twin-design')">设计</el-button>
           <el-button v-if="canManage" type="primary" :icon="Upload" @click="openUploadDialog">上传项目</el-button>
           <el-button v-if="canManage" :icon="Delete" :disabled="!selected || loading" @click="removeProject">删除</el-button>
@@ -81,6 +82,64 @@
         </div>
       </div>
     </section>
+
+    <el-dialog
+      v-model="objectsDialog"
+      :title="`设备清单 · ${selected?.name || ''}`"
+      width="980px"
+      top="6vh"
+      append-to-body
+      class="workbench-edit-dialog"
+    >
+      <div v-loading="objectsLoading" class="twin-objects">
+        <div class="twin-objects-summary">
+          <span>共 {{ objectsData?.summary?.total || 0 }} 个设备对象</span>
+          <el-tag
+            v-for="(count, key) in objectsData?.summary?.by_type || {}"
+            :key="key"
+            size="small"
+            type="info"
+          >{{ objectTypeLabel(key) }} {{ count }}</el-tag>
+          <span class="twin-objects-meta">
+            监控绑定 {{ objectsData?.summary?.monitored || 0 }} 个 ·
+            {{ objectsData?.summary?.monitor_device_count || 0 }} 台设备
+          </span>
+        </div>
+        <el-table :data="objectsData?.items || []" size="small" stripe max-height="440">
+          <el-table-column prop="name" label="名称" min-width="150" />
+          <el-table-column prop="type_label" label="类型" width="90" />
+          <el-table-column label="坐标 X / Y" width="150">
+            <template #default="{ row }">{{ formatCoord(row.x) }} / {{ formatCoord(row.y) }}</template>
+          </el-table-column>
+          <el-table-column label="尺寸 W × D × H" min-width="170">
+            <template #default="{ row }">
+              {{ [row.width, row.depth, row.height].map(formatCoord).join(' × ') }}
+            </template>
+          </el-table-column>
+          <el-table-column label="U 数" width="70">
+            <template #default="{ row }">{{ row.u_capacity ?? '-' }}</template>
+          </el-table-column>
+          <el-table-column label="监控绑定" min-width="150">
+            <template #default="{ row }">
+              <el-tag v-if="row.monitor_device_ids.length" size="small" type="success">
+                {{ row.monitor_device_ids.join(', ') }}
+              </el-tag>
+              <span v-else class="twin-objects-meta">未绑定</span>
+            </template>
+          </el-table-column>
+          <template #empty><el-empty description="项目里没有设备对象" :image-size="60" /></template>
+        </el-table>
+      </div>
+      <template #footer>
+        <el-button @click="objectsDialog = false">关闭</el-button>
+        <el-button
+          type="primary"
+          :loading="objectsExporting"
+          :disabled="!objectsData?.items?.length"
+          @click="downloadObjects"
+        >导出 CSV</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog
       v-model="uploadDialog"
@@ -120,15 +179,17 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Box, Delete, EditPen, FolderOpened, Link, RefreshRight, Search, Upload } from '@element-plus/icons-vue'
+import { Box, Delete, EditPen, FolderOpened, Link, List, RefreshRight, Search, Upload } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { theme, THEME_CHANGE_EVENT } from '@/theme'
 import { useTwinProjects } from '@/composables/useTwinProjects'
 import {
   deleteTwinProject,
+  exportTwinObjects,
   fetchTwinProjectContent,
   getTwinLive,
   getTwinViewerStatus,
+  listTwinObjects,
   uploadTwinProject,
 } from '@/api/modules/datacenter'
 
@@ -163,6 +224,23 @@ let blobUrls = []
 let activeBlobUrl = ''
 let liveTimer = null
 let searchTimer = null
+
+const objectsDialog = ref(false)
+const objectsLoading = ref(false)
+const objectsExporting = ref(false)
+const objectsData = ref(null)
+
+const OBJECT_TYPE_LABELS = {
+  cabinet: '机柜',
+  pdu: 'PDU',
+  ups: 'UPS',
+  battery: '蓄电池',
+  ac: '空调',
+  vent: '风口',
+  tray: '桥架',
+  aisle: '通道',
+  extinguisher: '灭火器',
+}
 
 const uploadDialog = ref(false)
 const uploadFile = ref(null)
@@ -318,6 +396,52 @@ async function openProject(id) {
     frameSrc.value = ''
   } finally {
     loading.value = false
+  }
+}
+
+function objectTypeLabel(key) {
+  return OBJECT_TYPE_LABELS[key] || key
+}
+
+function formatCoord(value) {
+  if (value === null || value === undefined || value === '') return '—'
+  const number = Number(value)
+  return Number.isFinite(number) ? String(number) : '—'
+}
+
+async function openObjectsDialog() {
+  if (!selectedId.value) return
+  objectsDialog.value = true
+  objectsLoading.value = true
+  objectsData.value = null
+  try {
+    objectsData.value = await listTwinObjects(selectedId.value)
+  } catch (error) {
+    objectsDialog.value = false
+    ElMessage.error(error?.response?.data?.detail || error?.message || '设备清单解析失败')
+  } finally {
+    objectsLoading.value = false
+  }
+}
+
+async function downloadObjects() {
+  if (!selectedId.value) return
+  objectsExporting.value = true
+  try {
+    const blob = await exportTwinObjects(selectedId.value)
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${selected.value?.name || 'twin'}-设备清单.csv`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    ElMessage.success('设备清单已开始下载')
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || error?.message || '导出失败')
+  } finally {
+    objectsExporting.value = false
   }
 }
 
@@ -732,6 +856,20 @@ onBeforeUnmount(() => {
 }
 
 .twin-file-hint {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.twin-objects-summary {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 13px;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.twin-objects-meta {
   color: #64748b;
   font-size: 12px;
 }

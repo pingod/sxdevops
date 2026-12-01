@@ -15,6 +15,11 @@ export const fetchTwinProjectContent = (id) => request.get(`/datacenter/twin/pro
 
 /** 机柜实时状态（服务端聚合，前端只按状态着色）。 */
 export const getTwinLive = (id) => request.get(`/datacenter/twin/projects/${id}/live/`)
+/** 设备/设施对象清单（不含墙体等结构件）。 */
+export const listTwinObjects = (id) => request.get(`/datacenter/twin/projects/${id}/objects/`)
+export const exportTwinObjects = (id) => request.get(
+  `/datacenter/twin/projects/${id}/objects/export/`, { responseType: 'blob' },
+)
 /** 设计器绑定下拉：只含 id/name/location/status。 */
 export const listTwinMonitorTargets = () => request.get('/datacenter/twin/monitor-targets/')
 export const listTwinVersions = (id) => request.get(`/datacenter/twin/projects/${id}/versions/`)

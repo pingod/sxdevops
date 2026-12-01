@@ -6,6 +6,7 @@
 """
 import mimetypes
 from pathlib import Path
+from urllib.parse import quote
 
 from django.db import IntegrityError, transaction
 from django.http import FileResponse, Http404, HttpResponse
@@ -21,6 +22,7 @@ from eventwall.services import record_event
 from rbac.permissions import RBACPermissionMixin, build_rbac_permission
 
 from . import live
+from . import objects as twin_objects
 from .models import TwinProject, TwinProjectSnapshot
 from .serializers import (
     MAX_PROJECT_BYTES, TwinMetaUpdateSerializer, TwinProjectSerializer,
@@ -105,6 +107,8 @@ class TwinProjectViewSet(RBACPermissionMixin, viewsets.ModelViewSet):
         'list': ('datacenter.twin.view',),
         'retrieve': ('datacenter.twin.view',),
         'content': ('datacenter.twin.view',),
+        'objects': ('datacenter.twin.view',),
+        'objects_export': ('datacenter.twin.view',),
         'versions': ('datacenter.twin.view',),
         'version_content': ('datacenter.twin.view',),
         'live': ('datacenter.twin.view',),
@@ -185,6 +189,45 @@ class TwinProjectViewSet(RBACPermissionMixin, viewsets.ModelViewSet):
         """原样返回项目 JSON；前端取到后转 Blob URL 交给 iframe，令牌不出前端。"""
         project = self.get_object()
         response = HttpResponse(project.content, content_type='application/json; charset=utf-8')
+        response['Cache-Control'] = 'no-store'
+        response['X-Content-Type-Options'] = 'nosniff'
+        return response
+
+    @action(detail=True, methods=['get'])
+    def objects(self, request, pk=None):
+        """解析项目 JSON 中的设备/设施对象，返回清单与按类型汇总。
+
+        只读：不改项目内容、不递增版本。结构件（墙/柱/梁/门窗）不在清单内。
+        """
+        project = self.get_object()
+        try:
+            payload = twin_objects.parse_objects(project.content)
+        except ValueError as exc:
+            raise ValidationError({'detail': str(exc)}) from exc
+        payload['project'] = {
+            'id': project.pk,
+            'name': project.name,
+            'version': project.version,
+            'object_count': project.object_count,
+        }
+        return Response(payload)
+
+    @action(detail=True, methods=['get'], url_path='objects/export')
+    def objects_export(self, request, pk=None):
+        """把设备清单导出为 CSV（UTF-8 BOM），供 Excel 与台账核对使用。"""
+        project = self.get_object()
+        try:
+            payload = twin_objects.parse_objects(project.content)
+        except ValueError as exc:
+            raise ValidationError({'detail': str(exc)}) from exc
+        response = HttpResponse(
+            twin_objects.render_csv(payload),
+            content_type='text/csv; charset=utf-8',
+        )
+        filename = f'{project.name}-设备清单.csv'
+        response['Content-Disposition'] = (
+            f"attachment; filename=twin-objects.csv; filename*=UTF-8''{quote(filename)}"
+        )
         response['Cache-Control'] = 'no-store'
         response['X-Content-Type-Options'] = 'nosniff'
         return response
