@@ -90,6 +90,7 @@
             </div>
             <div class="workbench-card-actions">
               <el-button @click="openRackHall()">三维编排</el-button>
+              <el-button v-if="canManage" @click="openRackBatchDialog()">批量新建</el-button>
               <el-button v-if="canManage" type="primary" @click="openRackDialog()">新建机架</el-button>
             </div>
           </div>
@@ -497,6 +498,62 @@
       <template #footer>
         <el-button @click="rackDialog.visible = false">取消</el-button>
         <el-button type="primary" :loading="rackDialog.saving" @click="saveRack">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="rackBatchDialog.visible" title="批量新建机架" width="960px">
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        title="单次最多 50 个机架，任一行失败整体回滚"
+        description="可先勾选「仅校验」确认站点、U 数与类型可用，再取消勾选正式创建。"
+        style="margin-bottom: 12px"
+      />
+      <el-table :data="rackBatchDialog.rows" size="small" stripe>
+        <el-table-column label="名称" min-width="130">
+          <template #default="{ row }"><el-input v-model="row.name" placeholder="必填" /></template>
+        </el-table-column>
+        <el-table-column label="站点" min-width="150">
+          <template #default="{ row }">
+            <el-select v-model="row.site_id" filterable style="width: 100%" placeholder="必填">
+              <el-option v-for="item in sites" :key="item.id" :label="item.site_name" :value="item.id" />
+            </el-select>
+          </template>
+        </el-table-column>
+        <el-table-column label="机架类型" min-width="140">
+          <template #default="{ row }">
+            <el-select v-model="row.rack_type_id" filterable clearable style="width: 100%" placeholder="可选">
+              <el-option v-for="item in rackTypes" :key="item.id" :label="item.name" :value="item.id" />
+            </el-select>
+          </template>
+        </el-table-column>
+        <el-table-column label="楼层" width="90">
+          <template #default="{ row }"><el-input v-model="row.floor" /></template>
+        </el-table-column>
+        <el-table-column label="机房" width="100">
+          <template #default="{ row }"><el-input v-model="row.room" /></template>
+        </el-table-column>
+        <el-table-column label="列" width="80">
+          <template #default="{ row }"><el-input v-model="row.row" /></template>
+        </el-table-column>
+        <el-table-column label="U 数" width="100">
+          <template #default="{ row }"><el-input-number v-model="row.total_u" :min="1" :max="100" controls-position="right" style="width: 100%" /></template>
+        </el-table-column>
+        <el-table-column label="功率" width="110">
+          <template #default="{ row }"><el-input-number v-model="row.power_capacity_watts" :min="0" :step="500" controls-position="right" style="width: 100%" /></template>
+        </el-table-column>
+        <el-table-column label="" width="60">
+          <template #default="{ $index }">
+            <el-button link type="danger" :disabled="rackBatchDialog.rows.length <= 1" @click="rackBatchDialog.rows.splice($index, 1)">移除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-button link type="primary" style="margin-top: 8px" @click="addRackBatchRow">+ 添加一行</el-button>
+      <template #footer>
+        <el-checkbox v-model="rackBatchDialog.dryRun" style="margin-right: 12px">仅校验（不落库）</el-checkbox>
+        <el-button @click="rackBatchDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="rackBatchDialog.saving" @click="submitRackBatch">执行</el-button>
       </template>
     </el-dialog>
 
@@ -983,6 +1040,7 @@ import { OfficeBuilding } from '@element-plus/icons-vue'
 import {
   auditRackQuality,
   auditRackQualityByRack,
+  batchCreateCmdbRacks,
   batchRackDevices,
   createCmdbDeviceType,
   createCmdbRack,
@@ -1084,6 +1142,7 @@ const qualityDialog = reactive({ visible: false, saving: false, row: null, note:
 
 const siteDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const rackDialog = reactive({ visible: false, id: '', saving: false, form: {} })
+const rackBatchDialog = reactive({ visible: false, saving: false, dryRun: false, rows: [] })
 const vlanDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const bindingDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const vrfDialog = reactive({ visible: false, id: '', saving: false, form: {} })
@@ -1537,6 +1596,61 @@ async function removeRack(row) {
     await Promise.all([loadRacks(), loadStats()])
   } catch (error) {
     ElMessage.error(errorMessage(error, '删除机架失败'))
+  }
+}
+
+function newRackBatchRow() {
+  return {
+    name: '',
+    site_id: sites.value[0]?.id || '',
+    rack_type_id: '',
+    floor: '',
+    room: '',
+    row: '',
+    total_u: 42,
+    power_capacity_watts: 0,
+  }
+}
+
+function openRackBatchDialog() {
+  if (!loaded.rackTypes) loadRackTypes()
+  rackBatchDialog.rows = [newRackBatchRow()]
+  rackBatchDialog.dryRun = false
+  rackBatchDialog.visible = true
+}
+
+function addRackBatchRow() {
+  if (rackBatchDialog.rows.length >= 50) {
+    return ElMessage.warning('单次最多 50 个机架')
+  }
+  rackBatchDialog.rows.push(newRackBatchRow())
+}
+
+async function submitRackBatch() {
+  if (!rackBatchDialog.rows.length) return ElMessage.warning('请至少添加一行机架')
+  for (let index = 0; index < rackBatchDialog.rows.length; index += 1) {
+    const row = rackBatchDialog.rows[index]
+    if (!row.name) return ElMessage.warning(`第 ${index + 1} 行请填写机架名称`)
+    if (!row.site_id) return ElMessage.warning(`第 ${index + 1} 行请选择所属站点`)
+  }
+  rackBatchDialog.saving = true
+  try {
+    const data = await batchCreateCmdbRacks({
+      items: rackBatchDialog.rows,
+      dry_run: rackBatchDialog.dryRun,
+    })
+    const count = data?.items?.length || 0
+    ElMessage.success(
+      rackBatchDialog.dryRun ? `校验通过 ${count} 个机架（未落库）` : `已创建 ${count} 个机架`,
+    )
+    rackBatchDialog.visible = false
+    if (!rackBatchDialog.dryRun) {
+      await Promise.all([loadRacks(), loadStats()])
+    }
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '批量创建机架失败'))
+  } finally {
+    rackBatchDialog.saving = false
   }
 }
 

@@ -305,6 +305,7 @@ export const getCmdbRackLayout = (id) => request.get(`/netops/cmdb-racks/${id}/l
 export const getCmdbRacksHall = (params = {}) => request.get('/netops/cmdb-racks/hall/', { params })
 export const getCmdbRackStats = () => request.get('/netops/cmdb-racks/stats/')
 export const createCmdbRack = (data) => request.post('/netops/cmdb-racks/', data)
+export const batchCreateCmdbRacks = (data) => request.post('/netops/cmdb-racks/batch/', data)
 export const updateCmdbRack = (id, data) => request.put(`/netops/cmdb-racks/${id}/`, data)
 export const deleteCmdbRack = (id) => request.delete(`/netops/cmdb-racks/${id}/`)
 export const listCmdbRackTypes = (params = {}) => request.get('/netops/cmdb-rack-types/', { params })

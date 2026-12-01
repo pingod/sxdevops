@@ -11,7 +11,12 @@ from netops.engine.services import (
     rack_service,
 )
 
-from .services import RACK_DEVICE_CREATE_FIELDS, RACK_DEVICE_UPDATE_FIELDS
+from .services import (
+    RACK_DEVICE_CREATE_FIELDS,
+    RACK_DEVICE_UPDATE_FIELDS,
+    RACK_FIELDS,
+    as_bool,
+)
 
 BATCH_ACTIONS = ('install', 'move', 'uninstall')
 BATCH_MAX_ITEMS = 100
@@ -250,3 +255,158 @@ def hall_layout(conn, *, rack_ids=None, site_id='', room='', q=''):
         'limit': HALL_MAX_RACKS,
         'truncated': total > len(layouts),
     }
+
+
+# ── 机架批量创建 ─────────────────────────────────────────
+
+RACK_BATCH_MAX_ITEMS = 50
+
+RACK_BATCH_LABELS = {
+    'name': '机架名称',
+    'site_id': '所属站点',
+    'datacenter': '数据中心',
+    'floor': '楼层',
+    'room': '机房',
+    'row': '列',
+    'rack_code': '机架编码',
+    'total_u': 'U 数',
+    'description': '描述',
+    'status': '状态',
+    'power_capacity_watts': '功率上限',
+    'placement_strategy': '放置策略',
+    'rack_type_id': '机架类型',
+    'width_mm': '宽度',
+    'depth_mm': '深度',
+    'allow_front_rear_mount': '前后挂载',
+    'mount_policy': '挂载策略',
+}
+
+RACK_BATCH_TEXT_LIMITS = {
+    'name': 160,
+    'site_id': 128,
+    'datacenter': 128,
+    'floor': 64,
+    'room': 64,
+    'row': 64,
+    'rack_code': 64,
+    'description': 500,
+    'status': 32,
+    'placement_strategy': 32,
+    'rack_type_id': 128,
+    'mount_policy': 32,
+}
+
+RACK_BATCH_INT_RANGES = {
+    'total_u': (1, 100),
+    'power_capacity_watts': (0, 10000000),
+    'width_mm': (100, 2000),
+    'depth_mm': (100, 3000),
+}
+
+RACK_BATCH_MOUNT_POLICIES = ('front_only', 'front_rear', 'full_depth')
+
+
+def _batch_text(value, label, *, required=False, limit=128):
+    text = str(value or '').strip()
+    if required and not text:
+        raise ValueError(f'{label}不能为空')
+    if len(text) > limit:
+        raise ValueError(f'{label}不能超过 {limit} 个字符')
+    return text
+
+
+def _batch_int(value, label, minimum, maximum):
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise ValueError(f'{label}必须是整数')
+    if number < minimum or number > maximum:
+        raise ValueError(f'{label}必须在 {minimum}-{maximum} 之间')
+    return number
+
+
+def normalize_rack_batch_items(data):
+    """按机架创建字段白名单整理批量请求；只保留显式提供的字段。"""
+    if not isinstance(data, dict):
+        raise ValueError('请求体必须是对象')
+    raw_items = data.get('items')
+    if not isinstance(raw_items, list) or not raw_items:
+        raise ValueError('items 必须是非空数组')
+    if len(raw_items) > RACK_BATCH_MAX_ITEMS:
+        raise ValueError(f'单次最多创建 {RACK_BATCH_MAX_ITEMS} 个机架')
+
+    normalized = []
+    for index, raw in enumerate(raw_items, 1):
+        if not isinstance(raw, dict):
+            raise ValueError(f'第 {index} 条不是对象')
+        item = {
+            'name': _batch_text(
+                raw.get('name'), RACK_BATCH_LABELS['name'],
+                required=True, limit=RACK_BATCH_TEXT_LIMITS['name'],
+            ),
+            'site_id': _batch_text(
+                raw.get('site_id'), RACK_BATCH_LABELS['site_id'],
+                required=True, limit=RACK_BATCH_TEXT_LIMITS['site_id'],
+            ),
+        }
+        for key in RACK_FIELDS:
+            if key in ('name', 'site_id') or key not in raw:
+                continue
+            value = raw[key]
+            if key in RACK_BATCH_TEXT_LIMITS:
+                item[key] = _batch_text(
+                    value, RACK_BATCH_LABELS.get(key, key),
+                    limit=RACK_BATCH_TEXT_LIMITS[key],
+                )
+            elif key in RACK_BATCH_INT_RANGES:
+                if value in (None, ''):
+                    continue
+                minimum, maximum = RACK_BATCH_INT_RANGES[key]
+                item[key] = _batch_int(
+                    value, RACK_BATCH_LABELS.get(key, key), minimum, maximum,
+                )
+            elif key == 'allow_front_rear_mount':
+                item[key] = as_bool(value, True)
+
+        mount_policy = item.get('mount_policy')
+        if mount_policy and mount_policy not in RACK_BATCH_MOUNT_POLICIES:
+            raise ValueError(
+                f'第 {index} 条挂载策略仅支持 front_only、front_rear 或 full_depth'
+            )
+        normalized.append(item)
+    return normalized
+
+
+def create_rack_batch(conn, items, *, dry_run=False):
+    """单事务创建机架；任一行失败整体回滚，返回逐行结果。"""
+    created = []
+    index = 0
+    try:
+        conn.execute('BEGIN')
+        for index, payload in enumerate(items, 1):
+            rack = rack_service.create_rack(conn, commit=False, **payload)
+            created.append({
+                'index': index,
+                'id': str(rack.get('id') or ''),
+                'name': str(rack.get('name') or ''),
+                'rack_code': str(rack.get('rack_code') or ''),
+                'site_id': str(rack.get('site_id') or ''),
+                'total_u': rack.get('total_u'),
+            })
+    except Exception as exc:
+        conn.rollback()
+        raise RackBatchError(
+            f'第 {index} 个机架创建失败：{exc}' if index else str(exc),
+            items=[{
+                'index': index,
+                'error': 'RACK_CREATE_FAILED',
+                'message': str(exc),
+            }],
+            status_code=409 if getattr(exc, 'status_code', None) == 409 else 400,
+        ) from exc
+
+    if dry_run:
+        conn.rollback()
+        return {'dry_run': True, 'items': created}
+    conn.commit()
+    return {'dry_run': False, 'items': created}

@@ -220,6 +220,7 @@ class RackViewSet(NetopsServiceViewSet):
         'stats': 'netops.cmdb.view',
         'quality_issues': 'netops.cmdb.view',
         'audit_quality': 'netops.cmdb.manage',
+        'batch_create': 'netops.cmdb.manage',
         'create': 'netops.cmdb.manage',
         'update': 'netops.cmdb.manage',
         'partial_update': 'netops.cmdb.manage',
@@ -299,6 +300,37 @@ class RackViewSet(NetopsServiceViewSet):
             },
         )
         return Response(payload)
+
+    @action(detail=False, methods=['post'], url_path='batch', url_name='batch')
+    def batch_create(self, request):
+        dry_run = helpers.as_bool(request.data.get('dry_run'))
+        try:
+            items = rack_ops_service.normalize_rack_batch_items(request.data or {})
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        try:
+            with engine_connection() as conn:
+                payload = rack_ops_service.create_rack_batch(
+                    conn, items, dry_run=dry_run,
+                )
+        except rack_ops_service.RackBatchError as exc:
+            detail = {'detail': str(exc), 'errors': exc.items}
+            if exc.status_code == 409:
+                raise NetopsConflict(detail) from exc
+            raise ValidationError(detail) from exc
+        mirror_event(
+            request, action='netops.cmdb.rack.batch', title='批量创建机架',
+            summary=f"创建 {len(payload.get('items') or [])} 个机架，dry_run={dry_run}",
+            resource_type='rack',
+            metadata={
+                'dry_run': dry_run,
+                'count': len(payload.get('items') or []),
+            },
+        )
+        return Response(
+            payload,
+            status=status.HTTP_200_OK if dry_run else status.HTTP_201_CREATED,
+        )
 
     def create(self, request):
         payload = helpers.payload_fields(request.data, helpers.RACK_FIELDS)
