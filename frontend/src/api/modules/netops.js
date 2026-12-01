@@ -260,6 +260,12 @@ export const approvePlaybookVersion = (versionId) => request.post(`/netops/autom
 export const publishPlaybookVersion = (versionId) => request.post(`/netops/automation/playbook-versions/${versionId}/publish/`)
 export const rollbackPlaybookVersion = (playbookId, versionId) => request.post(`/netops/automation/playbooks/${playbookId}/rollback/`, { version_id: versionId })
 
+// Wave 5：Playbook 实时执行
+export const listPlaybookExecutions = (params = {}) => request.get('/netops/automation/playbook-executions/', { params })
+export const getPlaybookExecution = (id) => request.get(`/netops/automation/playbook-executions/${id}/`)
+export const createPlaybookExecution = (data) => request.post('/netops/automation/playbook-executions/', data)
+export const cancelPlaybookExecution = (id) => request.post(`/netops/automation/playbook-executions/${id}/cancel/`)
+
 // Wave 7：PAM JIT 临时授权
 export const listPamJitGrants = (params = {}) => request.get('/netops/pam/jit-grants/', { params })
 export const getPamJitGrant = (id) => request.get(`/netops/pam/jit-grants/${id}/`)

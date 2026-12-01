@@ -85,10 +85,19 @@
         <el-table-column label="更新时间" width="170">
           <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="170" fixed="right">
+        <el-table-column label="操作" width="230" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openVersions(row)">版本列表</el-button>
             <el-button v-if="canManage" link type="primary" size="small" @click="openCreate(row)">新建版本</el-button>
+            <el-button
+              v-if="canExecute && row.published_version_id"
+              link
+              type="success"
+              size="small"
+              @click="openRun(row)"
+            >
+              执行
+            </el-button>
           </template>
         </el-table-column>
         <template #empty><el-empty description="暂无 Playbook 版本" :image-size="80" /></template>
@@ -96,6 +105,86 @@
 
       <div class="netops-pagination">
         <el-pagination v-model:current-page="filters.page" v-model:page-size="filters.page_size" :total="total" :page-sizes="[10, 20, 50, 100]" layout="total, sizes, prev, pager, next" @current-change="load" @size-change="applyFilters" />
+      </div>
+    </div>
+
+    <div class="workbench-card release-content-card playbook-executions-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
+          <span class="toolbar-title">执行记录</span>
+          <span class="toolbar-desc">命令输出实时回传，完整结果加密保存；执行需要单独的 Playbook 执行权限。</span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-select
+            v-model="executionFilters.status"
+            clearable
+            placeholder="全部状态"
+            size="small"
+            style="width: 130px"
+            @change="applyExecutionFilters"
+          >
+            <el-option v-for="item in executionStatusOptions" :key="item.value" :label="item.label" :value="item.value" />
+          </el-select>
+          <el-button :loading="executions.loading" @click="loadExecutions">
+            <el-icon><RefreshRight /></el-icon>
+            刷新
+          </el-button>
+          <el-button v-if="canExecute" type="primary" @click="openRun(null)">执行 Playbook</el-button>
+        </div>
+      </div>
+
+      <el-table v-loading="executions.loading" :data="executions.items" stripe>
+        <el-table-column label="执行" min-width="240">
+          <template #default="{ row }">
+            <div class="netops-device-cell">
+              <span class="netops-device-name">{{ row.scenario_name || row.scenario_id }}</span>
+              <span class="netops-device-sub">{{ row.id }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="120">
+          <template #default="{ row }">
+            <el-tag size="small" :type="executionTagType(row.status)">{{ row.status_label || row.status }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="平台" width="130">
+          <template #default="{ row }">{{ row.platform || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="设备" width="80">
+          <template #default="{ row }">{{ row.total_devices }}</template>
+        </el-table-column>
+        <el-table-column label="结果" width="170">
+          <template #default="{ row }">
+            <span class="netops-device-sub">
+              成功 {{ row.success_count }} · 失败 {{ row.failed_count }}
+              <template v-if="row.partial_count"> · 检查失败 {{ row.partial_count }}</template>
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column label="执行人" width="130">
+          <template #default="{ row }">{{ row.author || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="开始时间" width="170">
+          <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="110" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="openExecutionDetail(row)">结果</el-button>
+          </template>
+        </el-table-column>
+        <template #empty><el-empty description="暂无执行记录" :image-size="80" /></template>
+      </el-table>
+
+      <div class="netops-pagination">
+        <el-pagination
+          v-model:current-page="executionFilters.page"
+          v-model:page-size="executionFilters.page_size"
+          :total="executions.total"
+          :page-sizes="[10, 20, 50, 100]"
+          layout="total, sizes, prev, pager, next"
+          @current-change="loadExecutions"
+          @size-change="applyExecutionFilters"
+        />
       </div>
     </div>
 
@@ -186,6 +275,82 @@
       </div>
     </el-dialog>
 
+    <el-drawer
+      v-model="executionDetail.visible"
+      :title="`执行结果 · ${executionDetail.item?.scenario_name || ''}`"
+      size="76%"
+    >
+      <div v-loading="executionDetail.loading">
+        <template v-if="executionDetail.item">
+          <el-descriptions :column="3" border size="small">
+            <el-descriptions-item label="状态">
+              <el-tag size="small" :type="executionTagType(executionDetail.item.status)">
+                {{ executionDetail.item.status_label || executionDetail.item.status }}
+              </el-tag>
+            </el-descriptions-item>
+            <el-descriptions-item label="平台">{{ executionDetail.item.platform || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="执行人">{{ executionDetail.item.author || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="设备数">{{ executionDetail.item.total_devices }}</el-descriptions-item>
+            <el-descriptions-item label="成功">{{ executionDetail.item.success_count }}</el-descriptions-item>
+            <el-descriptions-item label="失败">{{ executionDetail.item.failed_count }}</el-descriptions-item>
+            <el-descriptions-item label="预演">{{ executionDetail.item.dry_run ? '是' : '否' }}</el-descriptions-item>
+            <el-descriptions-item label="开始时间">{{ formatTime(executionDetail.item.created_at) }}</el-descriptions-item>
+            <el-descriptions-item label="结束时间">{{ formatTime(executionDetail.item.updated_at) }}</el-descriptions-item>
+          </el-descriptions>
+
+          <el-alert
+            v-if="executionDetail.item.status === 'failed' && !deviceResultEntries.length"
+            class="playbook-result-alert"
+            :closable="false"
+            type="error"
+            title="完整设备输出未保存或已超过保留期限。"
+          />
+
+          <div class="netops-drawer-section-title">设备结果</div>
+          <el-empty v-if="!deviceResultEntries.length" description="没有可展示的设备结果" :image-size="70" />
+          <div v-for="entry in deviceResultEntries" :key="entry.id" class="playbook-result-device">
+            <div class="playbook-result-head">
+              <span class="playbook-result-host">{{ entry.result.hostname || entry.id }}</span>
+              <el-tag size="small" :type="deviceResultTagType(entry.result.status)">
+                {{ entry.result.status }}
+              </el-tag>
+              <span class="netops-device-sub">{{ entry.result.platform || '-' }}</span>
+            </div>
+            <el-collapse>
+              <el-collapse-item v-for="phase in entry.phases" :key="phase.name" :name="phase.name">
+                <template #title>
+                  <span class="playbook-result-phase">
+                    {{ phase.name }}
+                    <el-tag size="small" :type="phase.success === false ? 'danger' : 'success'">
+                      {{ phase.success === false ? '失败' : '完成' }}
+                    </el-tag>
+                  </span>
+                </template>
+                <pre class="script-content playbook-result-output">{{ phase.output || '（无输出）' }}</pre>
+                <div v-if="phase.actions?.length" class="playbook-result-actions">
+                  平台动作：
+                  <el-tag
+                    v-for="action in phase.actions"
+                    :key="action.action_code"
+                    size="small"
+                    :type="action.success ? 'success' : 'danger'"
+                  >
+                    {{ action.action_code }}{{ action.success ? '' : `：${action.error || '失败'}` }}
+                  </el-tag>
+                </div>
+              </el-collapse-item>
+            </el-collapse>
+          </div>
+        </template>
+      </div>
+    </el-drawer>
+
+    <PlaybookRunDialog
+      v-model="runDialog.visible"
+      :playbook-id="runDialog.playbookId"
+      @started="onRunStarted"
+    />
+
     <el-dialog v-model="scenarios.visible" title="内置场景模板" width="820px">
       <div v-loading="scenarios.loading">
         <el-table :data="scenarios.items" size="small" max-height="460">
@@ -221,7 +386,9 @@ import { RefreshRight, Tickets } from '@element-plus/icons-vue'
 import {
   approvePlaybookVersion,
   createPlaybookVersion,
+  getPlaybookExecution,
   getPlaybookVersion,
+  listPlaybookExecutions,
   listPlaybookFamilies,
   listPlaybookScenarios,
   listPlaybookVersions,
@@ -231,11 +398,13 @@ import {
   updatePlaybookVersion,
   validatePlaybookVersion,
 } from '@/api/modules/netops'
+import PlaybookRunDialog from '@/components/netops/PlaybookRunDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
 const canManage = computed(() => authStore.hasPermission('netops.playbook.manage'))
 const canApprove = computed(() => authStore.hasPermission('netops.playbook.approve'))
+const canExecute = computed(() => authStore.hasPermission('netops.playbook.execute'))
 
 const templateDefinition = JSON.stringify(
   {
@@ -266,6 +435,46 @@ const editor = reactive({
 })
 const detail = reactive({ visible: false, loading: false, version: null })
 const scenarios = reactive({ visible: false, loading: false, items: [] })
+
+const executions = reactive({ loading: false, items: [], total: 0 })
+const executionFilters = reactive({ status: '', page: 1, page_size: 10 })
+const executionDetail = reactive({ visible: false, loading: false, item: null })
+const runDialog = reactive({ visible: false, playbookId: '' })
+const executionStatusOptions = [
+  { value: 'pending', label: '等待执行' },
+  { value: 'running', label: '执行中' },
+  { value: 'success', label: '成功' },
+  { value: 'partial_failure', label: '部分失败' },
+  { value: 'failed', label: '失败' },
+  { value: 'cancelled', label: '已取消' },
+  { value: 'dry_run_complete', label: '预演完成' },
+]
+
+const deviceResultEntries = computed(() => {
+  const results = executionDetail.item?.results || {}
+  return Object.entries(results).map(([id, result]) => ({
+    id,
+    result: result || {},
+    phases: Object.entries(result?.phases || {}).map(([name, phase]) => ({
+      name,
+      ...(phase || {}),
+    })),
+  }))
+})
+
+function deviceResultTagType(status) {
+  if (status === 'success') return 'success'
+  if (['partial', 'post_check_failed'].includes(status)) return 'warning'
+  return 'danger'
+}
+
+function executionTagType(status) {
+  if (status === 'success') return 'success'
+  if (status === 'partial_failure') return 'warning'
+  if (status === 'failed') return 'danger'
+  if (['cancelled', 'dry_run_complete'].includes(status)) return 'info'
+  return 'warning'
+}
 
 function statusCount(status) {
   return families.value.filter((row) => row.status === status).length
@@ -493,7 +702,52 @@ async function openScenarios() {
   }
 }
 
-onMounted(load)
+async function loadExecutions() {
+  executions.loading = true
+  try {
+    const params = { page: executionFilters.page, page_size: executionFilters.page_size }
+    if (executionFilters.status) params.status = executionFilters.status
+    const data = await listPlaybookExecutions(params)
+    executions.items = data?.items || []
+    executions.total = data?.total || 0
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载执行记录失败'))
+  } finally {
+    executions.loading = false
+  }
+}
+
+function applyExecutionFilters() {
+  executionFilters.page = 1
+  loadExecutions()
+}
+
+function openRun(row) {
+  runDialog.playbookId = row?.playbook_id || ''
+  runDialog.visible = true
+}
+
+function onRunStarted() {
+  loadExecutions()
+}
+
+async function openExecutionDetail(row) {
+  executionDetail.visible = true
+  executionDetail.loading = true
+  executionDetail.item = null
+  try {
+    executionDetail.item = await getPlaybookExecution(row.id)
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载执行结果失败'))
+  } finally {
+    executionDetail.loading = false
+  }
+}
+
+onMounted(() => {
+  load()
+  loadExecutions()
+})
 </script>
 
 <style scoped>
@@ -524,5 +778,43 @@ onMounted(load)
 .version-toolbar {
   margin-bottom: 12px;
   justify-content: flex-end;
+}
+.playbook-executions-card {
+  margin-top: 16px;
+}
+.playbook-result-alert {
+  margin-top: 12px;
+}
+.playbook-result-device {
+  margin-bottom: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 12px;
+}
+.playbook-result-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.playbook-result-host {
+  font-weight: 600;
+}
+.playbook-result-phase {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.playbook-result-output {
+  max-height: 360px;
+}
+.playbook-result-actions {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
 }
 </style>

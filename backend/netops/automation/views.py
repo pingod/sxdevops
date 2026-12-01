@@ -11,7 +11,7 @@ from netops.core.audit import mirror_event
 from netops.core.views import NetopsConflict, NetopsServiceViewSet, translate_engine_exception
 from rbac.permissions import build_rbac_permission
 
-from . import playbooks, scheduled_jobs, scripts, services
+from . import playbook_runs, playbooks, scheduled_jobs, scripts, services
 
 
 def _run(function, *args, **kwargs):
@@ -613,6 +613,72 @@ class PlaybookVersionViewSet(NetopsServiceViewSet):
     @action(detail=True, methods=['post'])
     def publish(self, request, pk=None):
         return self._transition(request, pk, 'publish', playbooks.publish_version)
+
+
+class PlaybookExecutionViewSet(NetopsServiceViewSet):
+    """Playbook 实时执行记录、启动与取消。"""
+
+    netops_module = 'automation'
+    rbac_permissions = {
+        'list': 'netops.playbook.view',
+        'retrieve': 'netops.playbook.view',
+        'create': 'netops.playbook.execute',
+        'cancel': 'netops.playbook.execute',
+    }
+
+    def list(self, request):
+        page, page_size = _paged(request)
+        payload = _run(
+            playbook_runs.list_executions,
+            user=self.netops_user(),
+            page=page,
+            page_size=page_size,
+            status=request.query_params.get('status') or '',
+            q=request.query_params.get('q') or '',
+        )
+        return Response(payload)
+
+    def retrieve(self, request, pk=None):
+        payload = _run(playbook_runs.get_execution, pk, user=self.netops_user())
+        if not payload:
+            raise NotFound('Playbook 执行记录不存在')
+        return Response(payload)
+
+    def create(self, request):
+        actor = self.netops_user()
+        payload = _run(playbook_runs.create_execution, request.data or {}, user=actor)
+        mirror_event(
+            request=request,
+            action='playbook.execute.start',
+            title=f"启动 Playbook：{payload.get('scenario_name')}",
+            summary=f"{len(payload.get('device_ids') or [])} 台设备"
+                    + ('（预演）' if payload.get('dry_run') else ''),
+            resource_type='netops_playbook_execution',
+            resource_id=str(payload.get('id') or ''),
+            resource_name=str(payload.get('scenario_name') or ''),
+            severity='info' if payload.get('dry_run') else 'warning',
+            metadata={
+                'scenario_id': payload.get('scenario_id'),
+                'platform': payload.get('platform'),
+                'device_count': len(payload.get('device_ids') or []),
+                'dry_run': payload.get('dry_run'),
+            },
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'])
+    def cancel(self, request, pk=None):
+        payload = _run(playbook_runs.cancel_execution, pk, user=self.netops_user())
+        mirror_event(
+            request=request,
+            action='playbook.execute.cancel',
+            title=f"取消 Playbook 执行：{payload.get('scenario_name')}",
+            resource_type='netops_playbook_execution',
+            resource_id=str(payload.get('id') or pk),
+            resource_name=str(payload.get('scenario_name') or ''),
+            severity='warning',
+        )
+        return Response(payload)
 
 
 class ScheduledJobViewSet(NetopsServiceViewSet):

@@ -12,12 +12,13 @@ from rest_framework.test import APIRequestFactory
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
-from netops.automation import playbooks, scheduled_jobs, scripts, services
+from netops.automation import playbook_runs, playbooks, scheduled_jobs, scripts, services
 from netops.automation.schedules import schedule_is_due
 from netops.automation.urls import router
 from netops.automation.views import (
     InspectionViewSet,
     JobViewSet,
+    PlaybookExecutionViewSet,
     PlaybookVersionViewSet,
     PlaybookViewSet,
     ScheduledJobViewSet,
@@ -36,6 +37,7 @@ class AutomationRouteTests(SimpleTestCase):
                 'automation/scripts',
                 'automation/playbooks',
                 'automation/playbook-versions',
+                'automation/playbook-executions',
                 'automation/schedules',
             },
         )
@@ -130,6 +132,27 @@ class AutomationRouteTests(SimpleTestCase):
         self.assertEqual(
             reverse('netops-playbook-version-publish', kwargs={'pk': 'v1'}),
             '/api/netops/automation/playbook-versions/v1/publish/',
+        )
+
+    def test_playbook_execution_routes_are_reversible(self):
+        self.assertEqual(
+            reverse('netops-playbook-execution-list'),
+            '/api/netops/automation/playbook-executions/',
+        )
+        execution_id = '4d8f4d8f-1111-4222-8333-944455556666'
+        self.assertEqual(
+            reverse(
+                'netops-playbook-execution-detail',
+                kwargs={'pk': execution_id},
+            ),
+            f'/api/netops/automation/playbook-executions/{execution_id}/',
+        )
+        self.assertEqual(
+            reverse(
+                'netops-playbook-execution-cancel',
+                kwargs={'pk': execution_id},
+            ),
+            f'/api/netops/automation/playbook-executions/{execution_id}/cancel/',
         )
 
     def test_schedule_routes_are_reversible(self):
@@ -298,6 +321,24 @@ class AutomationPermissionTests(SimpleTestCase):
         self.assertEqual(
             self._codes(PlaybookVersionViewSet, 'approve', 'POST'),
             ('netops.playbook.approve',),
+        )
+
+    def test_playbook_execution_requires_execute_permission(self):
+        self.assertEqual(
+            self._codes(PlaybookExecutionViewSet, 'list', 'GET'),
+            ('netops.playbook.view',),
+        )
+        self.assertEqual(
+            self._codes(PlaybookExecutionViewSet, 'retrieve', 'GET'),
+            ('netops.playbook.view',),
+        )
+        self.assertEqual(
+            self._codes(PlaybookExecutionViewSet, 'create', 'POST'),
+            ('netops.playbook.execute',),
+        )
+        self.assertEqual(
+            self._codes(PlaybookExecutionViewSet, 'cancel', 'POST'),
+            ('netops.playbook.execute',),
         )
 
     def test_schedule_permissions_separate_read_and_manage(self):
@@ -536,6 +577,78 @@ class PlaybookDefinitionTests(SimpleTestCase):
                 },
                 user={'role': 'Administrator'},
             )
+
+
+class PlaybookExecutionValidationTests(SimpleTestCase):
+    def test_device_targets_are_deduped_and_limited(self):
+        self.assertEqual(
+            playbook_runs.normalize_device_ids(['d1', 'd2']),
+            ['d1', 'd2'],
+        )
+        with self.assertRaisesMessage(ValueError, '不能重复'):
+            playbook_runs.normalize_device_ids(['d1', 'd1'])
+        with self.assertRaises(ValueError):
+            playbook_runs.normalize_device_ids([])
+        with self.assertRaises(ValueError):
+            playbook_runs.normalize_device_ids([''] + [f'd{i}' for i in range(3)])
+
+    def test_variables_accept_json_object_only(self):
+        self.assertEqual(
+            playbook_runs.normalize_variables('{"vlan": 100}'),
+            {'vlan': '100'},
+        )
+        self.assertEqual(playbook_runs.normalize_variables(None), {})
+        with self.assertRaises(ValueError):
+            playbook_runs.normalize_variables('[1, 2]')
+        with self.assertRaises(ValueError):
+            playbook_runs.normalize_variables('{bad json}')
+
+    def test_concurrency_and_dry_run_bounds(self):
+        self.assertEqual(playbook_runs.normalize_concurrency(None), 1)
+        self.assertEqual(playbook_runs.normalize_concurrency('5'), 5)
+        with self.assertRaises(ValueError):
+            playbook_runs.normalize_concurrency(0)
+        with self.assertRaises(ValueError):
+            playbook_runs.normalize_concurrency(
+                playbook_runs.MAX_EXECUTION_CONCURRENCY + 1
+            )
+        self.assertTrue(playbook_runs.normalize_dry_run('true'))
+        self.assertFalse(playbook_runs.normalize_dry_run(None))
+        with self.assertRaises(ValueError):
+            playbook_runs.normalize_dry_run('maybe')
+
+    def test_phases_are_extracted_from_version_definition(self):
+        phases = playbook_runs.extract_phases({
+            'name': 'demo',
+            'phases': {'pre_check': ['show clock'], 'execute': []},
+        })
+        self.assertEqual(phases['pre_check'], ['show clock'])
+
+    def test_phases_reject_missing_or_unsupported_definitions(self):
+        with self.assertRaises(ValueError):
+            playbook_runs.extract_phases({'name': 'empty'})
+        with self.assertRaises(ValueError):
+            playbook_runs.validate_phases({'execute': [{'type': 'approval'}]})
+
+    def test_split_phase_steps_separates_commands_actions_notifications(self):
+        commands, actions, notifications = playbook_runs.split_phase_steps(
+            [
+                'show clock',
+                {'action_code': 'get_transceivers'},
+                {'type': 'notification', 'title': '开始', 'severity': 'info'},
+                {'type': 'branch', 'condition': {}, 'then': [], 'else': []},
+            ],
+            variables={},
+            device={'hostname': 'sw1'},
+        )
+        self.assertEqual(commands, ['show clock'])
+        self.assertEqual([item['action_code'] for item in actions], ['get_transceivers'])
+        self.assertEqual([item['title'] for item in notifications], ['开始'])
+
+    def test_config_mode_detection(self):
+        self.assertFalse(playbook_runs._needs_config_mode(['show version', 'display clock']))
+        self.assertTrue(playbook_runs._needs_config_mode(['interface Vlan100']))
+        self.assertFalse(playbook_runs._needs_config_mode([]))
 
 
 class ScheduledJobPayloadTests(SimpleTestCase):

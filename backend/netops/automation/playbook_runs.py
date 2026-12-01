@@ -1,0 +1,1280 @@
+"""Playbook 实时执行：执行记录、后台运行器与 WebSocket 事件。
+
+一次执行在 Django 进程的后台线程中运行，使用 vendored 引擎的
+``AutomationService``（Netmiko/Scrapli）逐条下发命令；命令输出通过
+Channels 组播给订阅同一执行记录的 WebSocket，结束后按
+``playbook_output_service`` 加密写回 ``playbook_executions.results_encrypted``。
+
+命令输出可能包含设备配置，运行器只把完整结果写入加密列，事件流中仅用于
+前端实时展示；列表接口不返回设备输出，详情接口经授权后才解密返回。
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+
+from django.conf import settings
+
+from netops.core.db import engine_connection
+
+logger = logging.getLogger('netops.automation')
+
+MAX_EXECUTION_DEVICES = 200
+MAX_EXECUTION_CONCURRENCY = 20
+MAX_EXECUTION_VARIABLES = 64
+MAX_EVENT_OUTPUT_CHARS = 120_000
+
+PHASES = ('pre_check', 'execute', 'post_check', 'rollback')
+OPEN_STATUSES = ('pending', 'running')
+EXECUTION_STATUSES = (
+    'pending',
+    'running',
+    'success',
+    'partial_failure',
+    'failed',
+    'cancelled',
+    'dry_run_complete',
+)
+STATUS_LABELS = {
+    'pending': '等待执行',
+    'running': '执行中',
+    'success': '成功',
+    'partial_failure': '部分失败',
+    'failed': '失败',
+    'cancelled': '已取消',
+    'dry_run_complete': '预演完成',
+}
+DEVICE_STATUS_LABELS = {
+    'success': '成功',
+    'partial': '部分失败',
+    'failed': '失败',
+    'error': '错误',
+    'post_check_failed': '检查失败',
+    'cancelled': '已取消',
+}
+# 与上游 engine 的判定保持一致：只有这些前缀的命令按执行模式下发。
+SHOW_PREFIXES = (
+    'show ', 'display ', 'ping ', 'traceroute ', 'tracert ',
+    'dir ', 'more ', 'terminal ', 'debug ', 'undebug ',
+)
+SAFE_HOST_RE = re.compile(r'[^A-Za-z0-9_.-]+')
+
+_RUNNING_LOCK = threading.Lock()
+_RUNNING: dict[str, dict] = {}
+_DEVICE_LOCKS: dict[str, threading.Lock] = {}
+_DEVICE_LOCKS_GUARD = threading.Lock()
+_DB_STATUS_CACHE: dict[str, tuple[float, bool]] = {}
+_DB_STATUS_LOCK = threading.Lock()
+DB_STATUS_POLL_SECONDS = 2.0
+
+
+class ExecutionInProgress(RuntimeError):
+    """同一执行记录已在运行。"""
+
+
+class PlaybookExecutionNotFound(LookupError):
+    """执行记录不存在。"""
+
+
+class PlaybookExecutionConflict(RuntimeError):
+    """执行记录状态不允许当前操作。"""
+
+
+def _now():
+    return datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def _iso(value=None):
+    return (value or _now()).isoformat()
+
+
+def _json_loads(value, fallback):
+    if value in (None, ''):
+        return fallback
+    try:
+        return json.loads(value)
+    except (TypeError, ValueError):
+        return fallback
+
+
+def _json_dumps(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+
+
+def group_name(execution_id):
+    return f'netops.playbook.{execution_id}'
+
+
+def _emit(execution_id, event):
+    """向执行组播事件；Redis/进程内层都支持 sync_to_async 风格调用。"""
+    try:
+        from asgiref.sync import async_to_sync
+        from channels.layers import get_channel_layer
+
+        layer = get_channel_layer()
+        if layer is None:
+            return
+        async_to_sync(layer.group_send)(
+            group_name(execution_id),
+            {'type': 'execution.event', 'event': dict(event, execution_id=execution_id)},
+        )
+    except Exception:  # noqa: BLE001 - 事件总线不可用不能中断设备执行
+        logger.warning('Playbook execution event delivery failed', exc_info=True)
+
+
+def _device_lock(device_id):
+    with _DEVICE_LOCKS_GUARD:
+        return _DEVICE_LOCKS.setdefault(str(device_id), threading.Lock())
+
+
+# ──────────────────────────────────────────────
+# 参数校验（纯函数，便于单测）
+# ──────────────────────────────────────────────
+
+def normalize_device_ids(value):
+    if not isinstance(value, list) or not value:
+        raise ValueError('请选择至少一台目标设备。')
+    ids = [str(item or '').strip() for item in value]
+    if any(not item for item in ids):
+        raise ValueError('目标设备 ID 不能为空。')
+    if len(ids) > MAX_EXECUTION_DEVICES:
+        raise ValueError(f'一次最多执行 {MAX_EXECUTION_DEVICES} 台设备。')
+    if len(set(ids)) != len(ids):
+        raise ValueError('目标设备不能重复。')
+    return ids
+
+
+def normalize_variables(value):
+    if value in (None, ''):
+        return {}
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f'变量不是合法 JSON：{exc}') from exc
+    if not isinstance(value, dict):
+        raise ValueError('变量必须是 JSON 对象。')
+    if len(value) > MAX_EXECUTION_VARIABLES:
+        raise ValueError(f'变量最多 {MAX_EXECUTION_VARIABLES} 项。')
+    normalized = {}
+    for key, item in value.items():
+        name = str(key or '').strip()
+        if not name:
+            raise ValueError('变量名不能为空。')
+        if isinstance(item, (dict, list)):
+            normalized[name] = item
+        else:
+            normalized[name] = '' if item is None else str(item)
+    return normalized
+
+
+def normalize_concurrency(value):
+    if value in (None, ''):
+        return 1
+    try:
+        number = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('并发数必须是整数。') from exc
+    if not 1 <= number <= MAX_EXECUTION_CONCURRENCY:
+        raise ValueError(f'并发数必须在 1–{MAX_EXECUTION_CONCURRENCY} 之间。')
+    return number
+
+
+def normalize_dry_run(value):
+    if isinstance(value, bool):
+        return value
+    if value in (None, ''):
+        return False
+    text = str(value).strip().lower()
+    if text in {'1', 'true', 'yes', 'on'}:
+        return True
+    if text in {'0', 'false', 'no', 'off'}:
+        return False
+    raise ValueError('dry_run 必须是布尔值。')
+
+
+def extract_phases(value):
+    """从版本定义或场景目录中取出阶段配置。"""
+    if not isinstance(value, dict) or not value:
+        raise ValueError('Playbook 定义缺少阶段（phases）。')
+    if isinstance(value.get('phases'), dict):
+        value = value['phases']
+    if not isinstance(value, dict):
+        raise ValueError('Playbook 定义格式不正确。')
+    direct = any(key in value for key in PHASES)
+    catalog = any(isinstance(item, dict) and any(key in item for key in PHASES)
+                  for item in value.values())
+    if not direct and not catalog:
+        raise ValueError('Playbook 定义未包含 pre_check/execute/post_check/rollback 阶段。')
+    return value
+
+
+def validate_phases(value):
+    """校验阶段语法，并拒绝当前执行器不支持的审批型步骤。"""
+    from netops.engine.playbook_scenarios import (
+        extract_approval_steps,
+        validate_controlled_phases,
+    )
+
+    phases = extract_phases(value)
+    errors = validate_controlled_phases(phases)
+    if errors:
+        message = errors[0].get('code') or 'INVALID_PLAYBOOK_DEFINITION'
+        raise ValueError(f'Playbook 定义不合法：{message}')
+    if extract_approval_steps(phases):
+        raise ValueError('审批型 Playbook 步骤暂不支持实时执行。')
+    return phases
+
+
+def split_phase_steps(steps, variables, device):
+    """拆分一条阶段中的命令、平台动作与通知步骤。"""
+    from netops.engine.playbook_scenarios import (
+        _render_phase_commands,
+        select_controlled_steps,
+    )
+
+    selected = select_controlled_steps(steps or [], variables=variables, device=device)
+    commands = _render_phase_commands(selected, variables)
+    actions = []
+    notifications = []
+    for step in selected:
+        if not isinstance(step, dict):
+            continue
+        code = str(step.get('action_code') or '').strip()
+        if code:
+            actions.append({
+                'action_code': code,
+                'parameters': step.get('parameters') if isinstance(step.get('parameters'), dict) else {},
+            })
+        elif str(step.get('type') or '').strip() == 'notification':
+            notifications.append({
+                'title': str(step.get('title') or '').strip(),
+                'message': str(step.get('message') or '').strip(),
+                'severity': str(step.get('severity') or 'info').strip(),
+            })
+    return commands, actions, notifications
+
+
+def _needs_config_mode(commands):
+    if not commands:
+        return False
+    return not all(
+        any(command.lower().strip().startswith(prefix) for prefix in SHOW_PREFIXES)
+        for command in commands
+        if command.strip()
+    )
+
+
+def _truncate(text, limit=MAX_EVENT_OUTPUT_CHARS):
+    value = str(text or '')
+    if len(value) <= limit:
+        return value
+    return value[:limit] + f'\n...（输出已截断，完整内容见执行详情）'
+
+
+# ──────────────────────────────────────────────
+# 查询
+# ──────────────────────────────────────────────
+
+def _decorate(row):
+    value = dict(row)
+    value['status_label'] = STATUS_LABELS.get(str(value.get('status')), value.get('status') or '')
+    value['device_ids'] = _json_loads(value.get('device_ids'), [])
+    value['variables'] = _json_loads(value.get('variables'), {})
+    value['dry_run'] = bool(value.get('dry_run'))
+    value.pop('results_encrypted', None)
+    value['results_json'] = '{}'
+    value['total_devices'] = int(value.get('total_devices') or 0)
+    value['success_count'] = int(value.get('success_count') or 0)
+    value['failed_count'] = int(value.get('failed_count') or 0)
+    value['partial_count'] = int(value.get('partial_count') or 0)
+    return value
+
+
+def list_executions(*, user=None, page=1, page_size=20, status='', q=''):
+    page = max(1, int(page or 1))
+    page_size = max(1, min(int(page_size or 20), 200))
+    where = []
+    params = []
+    status_text = str(status or '').strip()
+    if status_text:
+        if status_text not in EXECUTION_STATUSES:
+            raise ValueError(f'未知的执行状态：{status_text}')
+        where.append('status = ?')
+        params.append(status_text)
+    keyword = str(q or '').strip()
+    if keyword:
+        where.append('(LOWER(scenario_id) LIKE ? OR LOWER(scenario_name) LIKE ? OR LOWER(author) LIKE ?)')
+        like = f'%{keyword.lower()}%'
+        params.extend([like, like, like])
+    clause = f"WHERE {' AND '.join(where)}" if where else ''
+    with engine_connection() as conn:
+        total = int(conn.execute(
+            f'SELECT COUNT(*) AS total FROM playbook_executions {clause}', tuple(params)
+        ).fetchone()['total'] or 0)
+        rows = conn.execute(
+            f'''SELECT * FROM playbook_executions {clause}
+                 ORDER BY created_at DESC, id DESC
+                 LIMIT ? OFFSET ?''',
+            (*params, page_size, (page - 1) * page_size),
+        ).fetchall()
+    return {
+        'items': [_decorate(row) for row in rows],
+        'total': total,
+        'page': page,
+        'page_size': page_size,
+        'total_pages': max(1, (total + page_size - 1) // page_size),
+    }
+
+
+def _load_execution(conn, execution_id):
+    row = conn.execute(
+        'SELECT * FROM playbook_executions WHERE id = ?', (str(execution_id),)
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def load_execution_record(execution_id):
+    with engine_connection() as conn:
+        return _load_execution(conn, execution_id)
+
+
+def get_execution(execution_id, *, user=None):
+    with engine_connection() as conn:
+        row = _load_execution(conn, execution_id)
+    if not row:
+        return None
+    payload = _decorate(row)
+    results = {}
+    ciphertext = row.get('results_encrypted')
+    if ciphertext:
+        from netops.engine.services.playbook_output_service import load_output
+
+        try:
+            results = load_output(ciphertext, row.get('results_json'))
+        except Exception:  # noqa: BLE001 - 密文不可读时保留状态，不泄露原文
+            logger.warning('Playbook execution output cannot be decrypted', exc_info=True)
+            results = {}
+    payload['results'] = results if isinstance(results, dict) else {}
+    payload['phases'] = _json_loads(row.get('phases_json'), {})
+    return payload
+
+
+def execution_ws_snapshot(execution_id):
+    """WebSocket 连接时返回的最小状态快照。"""
+    row = load_execution_record(execution_id)
+    if not row:
+        return None
+    return {
+        'execution_id': str(row.get('id')),
+        'status': str(row.get('status') or ''),
+        'status_label': STATUS_LABELS.get(str(row.get('status')), row.get('status') or ''),
+        'scenario_name': row.get('scenario_name') or '',
+        'total_devices': int(row.get('total_devices') or 0),
+        'success_count': int(row.get('success_count') or 0),
+        'failed_count': int(row.get('failed_count') or 0),
+        'partial_count': int(row.get('partial_count') or 0),
+        'dry_run': bool(row.get('dry_run')),
+    }
+
+
+# ──────────────────────────────────────────────
+# 创建、启动与取消
+# ──────────────────────────────────────────────
+
+def _find_scenario(scenario_id, user):
+    from netops.engine.core.tenant_policy import tenant_scope_for_user
+    from netops.engine.playbook_scenarios import _all_scenarios
+
+    scope = tenant_scope_for_user(user)
+    for scenario in _all_scenarios(scope):
+        if str(scenario.get('id')) == str(scenario_id):
+            return scenario
+    return None
+
+
+def _published_version(version_id, user):
+    from netops.engine.services import playbook_version_service
+
+    version = playbook_version_service.get_version(version_id, user)
+    if str(version.get('status') or '') != 'PUBLISHED':
+        raise ValueError('只有已发布的 Playbook 版本可以执行。')
+    return version
+
+
+def create_execution(payload, *, user):
+    data = payload if isinstance(payload, dict) else {}
+    device_ids = normalize_device_ids(data.get('device_ids'))
+    variables = normalize_variables(data.get('variables'))
+    concurrency = normalize_concurrency(data.get('concurrency', 1))
+    dry_run = normalize_dry_run(data.get('dry_run', False))
+
+    scenario_id = str(data.get('scenario_id') or '').strip()
+    version_id = str(data.get('playbook_version_id') or '').strip()
+    platform = str(data.get('platform') or '').strip()
+    phases_value = data.get('phases')
+    scenario = None
+    version = None
+
+    if version_id:
+        version = _published_version(version_id, user)
+        definition = version.get('definition') or {}
+        phases_value = definition.get('phases') or definition
+        scenario_id = scenario_id or str(version.get('playbook_id') or '')
+        platform = platform or str(definition.get('platform') or '')
+        scenario_name = str(version.get('name') or scenario_id or 'Playbook')
+    elif scenario_id:
+        scenario = _find_scenario(scenario_id, user)
+        if not scenario:
+            raise ValueError(f'Playbook 场景不存在：{scenario_id}')
+        phases_value = scenario.get('platform_phases') or phases_value
+        platform = platform or str(scenario.get('default_platform') or '')
+        scenario_name = str(
+            scenario.get('name_zh') or scenario.get('name') or scenario_id
+        )
+    else:
+        scenario_name = str(data.get('name') or '自定义 Playbook')
+
+    if not phases_value:
+        raise ValueError('请提供 Playbook 场景、已发布版本或自定义阶段。')
+    phases = validate_phases(phases_value)
+
+    if platform:
+        from netops.engine.playbook_scenarios import (
+            _normalize_playbook_platform,
+            resolve_platform_phases,
+        )
+
+        try:
+            resolve_platform_phases(phases, platform)
+        except KeyError as exc:
+            raise ValueError(f'当前 Playbook 不支持平台 {platform}。') from exc
+        platform = _normalize_playbook_platform(platform)
+
+    from netops.engine.core.tenant_policy import tenant_id_for_write
+
+    tenant_id = tenant_id_for_write(user=user)
+    execution_id = str(uuid.uuid4())
+    author = str((user or {}).get('username') or 'system')
+    now = _iso()
+
+    with engine_connection() as conn:
+        conn.execute(
+            '''INSERT INTO playbook_executions
+               (id, scenario_id, scenario_name, platform, device_ids, variables,
+                status, dry_run, author, concurrency, phases_json, total_devices,
+                tenant_id, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)''',
+            (
+                execution_id,
+                scenario_id or 'custom',
+                scenario_name,
+                platform or 'custom',
+                _json_dumps(device_ids),
+                _json_dumps(variables),
+                int(dry_run),
+                author,
+                concurrency,
+                _json_dumps(phases),
+                len(device_ids),
+                tenant_id,
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+
+    start_execution(execution_id)
+    return get_execution(execution_id, user=user)
+
+
+def start_execution(execution_id):
+    with _RUNNING_LOCK:
+        if execution_id in _RUNNING:
+            raise ExecutionInProgress('该 Playbook 执行已在运行。')
+        cancel_event = threading.Event()
+        thread = threading.Thread(
+            target=_run_execution_guarded,
+            args=(execution_id, cancel_event),
+            name=f'netops-playbook-{execution_id[:8]}',
+            daemon=True,
+        )
+        _RUNNING[execution_id] = {'thread': thread, 'cancel': cancel_event}
+    thread.start()
+    return execution_id
+
+
+def cancel_execution(execution_id, *, user=None):
+    with engine_connection() as conn:
+        row = _load_execution(conn, execution_id)
+        if not row:
+            raise PlaybookExecutionNotFound('执行记录不存在。')
+        status = str(row.get('status') or '')
+        if status not in OPEN_STATUSES:
+            raise PlaybookExecutionConflict('只有等待或执行中的记录可以取消。')
+        conn.execute(
+            "UPDATE playbook_executions SET status = 'cancelled', updated_at = ? WHERE id = ?",
+            (_iso(), execution_id),
+        )
+        conn.commit()
+    with _RUNNING_LOCK:
+        record = _RUNNING.get(execution_id)
+        if record:
+            record['cancel'].set()
+    _emit(execution_id, {
+        'type': 'notice',
+        'level': 'warning',
+        'message': '取消请求已提交，当前命令结束后停止。',
+        'timestamp': _iso(),
+    })
+    return get_execution(execution_id, user=user)
+
+
+def _run_execution_guarded(execution_id, cancel_event):
+    try:
+        _run_execution(execution_id, cancel_event)
+    except Exception:  # noqa: BLE001 - 后台线程不能把异常抛给请求
+        logger.exception('Playbook execution failed: %s', execution_id)
+        try:
+            with engine_connection() as conn:
+                conn.execute(
+                    "UPDATE playbook_executions SET status = 'failed', updated_at = ? "
+                    "WHERE id = ? AND status IN ('pending', 'running')",
+                    (_iso(), execution_id),
+                )
+                conn.commit()
+        except Exception:  # noqa: BLE001
+            logger.exception('Failed to mark Playbook execution as failed: %s', execution_id)
+        _emit(execution_id, {
+            'type': 'complete',
+            'status': 'failed',
+            'error': 'Playbook 执行器异常终止。',
+            'timestamp': _iso(),
+        })
+    finally:
+        with _RUNNING_LOCK:
+            _RUNNING.pop(execution_id, None)
+        with _DB_STATUS_LOCK:
+            _DB_STATUS_CACHE.pop(execution_id, None)
+
+
+def _set_status(execution_id, status):
+    with engine_connection() as conn:
+        conn.execute(
+            'UPDATE playbook_executions SET status = ?, updated_at = ? WHERE id = ?',
+            (status, _iso(), execution_id),
+        )
+        conn.commit()
+
+
+def _db_status(execution_id):
+    row = load_execution_record(execution_id)
+    return str((row or {}).get('status') or '')
+
+
+def _db_cancelled(execution_id):
+    """数据库取消标记按 2 秒节流，避免每条命令开一次连接。"""
+    import time
+
+    now = time.monotonic()
+    with _DB_STATUS_LOCK:
+        cached = _DB_STATUS_CACHE.get(execution_id)
+        if cached and now - cached[0] < DB_STATUS_POLL_SECONDS:
+            return cached[1]
+    try:
+        value = _db_status(execution_id) == 'cancelled'
+    except Exception:  # noqa: BLE001 - 状态查询失败不阻断执行
+        value = False
+    with _DB_STATUS_LOCK:
+        _DB_STATUS_CACHE[execution_id] = (now, value)
+    return value
+
+
+def _cancelled(execution_id, cancel_event):
+    if cancel_event.is_set():
+        return True
+    return _db_cancelled(execution_id)
+
+
+def _connection_payload(device):
+    from netops.engine.services.vault_service import resolve_device_credentials
+
+    resolved = resolve_device_credentials(dict(device))
+    username = (
+        resolved.get('normal_username')
+        or resolved.get('username')
+        or device.get('username')
+        or ''
+    )
+    password = (
+        resolved.get('normal_password')
+        or resolved.get('password')
+        or device.get('password')
+        or ''
+    )
+    return {
+        'id': str(device.get('id') or ''),
+        'hostname': device.get('hostname') or '',
+        'ip_address': device.get('ip_address') or '',
+        'platform': device.get('platform') or '',
+        'vendor': device.get('vendor') or '',
+        'username': username,
+        'password': password,
+        'enable_password': resolved.get('enable_password') or '',
+        'management_port': device.get('management_port') or 22,
+        'device_category': device.get('device_category') or '',
+        'asset_type': device.get('asset_type') or '',
+        'use_pool': False,
+    }
+
+
+def _load_devices(device_ids):
+    placeholders = ','.join('?' for _ in device_ids)
+    with engine_connection() as conn:
+        rows = conn.execute(
+            f'SELECT * FROM devices WHERE id IN ({placeholders})', tuple(device_ids)
+        ).fetchall()
+    return {str(row['id']): dict(row) for row in rows}
+
+
+def _save_snapshot(hostname, config_text, execution_id):
+    from pathlib import Path
+
+    root = Path(
+        getattr(settings, 'NETOPS_STORAGE_ROOT', '')
+        or (Path(settings.BASE_DIR) / 'netops' / 'data' / 'storage')
+    ) / 'playbook_snapshots'
+    safe_host = SAFE_HOST_RE.sub('_', str(hostname or 'device'))[:80] or 'device'
+    target_dir = root / safe_host
+    target_dir.mkdir(parents=True, exist_ok=True)
+    filename = target_dir / f"{_now().strftime('%Y%m%d_%H%M%S')}_{str(execution_id)[:8]}_pre_change.txt"
+    try:
+        filename.write_text(str(config_text or ''), encoding='utf-8')
+    except OSError:
+        logger.warning('Playbook pre-change snapshot could not be saved', exc_info=True)
+        return ''
+    return str(filename)
+
+
+def _format_command_results(commands, results, is_config):
+    lines = []
+    all_ok = True
+    for index, result in enumerate(results or []):
+        label = None if is_config else (commands[index] if index < len(commands) else None)
+        if not isinstance(result, dict):
+            lines.append(str(result))
+            continue
+        output = result.get('output') or result.get('stdout') or ''
+        if result.get('success', False):
+            if label:
+                lines.append(f'# {label}\n{output}')
+            else:
+                lines.append(output)
+        else:
+            error = result.get('error') or result.get('stderr') or ''
+            all_ok = False
+            if label:
+                lines.append(f'# {label}\nERROR: {error}')
+            else:
+                lines.append(f'ERROR: {error}')
+    if is_config and not lines:
+        return {'success': True, 'output': '', 'commands': commands}
+    return {'success': all_ok, 'output': '\n\n'.join(line for line in lines if line is not None), 'commands': commands}
+
+
+def _execute_commands_streaming(
+    execution_id, device_id, phase, service, connection, commands, is_config, cancel_event,
+):
+    """逐条执行并即时推送输出；配置模式仍作为一个事务下发。"""
+    if not commands:
+        return {'success': True, 'output': '', 'commands': []}
+    if is_config:
+        if _cancelled(execution_id, cancel_event):
+            return {'success': False, 'output': '执行已取消', 'commands': commands, 'cancelled': True}
+        results = service.execute_commands(connection, commands, is_config=True)
+        payload = _format_command_results(commands, results, True)
+        _emit(execution_id, {
+            'type': 'command_output',
+            'device_id': device_id,
+            'phase': phase,
+            'command': ' | '.join(commands),
+            'success': bool(payload.get('success')),
+            'output': _truncate(payload.get('output')),
+            'timestamp': _iso(),
+        })
+        return payload
+
+    outputs = []
+    all_ok = True
+    cancelled = False
+    for command in commands:
+        if _cancelled(execution_id, cancel_event):
+            cancelled = True
+            break
+        results = service.execute_commands(connection, [command], is_config=False)
+        payload = _format_command_results([command], results, False)
+        all_ok = all_ok and bool(payload.get('success'))
+        outputs.append(payload.get('output') or '')
+        _emit(execution_id, {
+            'type': 'command_output',
+            'device_id': device_id,
+            'phase': phase,
+            'command': command,
+            'success': bool(payload.get('success')),
+            'output': _truncate(payload.get('output')),
+            'timestamp': _iso(),
+        })
+    if cancelled:
+        all_ok = False
+    return {
+        'success': all_ok,
+        'output': '\n\n'.join(outputs),
+        'commands': commands,
+        'cancelled': cancelled,
+    }
+
+
+def _execute_actions(execution_id, device_id, phase, actions, *, user, dry_run):
+    from netops.engine.services.platform_registry_service import execute_platform_action
+
+    results = []
+    for action in actions:
+        code = action.get('action_code')
+        if dry_run:
+            results.append({'action_code': code, 'success': True, 'dry_run': True})
+            _emit(execution_id, {
+                'type': 'action_output',
+                'device_id': device_id,
+                'phase': phase,
+                'action_code': code,
+                'success': True,
+                'dry_run': True,
+                'timestamp': _iso(),
+            })
+            continue
+        try:
+            response = execute_platform_action(
+                device_id,
+                code,
+                user=user or {},
+                parameters=action.get('parameters') or {},
+            )
+            success = bool(response.get('success'))
+            item = {
+                'action_code': code,
+                'success': success,
+                'record_count': response.get('count'),
+                'error': response.get('error') or response.get('error_code') or '',
+            }
+        except Exception as exc:  # noqa: BLE001 - 单个动作失败按阶段失败处理
+            item = {'action_code': code, 'success': False, 'error': str(exc)}
+        results.append(item)
+        _emit(execution_id, {
+            'type': 'action_output',
+            'device_id': device_id,
+            'phase': phase,
+            **item,
+            'timestamp': _iso(),
+        })
+    return results
+
+
+def _run_phase(
+    execution_id, device_id, device, phase_steps, phase, *,
+    service, connection, variables, dry_run, actor, cancel_event,
+):
+    commands, actions, notifications = split_phase_steps(
+        phase_steps, variables, device,
+    )
+    if not (commands or actions or notifications):
+        return None
+    _emit(execution_id, {
+        'type': 'phase_start',
+        'device_id': device_id,
+        'hostname': device.get('hostname') or '',
+        'phase': phase,
+        'commands': commands,
+        'actions': [action['action_code'] for action in actions],
+        'notifications': [
+            {'title': item['title'], 'severity': item['severity']}
+            for item in notifications
+        ],
+        'dry_run': dry_run,
+        'timestamp': _iso(),
+    })
+    output = {'success': True, 'commands': commands, 'output': '', 'actions': []}
+    for notification in notifications:
+        output.setdefault('notifications', []).append({
+            **notification,
+            'delivered': 'stream_only',
+        })
+        _emit(execution_id, {
+            'type': 'notification',
+            'device_id': device_id,
+            'phase': phase,
+            **notification,
+            'delivered': 'stream_only',
+            'timestamp': _iso(),
+        })
+    if commands:
+        if dry_run:
+            output['dry_run'] = True
+            output['output'] = '[DRY-RUN] 命令未下发：\n' + '\n'.join(commands)
+            _emit(execution_id, {
+                'type': 'command_output',
+                'device_id': device_id,
+                'phase': phase,
+                'command': '\n'.join(commands),
+                'success': True,
+                'dry_run': True,
+                'output': output['output'],
+                'timestamp': _iso(),
+            })
+        else:
+            is_config = phase == 'execute' and _needs_config_mode(commands)
+            command_output = _execute_commands_streaming(
+                execution_id, device_id, phase, service, connection,
+                commands, is_config, cancel_event,
+            )
+            output['success'] = bool(command_output.get('success'))
+            output['output'] = command_output.get('output') or ''
+            if command_output.get('cancelled'):
+                output['cancelled'] = True
+    if actions:
+        action_results = _execute_actions(
+            execution_id, device_id, phase, actions, user=actor, dry_run=dry_run,
+        )
+        output['actions'] = action_results
+        if any(not item.get('success') for item in action_results):
+            output['success'] = False
+    _emit(execution_id, {
+        'type': 'phase_done',
+        'device_id': device_id,
+        'phase': phase,
+        'output': {
+            'success': output['success'],
+            'commands': output['commands'],
+            'actions': output['actions'],
+            'output': _truncate(output['output']),
+            'dry_run': bool(output.get('dry_run')),
+            'cancelled': bool(output.get('cancelled')),
+        },
+        'timestamp': _iso(),
+    })
+    return output
+
+
+def _run_rollback(
+    execution_id, device_id, device, phases, *,
+    service, connection, variables, actor, cancel_event,
+):
+    rollback_steps = phases.get('rollback') or []
+    commands, actions, notifications = split_phase_steps(
+        rollback_steps, variables, device,
+    )
+    if not (commands or actions or notifications):
+        _emit(execution_id, {
+            'type': 'rollback',
+            'device_id': device_id,
+            'hostname': device.get('hostname') or '',
+            'status': 'no_rollback_defined',
+            'timestamp': _iso(),
+        })
+        return {'success': False, 'status': 'no_rollback_defined'}
+    _emit(execution_id, {
+        'type': 'rollback_start',
+        'device_id': device_id,
+        'hostname': device.get('hostname') or '',
+        'commands': commands,
+        'actions': [action['action_code'] for action in actions],
+        'timestamp': _iso(),
+    })
+    output = _run_phase(
+        execution_id, device_id, device, rollback_steps, 'rollback',
+        service=service, connection=connection, variables=variables,
+        dry_run=False, actor=actor, cancel_event=cancel_event,
+    ) or {'success': False, 'output': ''}
+    _emit(execution_id, {
+        'type': 'rollback',
+        'device_id': device_id,
+        'hostname': device.get('hostname') or '',
+        'status': 'success' if output.get('success') else 'failed',
+        'success': bool(output.get('success')),
+        'timestamp': _iso(),
+    })
+    return output
+
+
+def _run_device(execution_id, device, phases, variables, dry_run, actor, cancel_event):
+    from netops.engine.builtin_scenarios import PLATFORM_SAVE_COMMANDS, PLATFORM_SHOW_RUNNING
+    from netops.engine.playbook_scenarios import resolve_platform_phases, resolve_platform_value
+    from netops.engine.services.automation_service import AutomationService
+
+    device_id = str(device.get('id') or '')
+    hostname = device.get('hostname') or device_id
+    result = {'status': 'success', 'hostname': hostname, 'device_id': device_id, 'phases': {}}
+    try:
+        device_phases, resolved_platform = resolve_platform_phases(
+            phases, device.get('platform'), device.get('vendor'),
+        )
+    except KeyError as exc:
+        result['status'] = 'error'
+        result['error'] = str(exc)
+        _emit(execution_id, {
+            'type': 'device_error',
+            'device_id': device_id,
+            'hostname': hostname,
+            'error': result['error'],
+            'timestamp': _iso(),
+        })
+        return result
+    result['platform'] = resolved_platform
+
+    try:
+        connection = _connection_payload(device)
+    except Exception as exc:  # noqa: BLE001 - 凭据解析失败属于设备级错误
+        result['status'] = 'error'
+        result['error'] = f'凭据解析失败：{exc}'
+        _emit(execution_id, {
+            'type': 'device_error',
+            'device_id': device_id,
+            'hostname': hostname,
+            'error': result['error'],
+            'timestamp': _iso(),
+        })
+        return result
+    if not connection.get('ip_address') or not connection.get('username'):
+        result['status'] = 'error'
+        result['error'] = '设备缺少管理 IP 或登录账号。'
+        _emit(execution_id, {
+            'type': 'device_error',
+            'device_id': device_id,
+            'hostname': hostname,
+            'error': result['error'],
+            'timestamp': _iso(),
+        })
+        return result
+
+    service = AutomationService(driver_type='netmiko')
+    _emit(execution_id, {
+        'type': 'device_start',
+        'device_id': device_id,
+        'hostname': hostname,
+        'platform': resolved_platform,
+        'timestamp': _iso(),
+    })
+
+    with _device_lock(device_id):
+        pre = _run_phase(
+            execution_id, device_id, device, device_phases.get('pre_check'),
+            'pre_check', service=service, connection=connection,
+            variables=variables, dry_run=dry_run, actor=actor,
+            cancel_event=cancel_event,
+        )
+        if pre is not None:
+            result['phases']['pre_check'] = pre
+            if pre.get('cancelled'):
+                result['status'] = 'cancelled'
+                return result
+            if not pre.get('success', True):
+                result['pre_check_failed'] = True
+
+        if _cancelled(execution_id, cancel_event):
+            result['status'] = 'cancelled'
+            return result
+
+        if not dry_run:
+            snapshot_command = resolve_platform_value(
+                PLATFORM_SHOW_RUNNING, device.get('platform'), device.get('vendor'),
+            )
+            if snapshot_command:
+                snapshot = _execute_commands_streaming(
+                    execution_id, device_id, 'snapshot', service, connection,
+                    [snapshot_command], False, cancel_event,
+                )
+                if snapshot.get('success'):
+                    path = _save_snapshot(hostname, snapshot.get('output'), execution_id)
+                    result['snapshot'] = 'saved' if path else 'failed'
+                else:
+                    result['snapshot'] = 'failed'
+                _emit(execution_id, {
+                    'type': 'snapshot',
+                    'device_id': device_id,
+                    'hostname': hostname,
+                    'status': result['snapshot'],
+                    'timestamp': _iso(),
+                })
+
+        execute = _run_phase(
+            execution_id, device_id, device, device_phases.get('execute'),
+            'execute', service=service, connection=connection,
+            variables=variables, dry_run=dry_run, actor=actor,
+            cancel_event=cancel_event,
+        )
+        if execute is not None:
+            result['phases']['execute'] = execute
+            if execute.get('cancelled'):
+                result['status'] = 'cancelled'
+                return result
+            if not dry_run and not execute.get('success', True):
+                result['status'] = 'failed'
+                rollback = _run_rollback(
+                    execution_id, device_id, device, device_phases,
+                    service=service, connection=connection, variables=variables,
+                    actor=actor, cancel_event=cancel_event,
+                )
+                result['phases']['rollback'] = {
+                    'triggered': True,
+                    'reason': 'execute_failed',
+                    'success': bool(rollback.get('success')),
+                }
+                return result
+
+        if dry_run:
+            result['status'] = 'success'
+            result['phases'].setdefault('post_check', {'success': True, 'dry_run': True, 'output': ''})
+            return result
+
+        post = _run_phase(
+            execution_id, device_id, device, device_phases.get('post_check'),
+            'post_check', service=service, connection=connection,
+            variables=variables, dry_run=dry_run, actor=actor,
+            cancel_event=cancel_event,
+        )
+        if post is not None:
+            result['phases']['post_check'] = post
+            if post.get('cancelled'):
+                result['status'] = 'cancelled'
+                return result
+            if not post.get('success', True):
+                result['status'] = 'post_check_failed'
+                rollback = _run_rollback(
+                    execution_id, device_id, device, device_phases,
+                    service=service, connection=connection, variables=variables,
+                    actor=actor, cancel_event=cancel_event,
+                )
+                result['phases']['rollback'] = {
+                    'triggered': True,
+                    'reason': 'post_check_failed',
+                    'success': bool(rollback.get('success')),
+                }
+                return result
+
+        if execute is not None and execute.get('commands'):
+            save_command = resolve_platform_value(
+                PLATFORM_SAVE_COMMANDS, device.get('platform'), device.get('vendor'),
+            )
+            if save_command:
+                save = _run_phase(
+                    execution_id, device_id, device, [save_command], 'save',
+                    service=service, connection=connection, variables=variables,
+                    dry_run=False, actor=actor, cancel_event=cancel_event,
+                )
+                if save is not None:
+                    result['phases']['save'] = save
+                    if not save.get('success', True):
+                        result['status'] = 'failed'
+                        return result
+
+    if result['status'] == 'success' and result.get('pre_check_failed'):
+        result['status'] = 'partial'
+    return result
+
+
+def _execution_actor(row):
+    """按执行人用户名回读 nexora 账号，供平台动作做第二道授权。"""
+    username = str(row.get('author') or '')
+    actor = {
+        'id': '',
+        'username': username or 'system',
+        'role': 'Viewer',
+        'role_profile': '',
+        'tenant_id': str(row.get('tenant_id') or ''),
+        'scope_type': 'global',
+    }
+    if not username:
+        return actor
+    try:
+        with engine_connection() as conn:
+            account = conn.execute(
+                'SELECT id, username, role, role_profile, tenant_id FROM users WHERE username = ?',
+                (username,),
+            ).fetchone()
+    except Exception:  # noqa: BLE001 - 账号回读失败时按最小权限执行
+        logger.warning('Playbook author account lookup failed', exc_info=True)
+        return actor
+    if account:
+        actor.update({
+            'id': str(account['id'] or ''),
+            'username': account['username'] or username,
+            'role': account['role'] or 'Viewer',
+            'role_profile': account['role_profile'] or '',
+            'tenant_id': str(account['tenant_id'] or ''),
+        })
+    return actor
+
+
+def _device_status_counts(device_results):
+    success = failed = partial = 0
+    for item in device_results.values():
+        status = str(item.get('status') or '')
+        if status == 'success':
+            success += 1
+        elif status in {'partial', 'post_check_failed'}:
+            partial += 1
+        elif status in {'failed', 'error'}:
+            failed += 1
+    return success, failed, partial
+
+
+def _run_execution(execution_id, cancel_event):
+    row = load_execution_record(execution_id)
+    if not row:
+        logger.warning('Playbook execution disappeared before start: %s', execution_id)
+        return
+    if str(row.get('status') or '') != 'pending':
+        return
+    _set_status(execution_id, 'running')
+
+    device_ids = _json_loads(row.get('device_ids'), [])
+    variables = _json_loads(row.get('variables'), {})
+    phases = _json_loads(row.get('phases_json'), {})
+    dry_run = bool(row.get('dry_run'))
+    concurrency = max(1, min(int(row.get('concurrency') or 1), MAX_EXECUTION_CONCURRENCY))
+    total = len(device_ids)
+    actor = _execution_actor(row)
+
+    _emit(execution_id, {
+        'type': 'start',
+        'total_devices': total,
+        'dry_run': dry_run,
+        'concurrency': concurrency,
+        'timestamp': _iso(),
+    })
+
+    devices = _load_devices(device_ids) if device_ids else {}
+    device_results = {}
+    with _RUNNING_LOCK:
+        record = _RUNNING.get(execution_id)
+    event = record['cancel'] if record else cancel_event
+
+    def _process(device_id, index):
+        device = devices.get(device_id)
+        if not device:
+            _emit(execution_id, {
+                'type': 'device_error',
+                'device_id': device_id,
+                'error': '设备已不存在。',
+                'timestamp': _iso(),
+            })
+            return device_id, {'status': 'error', 'error': '设备已不存在。'}
+        result = _run_device(
+            execution_id, device, phases, variables, dry_run, actor, event,
+        )
+        _emit(execution_id, {
+            'type': 'device_done',
+            'device_id': device_id,
+            'hostname': result.get('hostname') or '',
+            'index': index,
+            'total': total,
+            'status': result.get('status'),
+            'timestamp': _iso(),
+        })
+        return device_id, result
+
+    with ThreadPoolExecutor(max_workers=min(concurrency, max(1, total))) as executor:
+        futures = [
+            executor.submit(_process, device_id, index)
+            for index, device_id in enumerate(device_ids)
+        ]
+        for future in as_completed(futures):
+            device_id, result = future.result()
+            device_results[device_id] = result
+            success, failed, partial = _device_status_counts(device_results)
+            try:
+                with engine_connection() as conn:
+                    conn.execute(
+                        '''UPDATE playbook_executions
+                           SET success_count = ?, failed_count = ?, partial_count = ?,
+                               updated_at = ?
+                         WHERE id = ?''',
+                        (success, failed, partial, _iso(), execution_id),
+                    )
+                    conn.commit()
+            except Exception:  # noqa: BLE001 - 进度写回失败不影响执行
+                logger.warning('Playbook execution progress update failed', exc_info=True)
+
+    cancelled = event.is_set()
+    if not cancelled:
+        try:
+            cancelled = _db_status(execution_id) == 'cancelled'
+        except Exception:  # noqa: BLE001
+            cancelled = False
+    success, failed, partial = _device_status_counts(device_results)
+    if cancelled:
+        final_status = 'cancelled'
+    elif dry_run:
+        final_status = 'dry_run_complete'
+    elif failed and success == 0 and partial == 0:
+        final_status = 'failed'
+    elif failed or partial:
+        final_status = 'partial_failure'
+    else:
+        final_status = 'success'
+
+    from netops.engine.services.playbook_output_service import (
+        cleanup_expired_playbook_outputs,
+        protect_output,
+    )
+
+    ciphertext, placeholder, expires_at, encrypted = protect_output(device_results)
+    with engine_connection() as conn:
+        conn.execute(
+            '''UPDATE playbook_executions
+               SET status = ?, results_json = ?, results_encrypted = ?,
+                   raw_output_expires_at = ?, updated_at = ?,
+                   total_devices = ?, success_count = ?, failed_count = ?, partial_count = ?
+             WHERE id = ?''',
+            (
+                final_status,
+                placeholder,
+                ciphertext,
+                expires_at,
+                _iso(),
+                total,
+                success,
+                failed,
+                partial,
+                execution_id,
+            ),
+        )
+        conn.commit()
+    try:
+        cleanup_expired_playbook_outputs()
+    except Exception:  # noqa: BLE001 - 清理失败不影响本次执行
+        logger.warning('Playbook output cleanup failed', exc_info=True)
+
+    if not encrypted:
+        _emit(execution_id, {
+            'type': 'notice',
+            'level': 'warning',
+            'message': '设备输出加密不可用，本次完整输出未保存，仅保留状态统计。',
+            'timestamp': _iso(),
+        })
+
+    _emit(execution_id, {
+        'type': 'complete',
+        'status': final_status,
+        'summary': {
+            'total': total,
+            'success': success,
+            'failed': failed,
+            'partial': partial,
+        },
+        'timestamp': _iso(),
+    })
