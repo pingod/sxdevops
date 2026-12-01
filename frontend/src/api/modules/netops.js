@@ -178,6 +178,8 @@ export const getMonitoringHistory = (params = {}) => request.get('/netops/monito
 export const getMonitoringCollectionHealth = (params = {}) => request.get('/netops/monitoring/collection-health/', { params })
 export const getHostResources = (params = {}) => request.get('/netops/monitoring/host-resources/', { params })
 export const recordHostResource = () => request.post('/netops/monitoring/host-resources/record/')
+export const getHealthSampleCoverage = () => request.get('/netops/monitoring/health-samples/')
+export const recordHealthSample = () => request.post('/netops/monitoring/health-samples/')
 
 export const listAlerts = (params = {}) => request.get('/netops/alerts/', { params })
 export const getAlertSummary = () => request.get('/netops/alerts/summary/')

@@ -35,9 +35,20 @@
           <span class="toolbar-desc">
             接口 {{ overview.interfaces.up }}/{{ overview.interfaces.total }} 在线，
             高利用率 {{ overview.interfaces.high_utilization }} 个，采集异常 {{ overview.health.collection_anomaly_devices || 0 }} 台。
+            <template v-if="healthSamples.latest_ts">
+              · 健康快照 {{ formatTime(healthSamples.latest_ts) }}（24h {{ healthSamples.samples_24h || 0 }} 条）
+            </template>
+            <template v-else> · 尚无健康快照</template>
           </span>
         </div>
         <div class="workbench-card-actions">
+          <el-button
+            v-if="canManage"
+            :loading="healthRecording"
+            @click="recordHealthSampleNow"
+          >
+            记录健康采样
+          </el-button>
           <el-button :loading="loading" @click="load">
             <el-icon><RefreshRight /></el-icon>
             刷新
@@ -366,12 +377,18 @@ import { computed, onMounted, ref } from 'vue'
 import { Monitor, RefreshRight } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import {
+  getHealthSampleCoverage,
   getHostResources,
   getMonitoringCollectionHealth,
   getMonitoringDevice,
   getMonitoringOverview,
+  recordHealthSample,
   recordHostResource,
 } from '@/api/modules/netops'
+import { useAuthStore } from '@/stores/auth'
+
+const authStore = useAuthStore()
+const canManage = computed(() => authStore.hasPermission('netops.monitoring.manage'))
 
 const loading = ref(false)
 const overview = ref({
@@ -387,6 +404,9 @@ const availabilityFilter = ref('')
 const detailVisible = ref(false)
 const detailLoading = ref(false)
 const detail = ref({ device: null, interfaces: [], trend: { series: [] } })
+
+const healthSamples = ref({ latest_ts: null, samples_24h: 0, sample_interval_seconds: null })
+const healthRecording = ref(false)
 
 const host = ref({ current: null, series: [], alerts: [], thresholds: {} })
 const hostRange = ref(24)
@@ -574,6 +594,28 @@ function changeCollectionPage(page) {
   loadCollectionHealth()
 }
 
+async function loadHealthSamples() {
+  try {
+    const data = await getHealthSampleCoverage()
+    healthSamples.value = data || { latest_ts: null, samples_24h: 0, sample_interval_seconds: null }
+  } catch (error) {
+    healthSamples.value = { latest_ts: null, samples_24h: 0, sample_interval_seconds: null }
+  }
+}
+
+async function recordHealthSampleNow() {
+  healthRecording.value = true
+  try {
+    const data = await recordHealthSample()
+    ElMessage.success(`已记录 ${data?.sample_count || 0} 台设备的健康快照`)
+    await Promise.all([load(), loadHealthSamples()])
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '设备健康采样失败')
+  } finally {
+    healthRecording.value = false
+  }
+}
+
 async function loadHostResources() {
   hostLoading.value = true
   try {
@@ -623,6 +665,7 @@ async function openDevice(row) {
 
 onMounted(() => {
   load()
+  loadHealthSamples()
   loadCollectionHealth()
   loadHostResources()
 })

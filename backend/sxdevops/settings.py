@@ -555,6 +555,13 @@ except (TypeError, ValueError):
 NETOPS_INSPECTION_MASTER_CRON = os.getenv(
     'NETOPS_INSPECTION_MASTER_CRON', '* * * * *'
 ).strip() or '* * * * *'
+# 设备健康快照采样间隔（秒）；netops_scheduler 按该间隔写入 device_health_samples。
+try:
+    NETOPS_HEALTH_SAMPLE_SECONDS = min(
+        max(int(os.getenv('NETOPS_HEALTH_SAMPLE_SECONDS', '60') or 60), 30), 3600,
+    )
+except (TypeError, ValueError):
+    NETOPS_HEALTH_SAMPLE_SECONDS = 60
 # 故障事件按聚合规则从活动告警同步，并按通知联动投递新开/恢复事件。
 NETOPS_INCIDENT_SYNC_CRON = os.getenv(
     'NETOPS_INCIDENT_SYNC_CRON', '* * * * *'

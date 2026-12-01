@@ -9,6 +9,7 @@ from .views import (
     AlertViewSet,
     CapacityViewSet,
     CollectionHealthView,
+    HealthSampleView,
     HostResourceRecordView,
     HostResourceView,
     KnowledgeGraphPathView,
@@ -48,6 +49,11 @@ urlpatterns = [
         'monitoring/host-resources/record/',
         HostResourceRecordView.as_view(),
         name='netops-monitoring-host-resource-record',
+    ),
+    path(
+        'monitoring/health-samples/',
+        HealthSampleView.as_view(),
+        name='netops-monitoring-health-samples',
     ),
     path(
         'knowledge-graph/',

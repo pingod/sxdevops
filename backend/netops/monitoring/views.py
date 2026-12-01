@@ -16,6 +16,7 @@ from . import (
     alert_service,
     capacity_service,
     collection_health,
+    health_samples,
     host_resources,
     knowledge_graph,
     services,
@@ -154,6 +155,47 @@ class HostResourceRecordView(NetopsAPIView):
             },
         )
         return Response(snapshot, status=status.HTTP_201_CREATED)
+
+
+class HealthSampleView(NetopsAPIView):
+    """设备健康快照覆盖读取与手动采样。"""
+
+    netops_module = 'monitoring'
+
+    def get_permissions(self):
+        from rest_framework.permissions import IsAuthenticated
+
+        from rbac.permissions import build_rbac_permission
+
+        code = (
+            'netops.monitoring.manage'
+            if getattr(self.request, 'method', 'GET') == 'POST'
+            else 'netops.monitoring.view'
+        )
+        return [IsAuthenticated(), build_rbac_permission(code)()]
+
+    def get(self, request):
+        with engine_connection() as conn:
+            payload = _run(health_samples.coverage, conn)
+        return Response(payload)
+
+    def post(self, request):
+        payload = _run(health_samples.sample_once)
+        mirror_event(
+            request,
+            action='netops.monitoring.health_sample',
+            title='设备健康快照采样',
+            summary=f"采样 {payload.get('sample_count') or 0} 台设备",
+            result='success',
+            severity='info',
+            resource_type='netops.health_sample',
+            resource_id=str(payload.get('ts') or ''),
+            metadata={
+                'ts': payload.get('ts'),
+                'sample_count': payload.get('sample_count') or 0,
+            },
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
 
 
 class KnowledgeGraphView(NetopsAPIView):
