@@ -510,6 +510,16 @@ export const listPamAssets = (params = {}) => request.get('/netops/pam/assets/',
 
 // ── Wave 8 运行报表 ──
 export const getReportsDashboard = (params = {}) => request.get('/netops/reports/dashboard/', { params })
+export const exportReports = (params = {}) => request.get('/netops/reports/export/', { params, responseType: 'blob' })
+export const listReportSubscriptions = () => request.get('/netops/report-subscriptions/')
+export const getReportSubscription = (id) => request.get(`/netops/report-subscriptions/${id}/`)
+export const createReportSubscription = (data) => request.post('/netops/report-subscriptions/', data)
+export const updateReportSubscription = (id, data) => request.put(`/netops/report-subscriptions/${id}/`, data)
+export const deleteReportSubscription = (id) => request.delete(`/netops/report-subscriptions/${id}/`)
+export const listReportSubscriptionRuns = (id, params = {}) => request.get(`/netops/report-subscriptions/${id}/runs/`, { params })
+export const runReportSubscription = (id) => request.post(`/netops/report-subscriptions/${id}/run/`)
+export const retryReportSubscriptionRun = (id, runId) => request.post(`/netops/report-subscriptions/${id}/runs/${runId}/retry/`)
+export const searchReportRecipients = (params = {}) => request.get('/netops/report-subscriptions/recipients/', { params })
 
 // ── Wave 8 平台注册与版本 ──
 export const listPlatformProfiles = () => request.get('/netops/platforms/profiles/')
@@ -564,6 +574,9 @@ export const updateStorageUsage = (purpose, data) => request.put(`/netops/storag
 export const testStorageUsage = (purpose, data) => request.post(`/netops/storage/usages/${purpose}/test/`, data)
 export const uploadStorageObject = (formData) => request.post('/netops/storage/upload/', formData, { headers: { 'Content-Type': 'multipart/form-data' } })
 export const deleteStorageObject = (data) => request.post('/netops/storage/objects/delete/', data)
+export const listStorageMigrations = (params = {}) => request.get('/netops/storage/migrations/', { params })
+export const getStorageMigration = (id) => request.get(`/netops/storage/migrations/${id}/`)
+export const createStorageMigration = (data) => request.post('/netops/storage/migrations/', data)
 
 // ── Wave 9 知识库 ──
 export const getKnowledgeStats = () => request.get('/netops/knowledge/stats/')

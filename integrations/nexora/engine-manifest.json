@@ -55,6 +55,7 @@
     "celery_app -> netops.engine.celery_app",
     "database/schema.py: PG 16-18 版本检查",
     "database/schema.py: NETOPS_SCHEMA_MANAGED 时跳过 init_db",
-    "services/ip_locator_service.py: 移除 import 期 init_db 调用"
+    "services/ip_locator_service.py: 移除 import 期 init_db 调用",
+    "services/storage_service.py: 本地 Provider 允许空凭据"
   ]
 }

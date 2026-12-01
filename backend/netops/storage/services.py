@@ -1,14 +1,18 @@
-"""对象存储状态、Provider 管理与 S3 对象操作。
+"""对象存储状态、Provider 管理与对象浏览/上传。
 
-存储 Provider 的读取、S3 客户端与配置快照序列化由 vendored NEXORA 引擎负责；
-Provider 的增删改与对象上传/删除在本适配层完成，凭据沿用引擎的 AES-GCM 加密。
+支持 S3 兼容后端与本地文件系统后端。存储 Provider 的读取与 S3 客户端由
+vendored NEXORA 引擎负责；本地 Provider 以 ``endpoint_url`` 作为根目录，
+对象列表由适配层遍历目录生成，凭据仍沿用引擎的 AES-GCM 加密。
 """
 from __future__ import annotations
 
+import io
+import os
 import posixpath
 import re
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import urlparse
 
 from netops.core.db import engine_connection
@@ -17,6 +21,8 @@ PURPOSE = 'config_backup'
 CONFIG_OBJECT_RE = re.compile(r'\.cfg(?:\.(?:gz|enc))?$', re.IGNORECASE)
 PAGE_SIZE_MAX = 1000
 PROVIDER_BACKEND = 's3'
+PROVIDER_BACKENDS = ('s3', 'local')
+LOCAL_PROVIDER_BUCKET = 'local'
 PROVIDER_NAME_MAX = 128
 PROVIDER_ENDPOINT_MAX = 2048
 PROVIDER_BUCKET_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{1,253}[A-Za-z0-9]')
@@ -114,11 +120,16 @@ def get_storage_status():
     health_ok = False
     health_message = '存储 Provider 未配置'
     try:
-        _binding, profile = service_module.resolve_storage_usage(PURPOSE)
-        storage_service = service_module.build_storage_service(purpose=PURPOSE)
+        binding, profile = service_module.resolve_storage_usage(PURPOSE)
+        storage_service = _service(
+            profile,
+            bucket=binding.bucket_override,
+            key_prefix=binding.key_prefix,
+            purpose=PURPOSE,
+        )
         backend = storage_service.name
-        endpoint = profile.endpoint_url if backend == 's3' else ''
-        bucket = storage_service.bucket if backend == 's3' else ''
+        endpoint = profile.endpoint_url if backend in PROVIDER_BACKENDS else ''
+        bucket = storage_service.bucket if backend in PROVIDER_BACKENDS else ''
         configuration_source = profile.source
         effective_default_id = profile.id or (
             'environment' if profile.source == 'environment' else None
@@ -136,7 +147,7 @@ def get_storage_status():
     degraded = not health_ok or counts['pending'] > 0 or counts['error'] > 0
     return {
         'backend': backend,
-        'provider': 'S3-compatible' if backend == 's3' else 'Local filesystem',
+        'provider': 'S3-compatible' if backend == 's3' else 'Local filesystem' if backend == 'local' else backend,
         'endpoint': endpoint,
         'bucket': bucket,
         'status': 'degraded' if degraded else 'ready',
@@ -157,9 +168,35 @@ def _profile(provider_id):
         profile = module.get_storage_provider_config(provider_id)
     else:
         profile = module.effective_storage_provider()
-    if str(profile.backend or '').strip().lower() != 's3':
-        raise ValueError('所选存储 Provider 不是 S3')
+    if str(profile.backend or '').strip().lower() not in PROVIDER_BACKENDS:
+        raise ValueError('所选存储 Provider 后端不受支持')
     return profile
+
+
+def _local_root(profile):
+    if profile.source == 'database' and profile.endpoint_url:
+        return profile.endpoint_url
+    from netops.engine.core.config import settings as engine_settings
+
+    return engine_settings.STORAGE_LOCAL_ROOT
+
+
+def _service(profile, *, bucket=None, key_prefix='', purpose=None):
+    """按 Provider 后端构建服务；本地 Provider 的根目录取自 endpoint_url。"""
+    module = _storage()
+    if str(profile.backend or '').strip().lower() == 'local':
+        backend = module.LocalStorageBackend(
+            _local_root(profile), bucket=bucket or profile.bucket or None,
+        )
+        return module.StorageService(
+            backend,
+            storage_config_id=profile.id,
+            key_prefix=key_prefix,
+            purpose=purpose,
+        )
+    return module._service_for_profile(
+        profile, bucket=bucket, key_prefix=key_prefix, purpose=purpose,
+    )
 
 
 # ── 存储 Provider 管理 ──
@@ -184,6 +221,7 @@ def _provider_item(profile):
         ),
         'name': profile.name,
         'backend': profile.backend,
+        'backend_family': 'local' if str(profile.backend).lower() == 'local' else 's3',
         'endpoint_url': profile.endpoint_url,
         'bucket': profile.bucket,
         'region': profile.region,
@@ -243,6 +281,20 @@ def _provider_bool(data, field, default):
     raise ValueError(f'{field} 必须是布尔值')
 
 
+def _validate_local_root(value):
+    text = str(value or '').strip()
+    if not text or '\x00' in text:
+        raise ValueError('本地存储根目录必填')
+    if len(text) > PROVIDER_ENDPOINT_MAX:
+        raise ValueError(f'本地存储根目录不能超过 {PROVIDER_ENDPOINT_MAX}')
+    if not os.path.isabs(text):
+        raise ValueError('本地存储根目录必须是绝对路径')
+    normalized = os.path.normpath(text)
+    if normalized in {'/', '\\'}:
+        raise ValueError('本地存储根目录不能是文件系统根')
+    return normalized
+
+
 def _validate_endpoint(value):
     parsed = urlparse(value)
     if (
@@ -262,20 +314,27 @@ def _validate_provider(payload):
     if len(name) > PROVIDER_NAME_MAX:
         raise ValueError(f'name 长度不能超过 {PROVIDER_NAME_MAX}')
     backend = str(payload.get('backend') or PROVIDER_BACKEND).strip().lower()
-    if backend != PROVIDER_BACKEND:
-        raise ValueError('目前只支持 s3 存储 Provider')
+    if backend not in PROVIDER_BACKENDS:
+        raise ValueError('存储 Provider 后端仅支持 s3 或 local')
     endpoint = str(payload.get('endpoint_url') or '').strip()
     if not endpoint:
-        raise ValueError('endpoint_url 必填')
+        raise ValueError('本地存储根目录必填' if backend == 'local' else 'endpoint_url 必填')
     if len(endpoint) > PROVIDER_ENDPOINT_MAX:
         raise ValueError(f'endpoint_url 长度不能超过 {PROVIDER_ENDPOINT_MAX}')
-    _validate_endpoint(endpoint)
-    bucket = str(payload.get('bucket') or '').strip()
-    if not bucket or not PROVIDER_BUCKET_RE.fullmatch(bucket):
-        raise ValueError('bucket 名称不合法')
-    region = str(payload.get('region') or 'us-east-1').strip() or 'us-east-1'
-    if len(region) > 128:
-        raise ValueError('region 长度不能超过 128')
+    if backend == 'local':
+        endpoint = _validate_local_root(endpoint)
+        bucket = str(payload.get('bucket') or '').strip() or LOCAL_PROVIDER_BUCKET
+        if not PROVIDER_BUCKET_RE.fullmatch(bucket):
+            raise ValueError('bucket 名称不合法')
+        region = 'local'
+    else:
+        _validate_endpoint(endpoint)
+        bucket = str(payload.get('bucket') or '').strip()
+        if not bucket or not PROVIDER_BUCKET_RE.fullmatch(bucket):
+            raise ValueError('bucket 名称不合法')
+        region = str(payload.get('region') or 'us-east-1').strip() or 'us-east-1'
+        if len(region) > 128:
+            raise ValueError('region 长度不能超过 128')
     notes = str(payload.get('notes') or '').strip()
     if len(notes) > PROVIDER_NOTES_MAX:
         raise ValueError(f'notes 长度不能超过 {PROVIDER_NOTES_MAX}')
@@ -358,9 +417,13 @@ def create_provider(data):
     values = _validate_provider(data)
     access_key = _provider_text(data, 'access_key_id', 512)
     secret_key = _provider_text(data, 'secret_access_key', PROVIDER_CREDENTIAL_MAX)
-    if not access_key or not secret_key:
-        raise ValueError('S3 Access Key 与 Secret Key 均为必填')
-    encrypt = _credential_encryptor()
+    encrypted_access = encrypted_secret = ''
+    if values['backend'] == 's3':
+        if not access_key or not secret_key:
+            raise ValueError('S3 Access Key 与 Secret Key 均为必填')
+        encrypt = _credential_encryptor()
+        encrypted_access = encrypt(access_key)
+        encrypted_secret = encrypt(secret_key)
     provider_id = str(uuid.uuid4())
     now = _now_iso()
     with engine_connection() as conn:
@@ -377,7 +440,7 @@ def create_provider(data):
                 (
                     provider_id, values['name'], values['backend'],
                     values['endpoint_url'], values['bucket'], values['region'],
-                    encrypt(access_key), encrypt(secret_key),
+                    encrypted_access, encrypted_secret,
                     values['force_path_style'], values['verify_tls'],
                     values['is_default'], values['notes'], now, now,
                 ),
@@ -416,8 +479,10 @@ def update_provider(provider_id, data):
         _provider_text(data, 'secret_access_key', PROVIDER_CREDENTIAL_MAX)
         or current.secret_access_key
     )
-    if not access_key or not secret_key:
+    if values['backend'] == 's3' and (not access_key or not secret_key):
         raise ValueError('S3 Access Key 与 Secret Key 均为必填')
+    if values['backend'] == 'local':
+        access_key = secret_key = ''
     connection_changed = any((
         values['backend'] != current.backend,
         values['endpoint_url'] != current.endpoint_url,
@@ -428,7 +493,7 @@ def update_provider(provider_id, data):
         access_key != current.access_key_id,
         secret_key != current.secret_access_key,
     ))
-    encrypt = _credential_encryptor()
+    encrypt = _credential_encryptor() if values['backend'] == 's3' else (lambda value: '')
     with engine_connection() as conn:
         if not _provider_row(conn, provider_id):
             raise LookupError('存储 Provider 不存在')
@@ -451,12 +516,12 @@ def update_provider(provider_id, data):
         try:
             conn.execute(
                 '''UPDATE storage_provider_configs
-                   SET name=?, endpoint_url=?, bucket=?, region=?,
+                   SET name=?, backend=?, endpoint_url=?, bucket=?, region=?,
                        access_key_id_encrypted=?, secret_access_key_encrypted=?,
                        force_path_style=?, verify_tls=?, is_default=?, notes=?, updated_at=?
                    WHERE id=?''',
                 (
-                    values['name'], values['endpoint_url'], values['bucket'],
+                    values['name'], values['backend'], values['endpoint_url'], values['bucket'],
                     values['region'], encrypt(access_key), encrypt(secret_key),
                     values['force_path_style'], values['verify_tls'],
                     values['is_default'], values['notes'], _now_iso(), provider_id,
@@ -510,8 +575,10 @@ def test_provider(data):
     values = _validate_provider(data)
     access_key = _provider_text(data, 'access_key_id', 512)
     secret_key = _provider_text(data, 'secret_access_key', PROVIDER_CREDENTIAL_MAX)
-    if not access_key or not secret_key:
+    if values['backend'] == 's3' and (not access_key or not secret_key):
         raise ValueError('S3 Access Key 与 Secret Key 均为必填')
+    if values['backend'] == 'local':
+        access_key = secret_key = ''
     module = _storage()
     profile = module.StorageProviderConfig(
         id=None,
@@ -539,7 +606,7 @@ def test_saved_provider(provider_id):
 
 def _provider_health(module, profile):
     try:
-        ok, message = module._service_for_profile(profile).health_check()
+        ok, message = _service(profile).health_check()
     except Exception as exc:  # noqa: BLE001 - 只返回安全摘要
         return {'ok': False, 'success': False, 'message': f'存储检查失败：{type(exc).__name__}'}
     return {'ok': bool(ok), 'success': bool(ok), 'message': str(message or '')}
@@ -655,7 +722,7 @@ def test_usage(purpose, data):
     purpose, values = _usage_values(module, purpose, data)
     try:
         profile = _usage_profile(module, values['provider_mode'], values['provider_id'])
-        service = module._service_for_profile(
+        service = _service(
             profile,
             bucket=values['bucket_override'],
             key_prefix=values['key_prefix'],
@@ -701,8 +768,7 @@ def upload_object(provider_id, upload, content_type='', object_key=''):
         raise ValueError('文件不能超过 100 MB')
     key = _object_key(provider_id, upload, object_key)
     profile = _profile(provider_id)
-    module = _storage()
-    service = module._service_for_profile(profile)
+    service = _service(profile)
     existed = False
     try:
         existed = bool(service.exists(key))
@@ -715,16 +781,55 @@ def upload_object(provider_id, upload, content_type='', object_key=''):
         content_type=str(content_type or getattr(upload, 'content_type', '') or '')[:255] or None,
     )
     bucket = str(service.bucket or profile.bucket or '')
+    backend = str(profile.backend or '').strip().lower()
     return {
         'provider_id': profile.id or BUILTIN_PROVIDER_ID,
+        'backend': backend,
         'object_key': stored.object_key,
-        's3_uri': f's3://{bucket}/{stored.object_key}',
+        'uri': _object_uri(backend, bucket, stored.object_key),
+        's3_uri': f's3://{bucket}/{stored.object_key}' if backend == 's3' else '',
         'size': stored.size,
         'content_type': stored.content_type or '',
         'etag': stored.etag or '',
         'sha256': stored.sha256 or '',
         'overwritten': existed,
     }
+
+
+def upload_bytes(object_key, content, content_type='', provider_id=None):
+    """按对象键写入字节内容（供报表订阅等内部任务使用）。"""
+    module = _storage()
+    try:
+        key = module.normalize_object_key(str(object_key or ''))
+    except (TypeError, ValueError) as exc:
+        raise ValueError('object_key 不合法') from exc
+    if not key:
+        raise ValueError('object_key 必填')
+    data = bytes(content or b'')
+    if not data:
+        raise ValueError('内容为空')
+    profile = _profile(provider_id)
+    service = _service(profile)
+    stored = _storage_call(
+        service.put_stream, key, io.BytesIO(data), content_type=str(content_type or '')[:255] or None,
+    )
+    bucket = str(service.bucket or profile.bucket or '')
+    backend = str(profile.backend or '').strip().lower()
+    return {
+        'provider_id': profile.id or BUILTIN_PROVIDER_ID,
+        'backend': backend,
+        'object_key': stored.object_key,
+        'uri': _object_uri(backend, bucket, stored.object_key),
+        's3_uri': f's3://{bucket}/{stored.object_key}' if backend == 's3' else '',
+        'size': stored.size,
+        'sha256': stored.sha256 or '',
+        'etag': stored.etag or '',
+    }
+
+
+def _object_uri(backend, bucket, key):
+    scheme = 'local' if str(backend or '').lower() == 'local' else 's3'
+    return f'{scheme}://{bucket}/{key}'
 
 
 def delete_object(provider_id, object_key=''):
@@ -736,7 +841,7 @@ def delete_object(provider_id, object_key=''):
     if not key:
         raise ValueError('object_key 必填')
     profile = _profile(provider_id)
-    service = module._service_for_profile(profile)
+    service = _service(profile)
     try:
         if not service.exists(key):
             raise LookupError('对象不存在')
@@ -756,6 +861,58 @@ def _storage_call(function, *args, **kwargs):
         raise LookupError('配置文件对象不存在') from exc
     except module.StorageError as exc:
         raise StorageUnavailable('对象存储不可用，请检查存储配置与凭据。') from exc
+
+
+def _local_listing(profile, prefix, delimiter, continuation_token, page_size):
+    root = Path(_local_root(profile)).expanduser().resolve()
+    prefix = str(prefix or '').lstrip('/')
+    keys = []
+    if root.is_dir():
+        for dirpath, _dirnames, filenames in os.walk(root):
+            relative = os.path.relpath(dirpath, root)
+            relative = '' if relative == '.' else relative.replace(os.sep, '/')
+            for name in filenames:
+                key = f'{relative}/{name}' if relative else name
+                if key.startswith(prefix):
+                    keys.append(key)
+    keys.sort()
+    folders = []
+    if delimiter == '/':
+        direct = []
+        for key in keys:
+            rest = key[len(prefix):]
+            if '/' in rest:
+                folders.append(prefix + rest.split('/', 1)[0] + '/')
+            else:
+                direct.append(key)
+        folders = sorted(set(folders))
+    else:
+        direct = keys
+    token = str(continuation_token or '').strip()
+    try:
+        offset = int(token) if token else 0
+    except (TypeError, ValueError):
+        raise ValueError('continuation_token 不合法') from None
+    if offset < 0:
+        raise ValueError('continuation_token 不合法')
+    page_keys = direct[offset:offset + page_size]
+    items = []
+    for key in page_keys:
+        path = root / Path(*key.split('/'))
+        try:
+            stat = path.stat()
+            size = int(stat.st_size)
+            modified = datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat()
+        except OSError:
+            size = 0
+            modified = None
+        items.append({
+            'object_key': key,
+            'size': size,
+            'last_modified': modified,
+        })
+    next_token = str(offset + page_size) if offset + page_size < len(direct) else None
+    return items, folders, next_token, bool(next_token)
 
 
 def list_objects(provider_id=None, prefix='', delimiter='/', continuation_token=None,
@@ -779,33 +936,51 @@ def list_objects(provider_id=None, prefix='', delimiter='/', continuation_token=
         raise ValueError(f'page_size 必须在 1–{PAGE_SIZE_MAX} 之间')
 
     profile = _profile(provider_id)
-    module = _storage()
-    service = module._service_for_profile(profile)
-    page = _storage_call(
-        service.list_objects_page,
-        prefix=prefix,
-        delimiter=delimiter,
-        continuation_token=continuation_token,
-        max_keys=page_size,
-    )
+    service = _service(profile)
+    backend = str(profile.backend or '').strip().lower()
     bucket = str(service.bucket or profile.bucket or '')
-    return {
-        'provider_id': profile.id or 'environment',
-        'provider_name': profile.name,
-        'endpoint_url': profile.endpoint_url,
-        'bucket': bucket,
-        'items': [
+    if backend == 'local':
+        items, folders, next_token, truncated = _local_listing(
+            profile, prefix, delimiter, continuation_token, page_size,
+        )
+    else:
+        page = _storage_call(
+            service.list_objects_page,
+            prefix=prefix,
+            delimiter=delimiter,
+            continuation_token=continuation_token,
+            max_keys=page_size,
+        )
+        items = [
             {
                 'object_key': item.object_key,
-                's3_uri': f's3://{bucket}/{item.object_key}',
                 'size': item.size,
                 'last_modified': item.last_modified,
             }
             for item in page.items
+        ]
+        folders = list(page.common_prefixes)
+        next_token = page.next_continuation_token
+        truncated = page.is_truncated
+    return {
+        'provider_id': profile.id or 'environment',
+        'provider_name': profile.name,
+        'backend': backend,
+        'endpoint_url': profile.endpoint_url,
+        'bucket': bucket,
+        'items': [
+            {
+                **item,
+                'uri': _object_uri(backend, bucket, item['object_key']),
+                's3_uri': (
+                    f's3://{bucket}/{item["object_key"]}' if backend == 's3' else ''
+                ),
+            }
+            for item in items
         ],
-        'folders': list(page.common_prefixes),
-        'next_continuation_token': page.next_continuation_token,
-        'is_truncated': page.is_truncated,
+        'folders': folders,
+        'next_continuation_token': next_token,
+        'is_truncated': truncated,
     }
 
 
@@ -836,8 +1011,7 @@ def _download_filename(object_key):
 def read_object(provider_id=None, object_key=''):
     key = _config_object_key(object_key)
     profile = _profile(provider_id)
-    module = _storage()
-    service = module._service_for_profile(profile)
+    service = _service(profile)
     stream = _storage_call(service.get_stream, key)
     try:
         payload = stream.read()

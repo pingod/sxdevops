@@ -1,5 +1,7 @@
 """对象存储状态与浏览的单元测试（不连接 S3）。"""
 import os
+import tempfile
+from pathlib import Path
 
 from django.apps import apps as django_apps
 from django.test import SimpleTestCase, override_settings
@@ -9,9 +11,11 @@ from django.urls import reverse
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
+from netops.storage import migrations as storage_migrations
 from netops.storage import services
 from netops.storage.urls import router
 from netops.storage.views import (
+    StorageMigrationViewSet,
     StorageProviderViewSet,
     StorageUsageViewSet,
     StorageViewSet,
@@ -21,7 +25,10 @@ from netops.storage.views import (
 class StorageRouteTests(SimpleTestCase):
     def test_wave8_storage_routes_are_registered(self):
         prefixes = {prefix for prefix, _viewset, _basename in router.registry}
-        self.assertEqual(prefixes, {'storage', 'storage/providers', 'storage/usages'})
+        self.assertEqual(
+            prefixes,
+            {'storage', 'storage/providers', 'storage/usages', 'storage/migrations'},
+        )
 
     def test_app_is_installed(self):
         config = django_apps.get_app_config('netops_storage')
@@ -67,6 +74,14 @@ class StorageRouteTests(SimpleTestCase):
                 kwargs={'pk': 'provider-1'},
             ),
             '/api/netops/storage/providers/provider-1/test/',
+        )
+        self.assertEqual(
+            reverse('netops-storage-migration-list'),
+            '/api/netops/storage/migrations/',
+        )
+        self.assertEqual(
+            reverse('netops-storage-migration-detail', kwargs={'pk': 'smig_1'}),
+            '/api/netops/storage/migrations/smig_1/',
         )
 
 
@@ -174,9 +189,28 @@ class StorageProviderPayloadTests(SimpleTestCase):
         with self.assertRaisesMessage(ValueError, 'bucket'):
             services._validate_provider(self._payload(bucket='a'))
 
-    def test_non_s3_backend_is_rejected(self):
-        with self.assertRaisesMessage(ValueError, 's3'):
-            services._validate_provider(self._payload(backend='local'))
+    def test_unknown_backend_is_rejected(self):
+        with self.assertRaisesMessage(ValueError, 's3 或 local'):
+            services._validate_provider(self._payload(backend='ftp'))
+
+    def test_local_backend_uses_absolute_root_and_default_bucket(self):
+        values = services._validate_provider(self._payload(
+            backend='local', endpoint_url='/var/lib/netops-blob', bucket='',
+        ))
+        self.assertEqual(values['backend'], 'local')
+        self.assertEqual(values['endpoint_url'], '/var/lib/netops-blob')
+        self.assertEqual(values['bucket'], 'local')
+        self.assertEqual(values['region'], 'local')
+
+    def test_local_backend_rejects_relative_root(self):
+        with self.assertRaisesMessage(ValueError, '绝对路径'):
+            services._validate_provider(self._payload(
+                backend='local', endpoint_url='relative/path',
+            ))
+        with self.assertRaisesMessage(ValueError, '文件系统根'):
+            services._validate_provider(self._payload(
+                backend='local', endpoint_url='/',
+            ))
 
     def test_boolean_fields_accept_string_forms(self):
         values = services._validate_provider(
@@ -267,5 +301,116 @@ class StorageUsageTests(SimpleTestCase):
         )
         self.assertEqual(
             StorageUsageViewSet.rbac_permissions['test'],
+            'netops.storage.manage',
+        )
+
+
+class StorageLocalListingTests(SimpleTestCase):
+    def _profile(self, root):
+        return type('Profile', (), {
+            'source': 'database',
+            'backend': 'local',
+            'endpoint_url': root,
+            'bucket': 'local',
+        })()
+
+    def test_local_listing_splits_folders_and_pages(self):
+        with tempfile.TemporaryDirectory() as root:
+            Path(root, 'a.cfg').write_text('a', encoding='utf-8')
+            Path(root, 'sub').mkdir()
+            Path(root, 'sub', 'b.cfg').write_text('bb', encoding='utf-8')
+            Path(root, 'sub', 'deep').mkdir()
+            Path(root, 'sub', 'deep', 'c.txt').write_text('ccc', encoding='utf-8')
+            profile = self._profile(root)
+            items, folders, token, truncated = services._local_listing(
+                profile, '', '/', None, 10,
+            )
+            self.assertEqual([item['object_key'] for item in items], ['a.cfg'])
+            self.assertEqual(folders, ['sub/'])
+            self.assertFalse(truncated)
+            self.assertIsNone(token)
+
+            items, folders, token, truncated = services._local_listing(
+                profile, '', '', None, 2,
+            )
+            self.assertEqual(
+                [item['object_key'] for item in items],
+                ['a.cfg', 'sub/b.cfg'],
+            )
+            self.assertEqual(folders, [])
+            self.assertTrue(truncated)
+            self.assertEqual(token, '2')
+            items, _folders, token, truncated = services._local_listing(
+                profile, '', '', token, 2,
+            )
+            self.assertEqual(
+                [item['object_key'] for item in items],
+                ['sub/deep/c.txt'],
+            )
+            self.assertFalse(truncated)
+            self.assertIsNone(token)
+
+    def test_local_listing_rejects_invalid_token(self):
+        with tempfile.TemporaryDirectory() as root:
+            with self.assertRaisesMessage(ValueError, 'continuation_token'):
+                services._local_listing(
+                    self._profile(root), '', '', 'abc', 10,
+                )
+
+
+class StorageMigrationCopyTests(SimpleTestCase):
+    def _services(self, source_root, target_root):
+        from netops.engine.services import storage_service
+
+        return (
+            storage_service.StorageService(
+                storage_service.LocalStorageBackend(source_root, bucket='local')
+            ),
+            storage_service.StorageService(
+                storage_service.LocalStorageBackend(target_root, bucket='local')
+            ),
+        )
+
+    def test_copy_verifies_sha256_and_skips_existing(self):
+        with tempfile.TemporaryDirectory() as source_root, \
+                tempfile.TemporaryDirectory() as target_root:
+            Path(source_root, 'configs').mkdir()
+            Path(source_root, 'configs', 'r1.cfg').write_text('hostname r1', encoding='utf-8')
+            source, target = self._services(source_root, target_root)
+            result = storage_migrations.copy_object(
+                source, target, 'configs/r1.cfg', 'copy/r1.cfg', verify=True,
+            )
+            self.assertEqual(result['status'], 'copied')
+            self.assertTrue(result['verified'])
+            self.assertEqual(
+                Path(target_root, 'copy', 'r1.cfg').read_text(encoding='utf-8'),
+                'hostname r1',
+            )
+            skipped = storage_migrations.copy_object(
+                source, target, 'configs/r1.cfg', 'copy/r1.cfg', verify=True,
+            )
+            self.assertEqual(skipped['status'], 'skipped')
+
+    def test_target_key_keeps_relative_paths(self):
+        self.assertEqual(
+            storage_migrations._target_key('configs/r1.cfg', 'configs', 'backup'),
+            'backup/r1.cfg',
+        )
+        self.assertEqual(
+            storage_migrations._target_key('configs/r1.cfg', 'configs/', ''),
+            'r1.cfg',
+        )
+        self.assertEqual(
+            storage_migrations._target_key('r1.cfg', '', ''),
+            'r1.cfg',
+        )
+
+    def test_migration_view_permissions(self):
+        self.assertEqual(StorageMigrationViewSet.netops_module, 'storage')
+        self.assertEqual(
+            StorageMigrationViewSet.rbac_permissions['list'], 'netops.storage.view'
+        )
+        self.assertEqual(
+            StorageMigrationViewSet.rbac_permissions['create'],
             'netops.storage.manage',
         )

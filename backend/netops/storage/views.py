@@ -7,9 +7,10 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import APIException
 from rest_framework.response import Response
 
+from netops.core.audit import mirror_event
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
-from . import services
+from . import migrations, services
 
 
 class StorageUnavailableAPI(APIException):
@@ -162,3 +163,39 @@ class StorageProviderViewSet(NetopsServiceViewSet):
     @action(detail=True, methods=['post'], url_path='test')
     def test_saved(self, request, pk=None):
         return Response(_run(services.test_saved_provider, pk))
+
+
+class StorageMigrationViewSet(NetopsServiceViewSet):
+    """Provider 之间的对象迁移任务：创建、列表、进度与校验结果。"""
+
+    netops_module = 'storage'
+    rbac_permissions = {
+        'list': 'netops.storage.view',
+        'retrieve': 'netops.storage.view',
+        'create': 'netops.storage.manage',
+    }
+
+    def list(self, request):
+        return Response(_run(
+            migrations.list_migrations, request.query_params.get('limit') or 50,
+        ))
+
+    def retrieve(self, request, pk=None):
+        return Response(_run(migrations.get_migration, pk))
+
+    def create(self, request):
+        payload = _run(migrations.create_migration, request.user, request.data or {})
+        mirror_event(
+            request=request,
+            action='storage.migration.create',
+            title=f'创建对象迁移 {payload.get("name") or payload.get("id")}',
+            resource_type='netops_storage_migration',
+            resource_id=payload.get('id') or '',
+            resource_name=payload.get('name') or '',
+            metadata={
+                'source_provider_id': payload.get('source_provider_id') or '',
+                'target_provider_id': payload.get('target_provider_id') or '',
+                'prefix': payload.get('prefix') or '',
+            },
+        )
+        return Response(payload, status=http_status.HTTP_202_ACCEPTED)

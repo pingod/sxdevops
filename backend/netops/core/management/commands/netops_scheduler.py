@@ -106,6 +106,22 @@ class Command(BaseCommand):
             misfire_grace_time=120,
         )
 
+
+    def _register_report_subscriptions(self, scheduler):
+        """每分钟创建到期报表订阅并执行待推送/待重试记录。"""
+        from netops.reporting.subscriptions import dispatch
+
+        scheduler.add_job(
+            dispatch,
+            'interval',
+            minutes=1,
+            id='netops_report_subscriptions',
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=120,
+        )
+
     async def _run(self, *, refresh_seconds, once):
         from netops.engine.core.scheduler_manager import scheduler
         from netops.engine.services.scheduler_service import sync_scheduler_jobs
@@ -115,6 +131,7 @@ class Command(BaseCommand):
         self._register_rotation_sweep(scheduler)
         self._register_capacity_snapshot(scheduler)
         self._register_sla_sweep(scheduler)
+        self._register_report_subscriptions(scheduler)
         job_count = len(scheduler.get_jobs())
         self.stdout.write(f'netops scheduler 同步完成，任务数: {job_count}')
         if once:

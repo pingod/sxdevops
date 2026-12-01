@@ -100,13 +100,17 @@
         <el-table-column label="Endpoint / Bucket" min-width="240">
           <template #default="{ row }">
             <span>{{ row.endpoint_url }}</span>
-            <span class="netops-device-sub">{{ row.bucket }} · {{ row.region }}</span>
+            <span class="netops-device-sub">
+              {{ row.backend === 'local' ? `本地目录 · ${row.bucket || 'local'}` : `${row.bucket} · ${row.region}` }}
+            </span>
           </template>
         </el-table-column>
-        <el-table-column label="凭据" width="160">
+        <el-table-column label="后端 / 凭据" width="170">
           <template #default="{ row }">
-            <span>{{ row.access_key_id_masked || '未配置' }}</span>
-            <span class="netops-device-sub">{{ row.has_secret_key ? 'Secret 已保存' : '无 Secret' }}</span>
+            <el-tag size="small" :type="row.backend === 'local' ? 'info' : 'primary'">{{ row.backend || 's3' }}</el-tag>
+            <span class="netops-device-sub">
+              {{ row.backend === 'local' ? '无需访问密钥' : (row.has_secret_key ? 'Secret 已保存' : '无 Secret') }}
+            </span>
           </template>
         </el-table-column>
         <el-table-column label="来源" width="100">
@@ -174,17 +178,17 @@
     <div v-if="canManage" class="workbench-card release-content-card netops-storage-browser">
       <div class="section-toolbar">
         <div class="toolbar-head">
-          <span class="toolbar-title">S3 对象浏览</span>
-          <span class="toolbar-desc">仅支持 S3 兼容存储；只读取配置文件对象（.cfg / .cfg.gz / .cfg.enc）。</span>
+          <span class="toolbar-title">对象浏览</span>
+          <span class="toolbar-desc">支持 S3 兼容与本地文件系统 Provider；配置文件（.cfg / .cfg.gz / .cfg.enc）可查看内容。</span>
         </div>
       </div>
 
       <el-alert
-        v-if="status.backend !== 's3'"
+        v-if="!['s3', 'local'].includes(status.backend)"
         type="info"
         :closable="false"
         show-icon
-        title="当前存储后端不是 S3，无法浏览对象；仅显示 Provider 状态。"
+        title="当前存储后端未就绪，无法浏览对象；请先完成 Provider 与用途路由配置。"
       />
 
       <template v-else>
@@ -231,8 +235,10 @@
           </el-table-column>
           <el-table-column label="操作" width="190" fixed="right">
             <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="viewObject(row)">查看</el-button>
-              <el-button link type="primary" size="small" @click="downloadObject(row)">下载</el-button>
+              <template v-if="isConfigObject(row)">
+                <el-button link type="primary" size="small" @click="viewObject(row)">查看</el-button>
+                <el-button link type="primary" size="small" @click="downloadObject(row)">下载</el-button>
+              </template>
               <el-button link type="danger" size="small" @click="removeObject(row)">删除</el-button>
             </template>
           </el-table-column>
@@ -240,6 +246,65 @@
 
         <div v-if="browser.truncated" class="netops-storage-more">当前页已截断，可继续翻页或缩小前缀。</div>
       </template>
+    </div>
+
+    <div class="workbench-card release-content-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
+          <span class="toolbar-title">对象迁移</span>
+          <span class="toolbar-desc">在 Provider 之间复制对象；默认跳过同名对象，可开启 SHA-256 校验，进度与不一致数量实时记录。</span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-button :loading="migrations.loading" @click="loadMigrations">刷新</el-button>
+          <el-button v-if="canManage" type="primary" @click="openMigrationDialog">新建迁移</el-button>
+        </div>
+      </div>
+      <el-table v-loading="migrations.loading" :data="migrations.items" size="small" empty-text="暂无对象迁移任务">
+        <el-table-column label="任务" min-width="200">
+          <template #default="{ row }">
+            <div class="netops-device-cell">
+              <span class="netops-device-name">{{ row.name || row.id }}</span>
+              <span class="netops-device-sub">{{ row.source_provider_name }} → {{ row.target_provider_name }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="前缀" min-width="150">
+          <template #default="{ row }">{{ row.prefix || '/（全部）' }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="100">
+          <template #default="{ row }">
+            <el-tag size="small" :type="migrationTag(row.status)">{{ migrationLabel(row.status) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="进度" min-width="200">
+          <template #default="{ row }">
+            <el-progress
+              :percentage="migrationPercent(row)"
+              :status="row.status === 'failed' ? 'exception' : (row.status === 'completed' ? 'success' : undefined)"
+              :stroke-width="8"
+            />
+            <span class="netops-device-sub">
+              已处理 {{ row.processed }}/{{ row.total_objects }}，复制 {{ row.copied }}，跳过 {{ row.skipped }}，失败 {{ row.failed }}
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column label="校验" width="110">
+          <template #default="{ row }">
+            <el-tag v-if="row.verify" size="small" :type="row.verification_mismatches ? 'danger' : 'success'">
+              {{ row.verification_mismatches ? `${row.verification_mismatches} 不一致` : '通过' }}
+            </el-tag>
+            <span v-else>未启用</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="创建时间" min-width="160">
+          <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="100" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="openMigrationDetail(row)">详情</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
     </div>
 
     <el-dialog v-model="usageDialog.visible" :title="`用途路由 · ${usageDialog.label || usageDialog.purpose}`" width="520px">
@@ -280,24 +345,39 @@
         <el-form-item label="名称" required>
           <el-input v-model="providerDialog.name" maxlength="128" placeholder="例如 prod-minio" />
         </el-form-item>
-        <el-form-item label="Endpoint" required>
-          <el-input v-model="providerDialog.endpointUrl" maxlength="2048" placeholder="https://s3.example.com" />
+        <el-form-item label="后端">
+          <el-radio-group v-model="providerDialog.backend" :disabled="Boolean(providerDialog.id)">
+            <el-radio value="s3">S3 兼容</el-radio>
+            <el-radio value="local">本地文件系统</el-radio>
+          </el-radio-group>
         </el-form-item>
-        <el-form-item label="Bucket" required>
-          <el-input v-model="providerDialog.bucket" maxlength="255" placeholder="netops-backup" />
+        <el-form-item :label="providerDialog.backend === 'local' ? '根目录' : 'Endpoint'" required>
+          <el-input
+            v-model="providerDialog.endpointUrl"
+            maxlength="2048"
+            :placeholder="providerDialog.backend === 'local' ? '/data/netops-blob（绝对路径，目录需存在）' : 'https://s3.example.com'"
+          />
         </el-form-item>
-        <el-form-item label="Region">
-          <el-input v-model="providerDialog.region" maxlength="128" placeholder="us-east-1" />
+        <el-form-item label="Bucket">
+          <el-input v-model="providerDialog.bucket" maxlength="255" :required="providerDialog.backend === 's3'" :placeholder="providerDialog.backend === 'local' ? '留空使用 local' : 'netops-backup'" />
         </el-form-item>
-        <el-form-item label="Access Key">
-          <el-input v-model="providerDialog.accessKey" maxlength="512" autocomplete="off" :placeholder="providerDialog.id ? '留空保持原凭据' : '必填'" />
-        </el-form-item>
-        <el-form-item label="Secret Key">
-          <el-input v-model="providerDialog.secretKey" type="password" show-password autocomplete="new-password" :placeholder="providerDialog.id ? '留空保持原凭据' : '必填'" />
-        </el-form-item>
-        <el-form-item label="选项">
-          <el-checkbox v-model="providerDialog.forcePathStyle">Path-style 访问</el-checkbox>
-          <el-checkbox v-model="providerDialog.verifyTls">校验 TLS</el-checkbox>
+        <template v-if="providerDialog.backend === 's3'">
+          <el-form-item label="Region">
+            <el-input v-model="providerDialog.region" maxlength="128" placeholder="us-east-1" />
+          </el-form-item>
+          <el-form-item label="Access Key">
+            <el-input v-model="providerDialog.accessKey" maxlength="512" autocomplete="off" :placeholder="providerDialog.id ? '留空保持原凭据' : '必填'" />
+          </el-form-item>
+          <el-form-item label="Secret Key">
+            <el-input v-model="providerDialog.secretKey" type="password" show-password autocomplete="new-password" :placeholder="providerDialog.id ? '留空保持原凭据' : '必填'" />
+          </el-form-item>
+          <el-form-item label="选项">
+            <el-checkbox v-model="providerDialog.forcePathStyle">Path-style 访问</el-checkbox>
+            <el-checkbox v-model="providerDialog.verifyTls">校验 TLS</el-checkbox>
+            <el-checkbox v-model="providerDialog.isDefault">设为默认</el-checkbox>
+          </el-form-item>
+        </template>
+        <el-form-item v-else label="选项">
           <el-checkbox v-model="providerDialog.isDefault">设为默认</el-checkbox>
         </el-form-item>
         <el-form-item label="备注">
@@ -308,6 +388,69 @@
         <el-button @click="providerDialog.visible = false">取消</el-button>
         <el-button :loading="providerDialog.testing" @click="testProviderDraft">测试连接</el-button>
         <el-button type="primary" :loading="providerDialog.saving" @click="saveProvider">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="migrationDialog.visible" title="新建对象迁移" width="560px">
+      <el-form label-width="110px">
+        <el-form-item label="任务名称">
+          <el-input v-model="migrationDialog.name" maxlength="128" placeholder="留空自动生成" />
+        </el-form-item>
+        <el-form-item label="源 Provider" required>
+          <el-select v-model="migrationDialog.sourceProviderId" style="width: 100%" placeholder="选择源 Provider">
+            <el-option v-for="item in databaseProviders" :key="item.id" :label="`${item.name}（${item.backend}）`" :value="item.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="目标 Provider" required>
+          <el-select v-model="migrationDialog.targetProviderId" style="width: 100%" placeholder="选择目标 Provider">
+            <el-option v-for="item in databaseProviders" :key="item.id" :label="`${item.name}（${item.backend}）`" :value="item.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="源前缀">
+          <el-input v-model="migrationDialog.prefix" maxlength="512" placeholder="可选，如 configs/prod" />
+        </el-form-item>
+        <el-form-item label="目标前缀">
+          <el-input v-model="migrationDialog.targetPrefix" maxlength="512" placeholder="留空沿用源前缀" />
+        </el-form-item>
+        <el-form-item label="选项">
+          <el-checkbox v-model="migrationDialog.overwrite">覆盖目标同名对象</el-checkbox>
+          <el-checkbox v-model="migrationDialog.verify">复制后校验 SHA-256</el-checkbox>
+        </el-form-item>
+        <el-form-item label="限制">
+          <span class="netops-device-sub">单次最多 1000 个对象；迁移在后台执行，可在列表中查看进度。</span>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="migrationDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="migrationDialog.saving" @click="saveMigration">开始迁移</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="migrationDetail.visible" title="对象迁移详情" width="620px">
+      <el-descriptions :column="2" border size="small">
+        <el-descriptions-item label="任务">{{ migrationDetail.item.name || migrationDetail.item.id }}</el-descriptions-item>
+        <el-descriptions-item label="状态">
+          <el-tag size="small" :type="migrationTag(migrationDetail.item.status)">{{ migrationLabel(migrationDetail.item.status) }}</el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item label="源">{{ migrationDetail.item.source_provider_name }}</el-descriptions-item>
+        <el-descriptions-item label="目标">{{ migrationDetail.item.target_provider_name }}</el-descriptions-item>
+        <el-descriptions-item label="前缀">{{ migrationDetail.item.prefix || '/（全部）' }}</el-descriptions-item>
+        <el-descriptions-item label="目标前缀">{{ migrationDetail.item.target_prefix || migrationDetail.item.prefix || '/' }}</el-descriptions-item>
+        <el-descriptions-item label="对象">{{ migrationDetail.item.processed }}/{{ migrationDetail.item.total_objects }}</el-descriptions-item>
+        <el-descriptions-item label="复制 / 跳过 / 失败">
+          {{ migrationDetail.item.copied }} / {{ migrationDetail.item.skipped }} / {{ migrationDetail.item.failed }}
+        </el-descriptions-item>
+        <el-descriptions-item label="字节">{{ formatSize(migrationDetail.item.copied_bytes) }} / {{ formatSize(migrationDetail.item.total_bytes) }}</el-descriptions-item>
+        <el-descriptions-item label="校验">
+          {{ migrationDetail.item.verify ? (migrationDetail.item.verification_mismatches ? `${migrationDetail.item.verification_mismatches} 个不一致` : '通过') : '未启用' }}
+        </el-descriptions-item>
+        <el-descriptions-item label="开始时间">{{ formatTime(migrationDetail.item.started_at) }}</el-descriptions-item>
+        <el-descriptions-item label="结束时间">{{ formatTime(migrationDetail.item.finished_at) }}</el-descriptions-item>
+        <el-descriptions-item label="最近对象" :span="2">{{ migrationDetail.item.last_object || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="错误" :span="2">{{ migrationDetail.item.error || '-' }}</el-descriptions-item>
+      </el-descriptions>
+      <template #footer>
+        <el-button @click="migrationDetail.visible = false">关闭</el-button>
       </template>
     </el-dialog>
 
@@ -356,15 +499,18 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Coin, RefreshRight } from '@element-plus/icons-vue'
 import {
+  createStorageMigration,
   createStorageProvider,
   deleteStorageObject,
   deleteStorageProvider,
+  getStorageMigration,
   getStorageObjectContent,
   getStorageStatus,
+  listStorageMigrations,
   listStorageObjects,
   listStorageProviders,
   listStorageUsages,
@@ -412,6 +558,7 @@ const providerDialog = reactive({
   testing: false,
   id: '',
   name: '',
+  backend: 's3',
   endpointUrl: '',
   bucket: '',
   region: 'us-east-1',
@@ -451,6 +598,45 @@ const contentDialog = reactive({
   content: '',
 })
 
+const migrations = reactive({ items: [], loading: false })
+const migrationDialog = reactive({
+  visible: false,
+  saving: false,
+  name: '',
+  sourceProviderId: '',
+  targetProviderId: '',
+  prefix: '',
+  targetPrefix: '',
+  overwrite: false,
+  verify: true,
+})
+const migrationDetail = reactive({
+  visible: false,
+  item: {
+    id: '',
+    name: '',
+    status: '',
+    source_provider_name: '',
+    target_provider_name: '',
+    prefix: '',
+    target_prefix: '',
+    processed: 0,
+    total_objects: 0,
+    copied: 0,
+    skipped: 0,
+    failed: 0,
+    verification_mismatches: 0,
+    copied_bytes: 0,
+    total_bytes: 0,
+    verify: true,
+    last_object: '',
+    error: '',
+    started_at: '',
+    finished_at: '',
+  },
+})
+let migrationTimer = null
+
 function formatTime(value) {
   if (!value) return '-'
   const date = new Date(value)
@@ -463,6 +649,10 @@ function formatSize(value) {
   if (size >= 1024 * 1024) return `${(size / 1024 / 1024).toFixed(2)} MB`
   if (size >= 1024) return `${(size / 1024).toFixed(1)} KB`
   return `${size} B`
+}
+
+function isConfigObject(row) {
+  return /\.cfg(?:\.(?:gz|enc))?$/i.test(String(row?.object_key || ''))
 }
 
 async function loadProviders() {
@@ -570,20 +760,41 @@ async function saveUsage() {
 }
 
 function providerPayload() {
+  const backend = providerDialog.backend || 's3'
   const payload = {
     name: providerDialog.name.trim(),
-    backend: 's3',
+    backend,
     endpoint_url: providerDialog.endpointUrl.trim(),
-    bucket: providerDialog.bucket.trim(),
-    region: providerDialog.region.trim() || 'us-east-1',
-    force_path_style: providerDialog.forcePathStyle,
-    verify_tls: providerDialog.verifyTls,
+    bucket: providerDialog.bucket.trim() || (backend === 'local' ? 'local' : ''),
     is_default: providerDialog.isDefault,
     notes: providerDialog.notes.trim(),
   }
+  if (backend === 'local') return payload
+  Object.assign(payload, {
+    region: providerDialog.region.trim() || 'us-east-1',
+    force_path_style: providerDialog.forcePathStyle,
+    verify_tls: providerDialog.verifyTls,
+  })
   if (providerDialog.accessKey.trim()) payload.access_key_id = providerDialog.accessKey.trim()
   if (providerDialog.secretKey.trim()) payload.secret_access_key = providerDialog.secretKey.trim()
   return payload
+}
+
+function providerFormReady(payload, { requireCredentials = false } = {}) {
+  if (!payload.name || !payload.endpoint_url) {
+    ElMessage.warning('请填写名称与 Endpoint / 根目录')
+    return false
+  }
+  if (payload.backend === 's3' && !payload.bucket) {
+    ElMessage.warning('S3 Provider 必须填写 Bucket')
+    return false
+  }
+  if (requireCredentials && payload.backend === 's3'
+    && (!payload.access_key_id || !payload.secret_access_key)) {
+    ElMessage.warning('新建 S3 Provider 必须填写 Access Key 与 Secret Key')
+    return false
+  }
+  return true
 }
 
 function openProviderDialog(row = null) {
@@ -593,6 +804,7 @@ function openProviderDialog(row = null) {
     testing: false,
     id: row?.id || '',
     name: row?.name || '',
+    backend: row?.backend || 's3',
     endpointUrl: row?.endpoint_url || '',
     bucket: row?.bucket || '',
     region: row?.region || 'us-east-1',
@@ -607,10 +819,7 @@ function openProviderDialog(row = null) {
 
 async function testProviderDraft() {
   const payload = providerPayload()
-  if (!payload.name || !payload.endpoint_url || !payload.bucket) {
-    ElMessage.warning('请先填写名称、Endpoint 与 Bucket')
-    return
-  }
+  if (!providerFormReady(payload)) return
   providerDialog.testing = true
   try {
     const result = providerDialog.id && !payload.access_key_id && !payload.secret_access_key
@@ -627,14 +836,7 @@ async function testProviderDraft() {
 
 async function saveProvider() {
   const payload = providerPayload()
-  if (!payload.name || !payload.endpoint_url || !payload.bucket) {
-    ElMessage.warning('请填写名称、Endpoint 与 Bucket')
-    return
-  }
-  if (!providerDialog.id && (!payload.access_key_id || !payload.secret_access_key)) {
-    ElMessage.warning('新建 Provider 必须填写 Access Key 与 Secret Key')
-    return
-  }
+  if (!providerFormReady(payload, { requireCredentials: !providerDialog.id })) return
   providerDialog.saving = true
   try {
     if (providerDialog.id) await updateStorageProvider(providerDialog.id, payload)
@@ -752,7 +954,7 @@ async function loadStatus() {
       counts: { ready: 0, pending: 0, error: 0, legacy: 0, spool: 0, ...(data?.counts || {}) },
       recent_errors: Array.isArray(data?.recent_errors) ? data.recent_errors : [],
     })
-    if (canManage.value && status.backend === 's3') await loadObjects('')
+    if (canManage.value && ['s3', 'local'].includes(status.backend)) await loadObjects('')
   } catch (error) {
     // 错误提示由请求层统一处理
   } finally {
@@ -857,9 +1059,109 @@ async function copyContent() {
   }
 }
 
+function migrationLabel(value) {
+  return { pending: '排队中', running: '执行中', completed: '已完成', failed: '失败', cancelled: '已取消' }[value] || value || '-'
+}
+function migrationTag(value) {
+  return { pending: 'info', running: 'warning', completed: 'success', failed: 'danger', cancelled: 'info' }[value] || 'info'
+}
+function migrationPercent(row) {
+  const total = Number(row?.total_objects || 0)
+  if (!total) return row?.status === 'completed' ? 100 : 0
+  return Math.min(100, Math.round((Number(row.processed || 0) / total) * 100))
+}
+
+async function loadMigrations() {
+  migrations.loading = true
+  try {
+    const data = await listStorageMigrations({ limit: 50 })
+    migrations.items = Array.isArray(data?.items) ? data.items : []
+  } catch (error) {
+    migrations.items = []
+  } finally {
+    migrations.loading = false
+  }
+  ensureMigrationPolling()
+}
+
+function ensureMigrationPolling() {
+  const active = migrations.items.some((item) => ['pending', 'running'].includes(item.status))
+  if (active && !migrationTimer) {
+    migrationTimer = setInterval(async () => {
+      await loadMigrations()
+    }, 3000)
+  } else if (!active && migrationTimer) {
+    clearInterval(migrationTimer)
+    migrationTimer = null
+  }
+}
+
+function openMigrationDialog() {
+  Object.assign(migrationDialog, {
+    visible: true,
+    saving: false,
+    name: '',
+    sourceProviderId: '',
+    targetProviderId: '',
+    prefix: '',
+    targetPrefix: '',
+    overwrite: false,
+    verify: true,
+  })
+  loadProviders()
+}
+
+async function saveMigration() {
+  if (!migrationDialog.sourceProviderId || !migrationDialog.targetProviderId) {
+    ElMessage.warning('请选择源 Provider 与目标 Provider')
+    return
+  }
+  if (migrationDialog.sourceProviderId === migrationDialog.targetProviderId) {
+    ElMessage.warning('源 Provider 与目标 Provider 不能相同')
+    return
+  }
+  migrationDialog.saving = true
+  try {
+    await createStorageMigration({
+      name: migrationDialog.name.trim() || undefined,
+      source_provider_id: migrationDialog.sourceProviderId,
+      target_provider_id: migrationDialog.targetProviderId,
+      prefix: migrationDialog.prefix.trim() || undefined,
+      target_prefix: migrationDialog.targetPrefix.trim() || undefined,
+      overwrite: migrationDialog.overwrite,
+      verify: migrationDialog.verify,
+    })
+    migrationDialog.visible = false
+    ElMessage.success('迁移任务已创建')
+    await loadMigrations()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    migrationDialog.saving = false
+  }
+}
+
+async function openMigrationDetail(row) {
+  migrationDetail.item = { ...row }
+  migrationDetail.visible = true
+  try {
+    migrationDetail.item = await getStorageMigration(row.id)
+  } catch (error) {
+    // 保留列表中的快照
+  }
+}
+
 onMounted(async () => {
   if (canManage.value) await Promise.all([loadProviders(), loadUsages()])
   await loadStatus()
+  await loadMigrations()
+})
+
+onBeforeUnmount(() => {
+  if (migrationTimer) {
+    clearInterval(migrationTimer)
+    migrationTimer = null
+  }
 })
 </script>
 

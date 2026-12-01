@@ -103,6 +103,38 @@ TEXT_PATCHES = [
         "                'ORDER BY priority ASC, id ASC'\n",
     ),
     (
+        'services/storage_service.py',
+        '    encrypted_access_key = str(_row_value(row, "access_key_id_encrypted", "") or "")\n'
+        '    encrypted_secret_key = str(_row_value(row, "secret_access_key_encrypted", "") or "")\n'
+        '    try:\n'
+        '        access_key = decrypt_credential(encrypted_access_key)\n'
+        '        secret_key = decrypt_credential(encrypted_secret_key)\n'
+        '    except Exception as exc:\n'
+        '        raise StorageError("Storage provider credentials could not be decrypted") from exc\n'
+        '    if (encrypted_access_key and access_key is None) or (encrypted_secret_key and secret_key is None):\n'
+        '        raise StorageError("Storage provider credentials could not be decrypted")\n'
+        '    if not str(access_key or "").strip() or not str(secret_key or "").strip():\n'
+        '        raise StorageError("Storage provider credentials are not configured")\n',
+        '    encrypted_access_key = str(_row_value(row, "access_key_id_encrypted", "") or "")\n'
+        '    encrypted_secret_key = str(_row_value(row, "secret_access_key_encrypted", "") or "")\n'
+        '    backend = str(_row_value(row, "backend", "s3") or "s3").strip().lower()\n'
+        '    if not encrypted_access_key and not encrypted_secret_key and backend == "local":\n'
+        '        # 本地文件系统 Provider 不需要访问密钥。\n'
+        '        access_key = secret_key = ""\n'
+        '    else:\n'
+        '        try:\n'
+        '            access_key = decrypt_credential(encrypted_access_key)\n'
+        '            secret_key = decrypt_credential(encrypted_secret_key)\n'
+        '        except Exception as exc:\n'
+        '            raise StorageError("Storage provider credentials could not be decrypted") from exc\n'
+        '        if (encrypted_access_key and access_key is None) or (encrypted_secret_key and secret_key is None):\n'
+        '            raise StorageError("Storage provider credentials could not be decrypted")\n'
+        '        if backend == "s3" and (\n'
+        '            not str(access_key or "").strip() or not str(secret_key or "").strip()\n'
+        '        ):\n'
+        '            raise StorageError("Storage provider credentials are not configured")\n',
+    ),
+    (
         'services/ip_locator_service.py',
         '    init_db()\n\n# 模块加载时建表\ntry:\n    _ensure_arp_cache_table()\n'
         'except Exception:\n    logger.warning("[IPLocator] arp_cache table init deferred")\n',
@@ -324,6 +356,7 @@ def main() -> int:
             'database/schema.py: PG 16-18 版本检查',
             'database/schema.py: NETOPS_SCHEMA_MANAGED 时跳过 init_db',
             'services/ip_locator_service.py: 移除 import 期 init_db 调用',
+            'services/storage_service.py: 本地 Provider 允许空凭据',
         ],
     }, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 

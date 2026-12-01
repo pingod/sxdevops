@@ -650,19 +650,26 @@ def _database_provider(provider_id: str) -> StorageProviderConfig:
         raise StorageError("Storage provider configuration was not found")
     encrypted_access_key = str(_row_value(row, "access_key_id_encrypted", "") or "")
     encrypted_secret_key = str(_row_value(row, "secret_access_key_encrypted", "") or "")
-    try:
-        access_key = decrypt_credential(encrypted_access_key)
-        secret_key = decrypt_credential(encrypted_secret_key)
-    except Exception as exc:
-        raise StorageError("Storage provider credentials could not be decrypted") from exc
-    if (encrypted_access_key and access_key is None) or (encrypted_secret_key and secret_key is None):
-        raise StorageError("Storage provider credentials could not be decrypted")
-    if not str(access_key or "").strip() or not str(secret_key or "").strip():
-        raise StorageError("Storage provider credentials are not configured")
+    backend = str(_row_value(row, "backend", "s3") or "s3").strip().lower()
+    if not encrypted_access_key and not encrypted_secret_key and backend == "local":
+        # 本地文件系统 Provider 不需要访问密钥。
+        access_key = secret_key = ""
+    else:
+        try:
+            access_key = decrypt_credential(encrypted_access_key)
+            secret_key = decrypt_credential(encrypted_secret_key)
+        except Exception as exc:
+            raise StorageError("Storage provider credentials could not be decrypted") from exc
+        if (encrypted_access_key and access_key is None) or (encrypted_secret_key and secret_key is None):
+            raise StorageError("Storage provider credentials could not be decrypted")
+        if backend == "s3" and (
+            not str(access_key or "").strip() or not str(secret_key or "").strip()
+        ):
+            raise StorageError("Storage provider credentials are not configured")
     return StorageProviderConfig(
         id=str(_row_value(row, "id", provider_id)),
         name=str(_row_value(row, "name", "")),
-        backend=str(_row_value(row, "backend", "s3") or "s3").strip().lower(),
+        backend=backend,
         endpoint_url=str(_row_value(row, "endpoint_url", "") or ""),
         bucket=str(_row_value(row, "bucket", "") or ""),
         region=str(_row_value(row, "region", "us-east-1") or "us-east-1"),
