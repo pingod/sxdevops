@@ -140,6 +140,22 @@ export const acknowledgeAlert = (id, data = {}) => request.post(`/netops/alerts/
 export const assignAlert = (id, data = {}) => request.post(`/netops/alerts/${id}/assign/`, data)
 export const resolveAlert = (id, data = {}) => request.post(`/netops/alerts/${id}/resolve/`, data)
 
+// Wave 3：告警规则、静默与维护窗口
+export const listAlertRules = (params = {}) => request.get('/netops/alert-config/rules/', { params })
+export const getAlertRule = (id) => request.get(`/netops/alert-config/rules/${id}/`)
+export const createAlertRule = (data) => request.post('/netops/alert-config/rules/', data)
+export const updateAlertRule = (id, data) => request.put(`/netops/alert-config/rules/${id}/`, data)
+export const deleteAlertRule = (id) => request.delete(`/netops/alert-config/rules/${id}/`)
+export const listAlertRuleCatalog = () => request.get('/netops/alert-config/rule-catalog/')
+export const listAlertSilences = (params = {}) => request.get('/netops/alert-config/silences/', { params })
+export const createAlertSilence = (data) => request.post('/netops/alert-config/silences/', data)
+export const expireAlertSilence = (id) => request.post(`/netops/alert-config/silences/${id}/expire/`)
+export const evaluateAlertSilence = (alert) => request.post('/netops/alert-config/silences/evaluate/', { alert })
+export const listAlertMaintenanceWindows = (params = {}) => request.get('/netops/alert-config/maintenance-windows/', { params })
+export const createAlertMaintenanceWindow = (data) => request.post('/netops/alert-config/maintenance-windows/', data)
+export const cancelAlertMaintenanceWindow = (id) => request.post(`/netops/alert-config/maintenance-windows/${id}/cancel/`)
+export const deleteAlertMaintenanceWindow = (id) => request.delete(`/netops/alert-config/maintenance-windows/${id}/`)
+
 export const getTopologyGraph = (params = {}) => request.get('/netops/topology/', { params })
 export const getTopologyLayout = () => request.get('/netops/topology/layout/')
 export const saveTopologyLayout = (layout) => request.put('/netops/topology/layout/', { layout })

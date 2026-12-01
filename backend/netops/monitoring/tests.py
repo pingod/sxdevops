@@ -1,5 +1,6 @@
 """Wave 3 监控、告警、拓扑、WAN 与容量的单元测试（不访问 nexora 数据库）。"""
 import os
+from datetime import datetime
 
 from django.test import SimpleTestCase
 
@@ -7,7 +8,8 @@ from django.test import SimpleTestCase
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops.monitoring import (
-    alert_service, capacity_service, services, snmp_service, topology_service,
+    alert_config_service, alert_service, capacity_service, services,
+    snmp_service, topology_service,
 )
 from netops.monitoring.urls import router
 
@@ -17,7 +19,7 @@ class MonitoringRouteTests(SimpleTestCase):
         prefixes = {prefix for prefix, _viewset, _basename in router.registry}
         self.assertEqual(prefixes, {
             'monitoring', 'alerts', 'topology', 'wan-links', 'capacity',
-            'telemetry',
+            'telemetry', 'alert-config',
         })
 
 
@@ -220,3 +222,72 @@ class SnmpPlanPreviewTests(SimpleTestCase):
         )
         self.assertEqual(preview['coverage']['target_count'], 0)
         self.assertEqual(preview['coverage']['unmatched_online_devices'], 1)
+
+
+class AlertSilenceValidationTests(SimpleTestCase):
+    def test_silence_requires_reason(self):
+        with self.assertRaisesRegex(ValueError, '原因'):
+            alert_config_service.validate_silence_payload({
+                'reason': ' ', 'starts_at': '2026-01-01T00:00:00+00:00',
+                'ends_at': '2026-01-01T01:00:00+00:00',
+            })
+
+    def test_silence_rejects_end_before_start(self):
+        with self.assertRaisesRegex(ValueError, '结束时间'):
+            alert_config_service.validate_silence_payload({
+                'reason': '维护', 'starts_at': '2026-01-01T01:00:00+00:00',
+                'ends_at': '2026-01-01T00:00:00+00:00',
+            })
+
+    def test_silence_normalizes_scope_arrays(self):
+        result = alert_config_service.validate_silence_payload({
+            'reason': '维护',
+            'starts_at': '2026-01-01T00:00:00Z',
+            'ends_at': '2026-01-01T01:00:00Z',
+            'scope': {'device_ids': [' d1 ', '', 'd2'], 'alert_types': ['link_down']},
+        })
+        self.assertEqual(result['scope']['device_ids'], ['d1', 'd2'])
+        self.assertEqual(result['scope']['alert_types'], ['link_down'])
+        self.assertTrue(result['starts_at'].endswith('+00:00'))
+
+    def test_silence_rejects_unknown_scope_field(self):
+        with self.assertRaisesRegex(ValueError, '不支持'):
+            alert_config_service.validate_silence_payload({
+                'reason': '维护',
+                'starts_at': '2026-01-01T00:00:00Z',
+                'ends_at': '2026-01-01T01:00:00Z',
+                'scope': {'site': 'x'},
+            })
+
+
+class AlertSilenceWindowBoundaryTests(SimpleTestCase):
+    """静默窗口边界：起止时刻包含，窗口前后不抑制。"""
+
+    candidates = [{
+        'id': 'silence-boundary',
+        'tenant_id': 'tenant-default',
+        'scope': {'device_ids': ['d1']},
+        'reason': '维护',
+        'starts_at': '2026-01-01T10:00:00+00:00',
+        'ends_at': '2026-01-01T11:00:00+00:00',
+    }]
+
+    def _match(self, now_iso, device_id='d1'):
+        from netops.engine.services.alert_control_service import find_active_silence_for_alert
+
+        now = datetime.fromisoformat(now_iso)
+        return find_active_silence_for_alert(
+            {'device_id': device_id, 'tenant_id': 'tenant-default'},
+            now=now,
+            candidates=self.candidates,
+        )
+
+    def test_silence_matches_start_and_end_boundaries(self):
+        self.assertIsNotNone(self._match('2026-01-01T10:00:00+00:00'))
+        self.assertIsNotNone(self._match('2026-01-01T10:30:00+00:00'))
+        self.assertIsNotNone(self._match('2026-01-01T11:00:00+00:00'))
+
+    def test_silence_misses_outside_window_and_other_device(self):
+        self.assertIsNone(self._match('2026-01-01T09:59:59+00:00'))
+        self.assertIsNone(self._match('2026-01-01T11:00:01+00:00'))
+        self.assertIsNone(self._match('2026-01-01T10:30:00+00:00', device_id='d2'))

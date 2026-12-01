@@ -1,0 +1,677 @@
+<template>
+  <div class="fade-in release-page workbench-page-shell">
+    <section class="hero panel">
+      <div class="release-hero-copy">
+        <div class="release-hero-title-row release-hero-title-inline">
+          <span class="release-header-icon"><el-icon><SetUp /></el-icon></span>
+          <h2>告警配置</h2>
+        </div>
+      </div>
+    </section>
+
+    <div class="audit-grid">
+      <div class="audit-card audit-card--inline">
+        <div class="stat-value">{{ rules.total }}</div>
+        <div class="stat-label">规则总数</div>
+      </div>
+      <div class="audit-card audit-card--inline audit-card--success">
+        <div class="stat-value">{{ enabledRules }}</div>
+        <div class="stat-label">启用规则</div>
+      </div>
+      <div class="audit-card audit-card--inline audit-card--warning">
+        <div class="stat-value">{{ silences.length }}</div>
+        <div class="stat-label">生效静默</div>
+      </div>
+      <div class="audit-card audit-card--inline audit-card--danger">
+        <div class="stat-value">{{ activeWindows }}</div>
+        <div class="stat-label">进行中维护窗口</div>
+      </div>
+    </div>
+
+    <div class="workbench-card release-content-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
+          <span class="toolbar-title">告警规则与抑制</span>
+          <span class="toolbar-desc">静默只抑制通知、保留告警记录；维护窗口按资源或条件匹配并抑制窗口内的通知。</span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-button :loading="loading" @click="loadAll">
+            <el-icon><RefreshRight /></el-icon>
+            刷新
+          </el-button>
+          <el-button v-if="canManage && activeTab === 'rules'" type="primary" @click="openRuleDialog()">
+            <el-icon><Plus /></el-icon>
+            新建规则
+          </el-button>
+          <el-button v-if="canManage && activeTab === 'silences'" type="primary" @click="openSilenceDialog">
+            <el-icon><Plus /></el-icon>
+            新建静默
+          </el-button>
+          <el-button v-if="canManage && activeTab === 'windows'" type="primary" @click="openWindowDialog">
+            <el-icon><Plus /></el-icon>
+            新建维护窗口
+          </el-button>
+        </div>
+      </div>
+
+      <el-alert
+        v-if="errorMessage"
+        type="info"
+        :closable="false"
+        show-icon
+        :title="errorMessage"
+        style="margin-bottom: 12px"
+      />
+
+      <el-tabs v-model="activeTab">
+        <el-tab-pane label="告警规则" name="rules">
+          <el-table v-loading="loading" :data="rules.items" stripe>
+            <el-table-column prop="name" label="规则" min-width="200" />
+            <el-table-column prop="metric_type" label="指标" min-width="150" />
+            <el-table-column label="级别" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="severityTag(row.severity)">{{ severityLabel(row.severity) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="阈值" width="90">
+              <template #default="{ row }">{{ row.threshold ?? '-' }}</template>
+            </el-table-column>
+            <el-table-column label="范围" min-width="160">
+              <template #default="{ row }">{{ row.scope_type }} {{ row.scope_value || '' }}</template>
+            </el-table-column>
+            <el-table-column label="持续" width="90">
+              <template #default="{ row }">{{ row.for_duration_seconds || 0 }}s</template>
+            </el-table-column>
+            <el-table-column label="启用" width="80">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '是' : '否' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column v-if="canManage" label="操作" width="120" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="openRuleDialog(row)">编辑</el-button>
+                <el-button link type="danger" size="small" @click="removeRule(row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无告警规则" :image-size="80" />
+            </template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination
+              v-model:current-page="rulePage"
+              :page-size="20"
+              :total="rules.total"
+              layout="total, prev, pager, next"
+              @current-change="loadRules"
+            />
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane label="通知静默" name="silences">
+          <el-table v-loading="loading" :data="silences" stripe>
+            <el-table-column prop="reason" label="原因" min-width="200" />
+            <el-table-column label="范围" min-width="220">
+              <template #default="{ row }">{{ scopeText(row.scope) }}</template>
+            </el-table-column>
+            <el-table-column label="开始" width="170">
+              <template #default="{ row }">{{ formatTime(row.starts_at) }}</template>
+            </el-table-column>
+            <el-table-column label="结束" width="170">
+              <template #default="{ row }">{{ formatTime(row.ends_at) }}</template>
+            </el-table-column>
+            <el-table-column prop="created_by" label="创建人" width="120" />
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">{{ row.status }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column v-if="canManage" label="操作" width="100" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="danger" size="small" :disabled="row.status !== 'active'" @click="expireSilence(row)">结束</el-button>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无生效中的静默" :image-size="80" />
+            </template>
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane label="维护窗口" name="windows">
+          <el-table v-loading="loading" :data="windows" stripe>
+            <el-table-column prop="name" label="窗口" min-width="200" />
+            <el-table-column label="资源" min-width="200">
+              <template #default="{ row }">{{ (row.target_ips || []).join(', ') || row.target_ip || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="windowTag(row.runtime_status)">{{ windowLabel(row.runtime_status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="开始" width="170">
+              <template #default="{ row }">{{ formatTime(row.starts_at) }}</template>
+            </el-table-column>
+            <el-table-column label="结束" width="170">
+              <template #default="{ row }">{{ formatTime(row.ends_at) }}</template>
+            </el-table-column>
+            <el-table-column prop="last_match_count" label="命中" width="80" />
+            <el-table-column v-if="canManage" label="操作" width="130" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="warning" size="small" :disabled="row.runtime_status === 'cancelled'" @click="cancelWindow(row)">取消</el-button>
+                <el-button link type="danger" size="small" @click="removeWindow(row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无维护窗口" :image-size="80" />
+            </template>
+          </el-table>
+        </el-tab-pane>
+      </el-tabs>
+    </div>
+
+    <el-dialog v-model="ruleDialogVisible" :title="ruleEditing ? '编辑告警规则' : '新建告警规则'" width="680px">
+      <el-form label-width="120px">
+        <el-form-item label="名称" required>
+          <el-input v-model="ruleForm.name" maxlength="160" />
+        </el-form-item>
+        <el-form-item label="指标类型" required>
+          <el-select v-model="ruleForm.metric_type" filterable style="width: 100%">
+            <el-option v-for="item in metricTypes" :key="item" :label="item" :value="item" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="严重级别" required>
+          <el-select v-model="ruleForm.severity" style="width: 100%">
+            <el-option label="严重" value="critical" />
+            <el-option label="重要" value="major" />
+            <el-option label="警告" value="warning" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="阈值">
+          <el-input-number v-model="ruleForm.threshold" :precision="2" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="范围类型">
+          <el-select v-model="ruleForm.scope_type" style="width: 100%">
+            <el-option v-for="item in scopeTypes" :key="item" :label="item" :value="item" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="范围值">
+          <el-input v-model="ruleForm.scope_value" :disabled="ruleForm.scope_type === 'global'" placeholder="设备 ID、站点、角色或 JSON 条件" />
+        </el-form-item>
+        <el-form-item label="持续秒数">
+          <el-input-number v-model="ruleForm.for_duration_seconds" :min="0" />
+        </el-form-item>
+        <el-form-item label="通知渠道">
+          <el-select v-model="ruleForm.notification_channels" multiple style="width: 100%">
+            <el-option v-for="item in channelOptions" :key="item.value" :label="item.label" :value="item.value" />
+          </el-select>
+          <div class="netops-field-hint">{{ channelHint }}</div>
+        </el-form-item>
+        <el-form-item label="启用">
+          <el-switch v-model="ruleForm.enabled" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="ruleDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="ruleSaving" @click="saveRule">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="silenceDialogVisible" title="新建通知静默" width="620px">
+      <el-form label-width="110px">
+        <el-form-item label="原因" required>
+          <el-input v-model="silenceForm.reason" maxlength="200" />
+        </el-form-item>
+        <el-form-item label="开始时间" required>
+          <el-date-picker v-model="silenceForm.starts_at" type="datetime" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="结束时间" required>
+          <el-date-picker v-model="silenceForm.ends_at" type="datetime" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="设备 ID">
+          <el-input v-model="silenceForm.deviceIds" placeholder="多个用逗号分隔" />
+        </el-form-item>
+        <el-form-item label="站点 ID">
+          <el-input v-model="silenceForm.siteIds" placeholder="多个用逗号分隔" />
+        </el-form-item>
+        <el-form-item label="告警类型">
+          <el-input v-model="silenceForm.alertTypes" placeholder="多个用逗号分隔" />
+        </el-form-item>
+        <div class="netops-form-hint">范围全部留空表示静默所有告警；静默期间告警仍会生成并保留记录。</div>
+      </el-form>
+      <template #footer>
+        <el-button @click="silenceDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="silenceSaving" @click="saveSilence">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="windowDialogVisible" title="新建维护窗口" width="640px">
+      <el-form label-width="120px">
+        <el-form-item label="名称" required>
+          <el-input v-model="windowForm.name" maxlength="160" />
+        </el-form-item>
+        <el-form-item label="资源 IP" required>
+          <el-input v-model="windowForm.targetIps" placeholder="多个 IP 用逗号分隔" />
+        </el-form-item>
+        <el-form-item label="开始时间" required>
+          <el-date-picker v-model="windowForm.starts_at" type="datetime" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="结束时间" required>
+          <el-date-picker v-model="windowForm.ends_at" type="datetime" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="原因">
+          <el-input v-model="windowForm.reason" />
+        </el-form-item>
+        <el-form-item label="标题匹配">
+          <el-input v-model="windowForm.title_pattern" placeholder="可选，用于条件模式" />
+        </el-form-item>
+        <div class="netops-form-hint">按资源匹配时填写 IP；窗口内命中的告警会被抑制通知，记录仍然保留。</div>
+      </el-form>
+      <template #footer>
+        <el-button @click="windowDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="windowSaving" @click="saveWindow">保存</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Plus, RefreshRight, SetUp } from '@element-plus/icons-vue'
+import {
+  cancelAlertMaintenanceWindow,
+  createAlertMaintenanceWindow,
+  createAlertRule,
+  createAlertSilence,
+  deleteAlertMaintenanceWindow,
+  deleteAlertRule,
+  expireAlertSilence,
+  listAlertMaintenanceWindows,
+  listAlertRules,
+  listAlertSilences,
+  updateAlertRule,
+} from '@/api/modules/netops'
+import { useAuthStore } from '@/stores/auth'
+
+const authStore = useAuthStore()
+const canManage = computed(() => authStore.hasPermission('netops.alert.manage'))
+
+const loading = ref(false)
+const errorMessage = ref('')
+const activeTab = ref('rules')
+const rules = ref({ items: [], total: 0, supported_metric_types: [] })
+const rulePage = ref(1)
+const silences = ref([])
+const windows = ref([])
+
+const ruleDialogVisible = ref(false)
+const ruleSaving = ref(false)
+const ruleEditing = ref(null)
+const ruleForm = reactive({
+  name: '',
+  metric_type: '',
+  severity: 'major',
+  threshold: null,
+  scope_type: 'global',
+  scope_value: '',
+  for_duration_seconds: 0,
+  notification_channels: ['feishu'],
+  enabled: true,
+})
+
+const silenceDialogVisible = ref(false)
+const silenceSaving = ref(false)
+const silenceForm = reactive({
+  reason: '',
+  starts_at: '',
+  ends_at: '',
+  deviceIds: '',
+  siteIds: '',
+  alertTypes: '',
+})
+
+const windowDialogVisible = ref(false)
+const windowSaving = ref(false)
+const windowForm = reactive({
+  name: '',
+  targetIps: '',
+  starts_at: '',
+  ends_at: '',
+  reason: '',
+  title_pattern: '',
+})
+
+const metricTypes = computed(() => {
+  const supported = rules.value.supported_metric_types
+  if (Array.isArray(supported) && supported.length) return supported
+  return Object.keys(rules.value.collection_catalog || {})
+})
+const scopeTypes = ['global', 'site', 'device', 'devices', 'interface', 'role', 'composite', 'ip', 'tag']
+const hostMetric = computed(() => String(ruleForm.metric_type || '').startsWith('host_'))
+const channelOptions = computed(() => {
+  const options = [
+    { value: 'feishu', label: '飞书 Webhook' },
+    { value: 'email', label: '邮件' },
+  ]
+  if (hostMetric.value) options.unshift({ value: 'workspace', label: '站内通知' })
+  return options
+})
+const channelHint = computed(() => (
+  hostMetric.value
+    ? '主机类指标可用站内通知、飞书或邮件；留空时默认站内通知。'
+    : '网络指标使用飞书 Webhook 或邮件；留空时默认飞书。'
+))
+const defaultChannels = computed(() => (hostMetric.value ? ['workspace'] : ['feishu']))
+const allowedChannels = computed(() => channelOptions.value.map(item => item.value))
+const enabledRules = computed(() => (rules.value.items || []).filter(item => item.enabled).length)
+const activeWindows = computed(() => (windows.value || []).filter(item => item.runtime_status === 'active').length)
+
+function severityTag(value) {
+  return { critical: 'danger', major: 'warning', warning: 'info' }[value] || 'info'
+}
+
+function severityLabel(value) {
+  return { critical: '严重', major: '重要', warning: '警告' }[value] || value || '-'
+}
+
+function windowTag(status) {
+  return { active: 'danger', scheduled: 'warning', expired: 'info', cancelled: 'info' }[status] || 'info'
+}
+
+function windowLabel(status) {
+  return { active: '进行中', scheduled: '待开始', expired: '已结束', cancelled: '已取消' }[status] || status || '-'
+}
+
+function formatTime(value) {
+  if (!value) return '-'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return String(value)
+  return date.toLocaleString('zh-CN', { hour12: false })
+}
+
+function scopeText(scope) {
+  if (!scope || !Object.keys(scope).length) return '全部告警'
+  return Object.entries(scope)
+    .map(([key, value]) => `${key}: ${Array.isArray(value) ? value.join(', ') : value}`)
+    .join('；')
+}
+
+function splitIds(value) {
+  return String(value || '')
+    .split(',')
+    .map(item => item.trim())
+    .filter(Boolean)
+}
+
+function errorText(error, fallback) {
+  const data = error?.response?.data
+  if (typeof data === 'string' && data) return data
+  if (Array.isArray(data) && data.length) return data.join('；')
+  if (data?.detail) return data.detail
+  return fallback
+}
+
+async function loadRules() {
+  const data = await listAlertRules({ page: rulePage.value, page_size: 20 })
+  rules.value = data || { items: [], total: 0, supported_metric_types: [] }
+}
+
+async function loadAll() {
+  loading.value = true
+  errorMessage.value = ''
+  const results = await Promise.allSettled([
+    loadRules(),
+    listAlertSilences({ status: 'active', limit: 200 }),
+    listAlertMaintenanceWindows({ status: 'all', page: 1, page_size: 100 }),
+  ])
+  if (results[1].status === 'fulfilled') {
+    silences.value = results[1].value?.items || []
+  }
+  if (results[2].status === 'fulfilled') {
+    windows.value = results[2].value?.items || []
+  }
+  if (results.some(item => item.status === 'rejected')) {
+    errorMessage.value = '部分告警配置读取失败，请确认引擎与数据库可用。'
+  }
+  loading.value = false
+}
+
+function openRuleDialog(row = null) {
+  ruleEditing.value = row?.id || null
+  Object.assign(ruleForm, {
+    name: row?.name || '',
+    metric_type: row?.metric_type || metricTypes.value[0] || '',
+    severity: row?.severity || 'major',
+    threshold: row?.threshold ?? null,
+    scope_type: row?.scope_type || 'global',
+    scope_value: row?.scope_value || '',
+    for_duration_seconds: row?.for_duration_seconds || 0,
+    notification_channels: row?.notification_channels?.length
+      ? [...row.notification_channels]
+      : (String(row?.metric_type || metricTypes.value[0] || '').startsWith('host_') ? ['workspace'] : ['feishu']),
+    enabled: row?.enabled !== false,
+  })
+  ruleDialogVisible.value = true
+}
+
+async function saveRule() {
+  if (!ruleForm.name.trim()) {
+    ElMessage.warning('请输入规则名称')
+    return
+  }
+  if (!ruleForm.metric_type) {
+    ElMessage.warning('请选择指标类型')
+    return
+  }
+  const channels = (ruleForm.notification_channels || []).filter(item => allowedChannels.value.includes(item))
+  if (!channels.length) channels.push(...defaultChannels.value)
+  const payload = {
+    name: ruleForm.name.trim(),
+    metric_type: ruleForm.metric_type,
+    severity: ruleForm.severity,
+    threshold: ruleForm.threshold,
+    scope_type: ruleForm.scope_type,
+    scope_value: ruleForm.scope_type === 'global' ? '' : ruleForm.scope_value,
+    for_duration_seconds: ruleForm.for_duration_seconds,
+    notification_channels: channels,
+    enabled: ruleForm.enabled,
+  }
+  ruleSaving.value = true
+  try {
+    if (ruleEditing.value) {
+      await updateAlertRule(ruleEditing.value, payload)
+      ElMessage.success('告警规则已更新')
+    } else {
+      await createAlertRule(payload)
+      ElMessage.success('告警规则已创建')
+    }
+    ruleDialogVisible.value = false
+    await loadRules()
+  } catch (error) {
+    ElMessage.error(errorText(error, '保存告警规则失败'))
+  } finally {
+    ruleSaving.value = false
+  }
+}
+
+async function removeRule(row) {
+  try {
+    await ElMessageBox.confirm(`删除告警规则 ${row.name}？`, '删除规则', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteAlertRule(row.id)
+    ElMessage.success('告警规则已删除')
+    await loadRules()
+  } catch (error) {
+    ElMessage.error(errorText(error, '删除告警规则失败'))
+  }
+}
+
+function openSilenceDialog() {
+  const now = new Date()
+  const end = new Date(now.getTime() + 60 * 60 * 1000)
+  Object.assign(silenceForm, {
+    reason: '',
+    starts_at: now,
+    ends_at: end,
+    deviceIds: '',
+    siteIds: '',
+    alertTypes: '',
+  })
+  silenceDialogVisible.value = true
+}
+
+async function saveSilence() {
+  if (!silenceForm.reason.trim()) {
+    ElMessage.warning('请输入静默原因')
+    return
+  }
+  if (!silenceForm.starts_at || !silenceForm.ends_at) {
+    ElMessage.warning('请选择静默时间范围')
+    return
+  }
+  const scope = {}
+  const deviceIds = splitIds(silenceForm.deviceIds)
+  const siteIds = splitIds(silenceForm.siteIds)
+  const alertTypes = splitIds(silenceForm.alertTypes)
+  if (deviceIds.length) scope.device_ids = deviceIds
+  if (siteIds.length) scope.site_ids = siteIds
+  if (alertTypes.length) scope.alert_types = alertTypes
+  silenceSaving.value = true
+  try {
+    await createAlertSilence({
+      reason: silenceForm.reason.trim(),
+      starts_at: new Date(silenceForm.starts_at).toISOString(),
+      ends_at: new Date(silenceForm.ends_at).toISOString(),
+      scope,
+    })
+    ElMessage.success('通知静默已创建')
+    silenceDialogVisible.value = false
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, '创建静默失败'))
+  } finally {
+    silenceSaving.value = false
+  }
+}
+
+async function expireSilence(row) {
+  try {
+    await ElMessageBox.confirm(`结束静默「${row.reason}」？`, '结束静默', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await expireAlertSilence(row.id)
+    ElMessage.success('静默已结束')
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, '结束静默失败'))
+  }
+}
+
+function openWindowDialog() {
+  const now = new Date()
+  const end = new Date(now.getTime() + 60 * 60 * 1000)
+  Object.assign(windowForm, {
+    name: '',
+    targetIps: '',
+    starts_at: now,
+    ends_at: end,
+    reason: '',
+    title_pattern: '',
+  })
+  windowDialogVisible.value = true
+}
+
+async function saveWindow() {
+  if (!windowForm.name.trim()) {
+    ElMessage.warning('请输入窗口名称')
+    return
+  }
+  const targetIps = splitIds(windowForm.targetIps)
+  if (!targetIps.length) {
+    ElMessage.warning('请填写至少一个资源 IP')
+    return
+  }
+  if (!windowForm.starts_at || !windowForm.ends_at) {
+    ElMessage.warning('请选择维护时间范围')
+    return
+  }
+  windowSaving.value = true
+  try {
+    await createAlertMaintenanceWindow({
+      name: windowForm.name.trim(),
+      target_ips: targetIps,
+      target_ip: targetIps[0],
+      starts_at: new Date(windowForm.starts_at).toISOString(),
+      ends_at: new Date(windowForm.ends_at).toISOString(),
+      reason: windowForm.reason,
+      title_pattern: windowForm.title_pattern,
+    })
+    ElMessage.success('维护窗口已创建')
+    windowDialogVisible.value = false
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, '创建维护窗口失败'))
+  } finally {
+    windowSaving.value = false
+  }
+}
+
+async function cancelWindow(row) {
+  try {
+    await ElMessageBox.confirm(`取消维护窗口 ${row.name}？`, '取消窗口', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await cancelAlertMaintenanceWindow(row.id)
+    ElMessage.success('维护窗口已取消')
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, '取消维护窗口失败'))
+  }
+}
+
+async function removeWindow(row) {
+  try {
+    await ElMessageBox.confirm(`删除维护窗口 ${row.name}？`, '删除窗口', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteAlertMaintenanceWindow(row.id)
+    ElMessage.success('维护窗口已删除')
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, '删除维护窗口失败'))
+  }
+}
+
+onMounted(loadAll)
+</script>
+
+<style scoped>
+.netops-pagination {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
+.netops-form-hint {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  margin-left: 110px;
+}
+
+.netops-field-hint {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  margin-top: 4px;
+}
+</style>
