@@ -11,6 +11,9 @@ from .views import (
     CollectionHealthView,
     HostResourceRecordView,
     HostResourceView,
+    KnowledgeGraphPathView,
+    KnowledgeGraphSearchView,
+    KnowledgeGraphView,
     MonitoringViewSet,
     TopologyViewSet,
     WanLinkViewSet,
@@ -45,6 +48,21 @@ urlpatterns = [
         'monitoring/host-resources/record/',
         HostResourceRecordView.as_view(),
         name='netops-monitoring-host-resource-record',
+    ),
+    path(
+        'knowledge-graph/',
+        KnowledgeGraphView.as_view(),
+        name='netops-knowledge-graph',
+    ),
+    path(
+        'knowledge-graph/search/',
+        KnowledgeGraphSearchView.as_view(),
+        name='netops-knowledge-graph-search',
+    ),
+    path(
+        'knowledge-graph/path/',
+        KnowledgeGraphPathView.as_view(),
+        name='netops-knowledge-graph-path',
     ),
     *router.urls,
 ]

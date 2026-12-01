@@ -12,7 +12,15 @@ from netops.core.audit import mirror_event
 from netops.core.db import engine_connection
 from netops.core.views import NetopsAPIView, NetopsServiceViewSet, translate_engine_exception
 
-from . import alert_service, capacity_service, collection_health, host_resources, services, wan_ops
+from . import (
+    alert_service,
+    capacity_service,
+    collection_health,
+    host_resources,
+    knowledge_graph,
+    services,
+    wan_ops,
+)
 
 
 def _run(function, *args, **kwargs):
@@ -146,6 +154,40 @@ class HostResourceRecordView(NetopsAPIView):
             },
         )
         return Response(snapshot, status=status.HTTP_201_CREATED)
+
+
+class KnowledgeGraphView(NetopsAPIView):
+    """网络知识图谱：只读浏览设备、接口、IP、VLAN 与路由关系。"""
+
+    netops_module = 'monitoring'
+    required_permissions = ('netops.topology.view',)
+
+    def get(self, request):
+        payload = _run(knowledge_graph.graph, request.query_params)
+        return Response(payload)
+
+
+class KnowledgeGraphSearchView(NetopsAPIView):
+    """按关键词搜索知识图谱节点。"""
+
+    netops_module = 'monitoring'
+    required_permissions = ('netops.topology.view',)
+
+    def get(self, request):
+        payload = _run(knowledge_graph.search, request.query_params)
+        return Response(payload)
+
+
+class KnowledgeGraphPathView(NetopsAPIView):
+    """追踪知识图谱中两个节点之间的最短路径。"""
+
+    netops_module = 'monitoring'
+    required_permissions = ('netops.topology.view',)
+
+    def post(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        payload = _run(knowledge_graph.path, data)
+        return Response(payload)
 
 
 class AlertViewSet(NetopsServiceViewSet):

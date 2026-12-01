@@ -291,6 +291,7 @@ const menuItems = [
       { path: '/netops/alerts', visibilityKey: 'netops.alerts', title: '告警中心', icon: 'BellFilled', permission: 'netops.alert.view' },
       { path: '/netops/incidents', visibilityKey: 'netops.incidents', title: '故障事件', icon: 'WarningFilled', permission: 'netops.incident.view' },
       { path: '/netops/topology', visibilityKey: 'netops.topology', title: '网络拓扑', icon: 'Share', permission: 'netops.topology.view' },
+      { path: '/netops/knowledge-graph', visibilityKey: 'netops.knowledge-graph', title: '知识图谱', icon: 'Connection', permission: 'netops.topology.view' },
       { path: '/netops/wan', visibilityKey: 'netops.wan', title: 'WAN 链路', icon: 'Connection', permission: 'netops.wan.view' },
       { path: '/netops/capacity', visibilityKey: 'netops.capacity', title: '容量规划', icon: 'TrendCharts', permission: 'netops.capacity.view' },
       { path: '/netops/telemetry', visibilityKey: 'netops.telemetry', title: 'Telemetry', icon: 'DataLine', permission: 'netops.monitoring.view' },

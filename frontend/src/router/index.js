@@ -542,6 +542,12 @@ const routes = [
         meta: { title: '网络拓扑', icon: 'Share', permission: 'netops.topology.view' },
       },
       {
+        path: 'netops/knowledge-graph',
+        name: 'NetopsKnowledgeGraph',
+        component: () => import('@/views/netops/NetopsKnowledgeGraph.vue'),
+        meta: { title: '知识图谱', icon: 'Connection', permission: 'netops.topology.view' },
+      },
+      {
         path: 'netops/wan',
         name: 'NetopsWan',
         component: () => import('@/views/netops/NetopsWan.vue'),
