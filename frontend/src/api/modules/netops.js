@@ -164,6 +164,7 @@ export const autoGenerateTextfsmTemplate = (data) => request.post('/netops/textf
 export const getMonitoringOverview = () => request.get('/netops/monitoring/')
 export const getMonitoringDevice = (id, params = {}) => request.get(`/netops/monitoring/${id}/`, { params })
 export const getMonitoringHistory = (params = {}) => request.get('/netops/monitoring/history/', { params })
+export const getMonitoringCollectionHealth = (params = {}) => request.get('/netops/monitoring/collection-health/', { params })
 export const getHostResources = (params = {}) => request.get('/netops/monitoring/host-resources/', { params })
 export const recordHostResource = () => request.post('/netops/monitoring/host-resources/record/')
 

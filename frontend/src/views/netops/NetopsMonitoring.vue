@@ -114,6 +114,91 @@
       </el-table>
     </div>
 
+    <div class="workbench-card release-content-card netops-collection-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
+          <span class="toolbar-title">采集健康</span>
+          <span class="toolbar-desc">
+            {{ collectionHealth.summary.healthy || 0 }}/{{ collectionHealth.summary.total || 0 }} 个采集分配正常
+            <template v-if="collectionHealth.summary.total"> · 正常率 {{ formatRatio(collectionHealth.summary.health_ratio) }}</template>
+          </span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-select v-model="collectionCollector" clearable placeholder="全部采集器" style="width: 180px" @change="reloadCollectionHealth">
+            <el-option v-for="item in collectionHealth.collectors" :key="item.id" :label="item.name || item.id" :value="item.id" />
+          </el-select>
+          <el-select v-model="collectionStatus" style="width: 130px" @change="reloadCollectionHealth">
+            <el-option label="全部状态" value="" />
+            <el-option label="正常" value="OK" />
+            <el-option label="过期" value="STALE" />
+            <el-option label="失败" value="FAILED" />
+            <el-option label="停用" value="DISABLED" />
+            <el-option label="未知" value="UNKNOWN" />
+          </el-select>
+          <el-button :loading="collectionLoading" @click="loadCollectionHealth">
+            <el-icon><RefreshRight /></el-icon>
+            刷新
+          </el-button>
+        </div>
+      </div>
+
+      <div class="netops-collection-status-strip">
+        <el-tag v-for="item in collectionSummaryTags" :key="item.status" :type="item.type" size="small" effect="plain">
+          {{ item.label }} {{ item.count }}
+        </el-tag>
+      </div>
+
+      <el-table v-loading="collectionLoading" :data="collectionHealth.items" size="small" stripe>
+        <el-table-column label="设备" min-width="180">
+          <template #default="{ row }">
+            <div class="netops-device-cell">
+              <span class="netops-device-name">{{ row.hostname || row.asset_id }}</span>
+              <span class="netops-device-sub">{{ row.ip_address || '-' }} · {{ row.module_variant_id || '-' }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="采集器" min-width="150">
+          <template #default="{ row }">
+            <span class="netops-device-name">{{ row.collector_name || row.collector_id }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="100">
+          <template #default="{ row }">
+            <el-tag size="small" :type="collectionHealthTagType(row.status)">{{ collectionHealthLabel(row.status) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="间隔" width="90">
+          <template #default="{ row }">{{ row.interval_seconds || '-' }} 秒</template>
+        </el-table-column>
+        <el-table-column label="最近成功" width="190">
+          <template #default="{ row }">
+            <span>{{ formatTime(row.last_success_at) }}</span>
+            <span class="netops-device-sub"> {{ formatAge(row.age_seconds) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="连续失败" width="100">
+          <template #default="{ row }">{{ row.consecutive_failures || 0 }}</template>
+        </el-table-column>
+        <el-table-column label="错误码" width="160" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.error_code || '-' }}</template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="暂无采集分配" :image-size="70" />
+        </template>
+      </el-table>
+
+      <div v-if="collectionHealth.total > collectionHealth.page_size" class="netops-collection-pagination">
+        <el-pagination
+          background
+          layout="total, prev, pager, next"
+          :total="collectionHealth.total"
+          :page-size="collectionHealth.page_size"
+          :current-page="collectionPage"
+          @current-change="changeCollectionPage"
+        />
+      </div>
+    </div>
+
     <div class="workbench-card release-content-card netops-host-card">
       <div class="section-toolbar">
         <div class="toolbar-head">
@@ -282,6 +367,7 @@ import { Monitor, RefreshRight } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import {
   getHostResources,
+  getMonitoringCollectionHealth,
   getMonitoringDevice,
   getMonitoringOverview,
   recordHostResource,
@@ -306,6 +392,24 @@ const host = ref({ current: null, series: [], alerts: [], thresholds: {} })
 const hostRange = ref(24)
 const hostLoading = ref(false)
 const hostRecording = ref(false)
+
+const collectionHealth = ref({
+  items: [], total: 0, page: 1, page_size: 20, summary: {}, collectors: [],
+})
+const collectionLoading = ref(false)
+const collectionCollector = ref('')
+const collectionStatus = ref('')
+const collectionPage = ref(1)
+
+const collectionSummaryTags = computed(() => {
+  const byStatus = collectionHealth.value.summary?.by_status || {}
+  return ['OK', 'STALE', 'FAILED', 'DISABLED', 'UNKNOWN'].map(status => ({
+    status,
+    label: collectionHealthLabel(status),
+    type: collectionHealthTagType(status),
+    count: Number(byStatus[status] || 0),
+  }))
+})
 
 const hostStatusSummary = computed(() => {
   const status = host.value.current?.status
@@ -399,6 +503,77 @@ function hostStatusLabel(status) {
   return { healthy: '正常', degraded: '关注', critical: '严重' }[status] || '未知'
 }
 
+function collectionHealthLabel(status) {
+  return {
+    OK: '正常',
+    STALE: '过期',
+    FAILED: '失败',
+    DISABLED: '停用',
+    UNKNOWN: '未知',
+  }[status] || status || '未知'
+}
+
+function collectionHealthTagType(status) {
+  return {
+    OK: 'success',
+    STALE: 'warning',
+    FAILED: 'danger',
+    DISABLED: 'info',
+    UNKNOWN: 'info',
+  }[status] || 'info'
+}
+
+function formatRatio(value) {
+  if (value === null || value === undefined || value === '') return '-'
+  const number = Number(value)
+  if (!Number.isFinite(number)) return '-'
+  return `${(number * 100).toFixed(1)}%`
+}
+
+function formatAge(seconds) {
+  if (seconds === null || seconds === undefined) return '-'
+  const value = Number(seconds)
+  if (!Number.isFinite(value)) return '-'
+  if (value < 60) return `${Math.round(value)} 秒前`
+  if (value < 3600) return `${Math.round(value / 60)} 分钟前`
+  if (value < 86400) return `${(value / 3600).toFixed(1)} 小时前`
+  return `${(value / 86400).toFixed(1)} 天前`
+}
+
+async function loadCollectionHealth() {
+  collectionLoading.value = true
+  try {
+    const data = await getMonitoringCollectionHealth({
+      collector_id: collectionCollector.value || undefined,
+      status: collectionStatus.value || undefined,
+      page: collectionPage.value,
+      page_size: collectionHealth.value.page_size || 20,
+    })
+    collectionHealth.value = {
+      items: Array.isArray(data?.items) ? data.items : [],
+      total: Number(data?.total || 0),
+      page: Number(data?.page || collectionPage.value),
+      page_size: Number(data?.page_size || 20),
+      summary: data?.summary || {},
+      collectors: Array.isArray(data?.collectors) ? data.collectors : [],
+    }
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '采集健康加载失败')
+  } finally {
+    collectionLoading.value = false
+  }
+}
+
+function reloadCollectionHealth() {
+  collectionPage.value = 1
+  loadCollectionHealth()
+}
+
+function changeCollectionPage(page) {
+  collectionPage.value = page
+  loadCollectionHealth()
+}
+
 async function loadHostResources() {
   hostLoading.value = true
   try {
@@ -448,6 +623,7 @@ async function openDevice(row) {
 
 onMounted(() => {
   load()
+  loadCollectionHealth()
   loadHostResources()
 })
 </script>
@@ -552,6 +728,19 @@ onMounted(() => {
   flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 12px;
+}
+
+.netops-collection-status-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.netops-collection-pagination {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
 }
 
 @media (max-width: 1100px) {

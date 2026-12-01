@@ -12,7 +12,7 @@ from netops.core.audit import mirror_event
 from netops.core.db import engine_connection
 from netops.core.views import NetopsAPIView, NetopsServiceViewSet, translate_engine_exception
 
-from . import alert_service, capacity_service, host_resources, services, wan_ops
+from . import alert_service, capacity_service, collection_health, host_resources, services, wan_ops
 
 
 def _run(function, *args, **kwargs):
@@ -78,6 +78,20 @@ class MonitoringViewSet(NetopsServiceViewSet):
             raise ValidationError('range_hours 必须是整数')
         with engine_connection() as conn:
             payload = _run(services.history, conn, range_hours)
+        return Response(payload)
+
+
+class CollectionHealthView(NetopsAPIView):
+    """采集分配健康：采集器 × 设备分配最近是否成功采样。"""
+
+    netops_module = 'monitoring'
+    required_permissions = ('netops.monitoring.view',)
+
+    def get(self, request):
+        with engine_connection() as conn:
+            payload = _run(
+                collection_health.collection_health, conn, request.query_params,
+            )
         return Response(payload)
 
 

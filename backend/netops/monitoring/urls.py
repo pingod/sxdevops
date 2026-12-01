@@ -8,6 +8,7 @@ from .telemetry_views import TelemetryViewSet
 from .views import (
     AlertViewSet,
     CapacityViewSet,
+    CollectionHealthView,
     HostResourceRecordView,
     HostResourceView,
     MonitoringViewSet,
@@ -30,6 +31,11 @@ router.register(
 )
 
 urlpatterns = [
+    path(
+        'monitoring/collection-health/',
+        CollectionHealthView.as_view(),
+        name='netops-monitoring-collection-health',
+    ),
     path(
         'monitoring/host-resources/',
         HostResourceView.as_view(),
