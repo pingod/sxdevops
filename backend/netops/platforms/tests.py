@@ -1,5 +1,6 @@
 """平台注册与版本的单元测试（不访问 nexora 数据库）。"""
 import os
+from unittest import mock
 
 from django.apps import apps as django_apps
 from django.test import SimpleTestCase, override_settings
@@ -89,6 +90,18 @@ class PlatformRouteTests(SimpleTestCase):
             '/api/netops/platforms/librenms/instances/lnms-1/alerts/sync/',
         )
         self.assertEqual(
+            reverse('netops-librenms-instance-detail', args=['lnms-1']),
+            '/api/netops/platforms/librenms/instances/lnms-1/',
+        )
+        self.assertEqual(
+            reverse('netops-librenms-instance-wireless', args=['lnms-1']),
+            '/api/netops/platforms/librenms/instances/lnms-1/wireless/',
+        )
+        self.assertEqual(
+            reverse('netops-librenms-instance-sync-wireless', args=['lnms-1']),
+            '/api/netops/platforms/librenms/instances/lnms-1/wireless/sync/',
+        )
+        self.assertEqual(
             reverse('netops-librenms-rules-list'),
             '/api/netops/platforms/librenms/rules/',
         )
@@ -111,6 +124,14 @@ class PlatformRouteTests(SimpleTestCase):
         self.assertEqual(
             reverse('netops-librenms-binding-disable'),
             '/api/netops/platforms/librenms/bindings/disable/',
+        )
+        self.assertEqual(
+            reverse('netops-librenms-binding-bulk'),
+            '/api/netops/platforms/librenms/bindings/bulk/',
+        )
+        self.assertEqual(
+            reverse('netops-librenms-binding-bulk-disable'),
+            '/api/netops/platforms/librenms/bindings/bulk/disable/',
         )
         self.assertEqual(
             reverse('netops-platform-identify'),
@@ -361,6 +382,224 @@ class LibreNMSPayloadTests(SimpleTestCase):
             LibreNMSInstanceViewSet.rbac_permissions['sync_alerts'],
             'netops.platform.manage',
         )
+        self.assertEqual(
+            LibreNMSInstanceViewSet.rbac_permissions['wireless'],
+            'netops.platform.view',
+        )
+        self.assertEqual(
+            LibreNMSInstanceViewSet.rbac_permissions['sync_wireless'],
+            'netops.platform.manage',
+        )
+        self.assertEqual(
+            LibreNMSInstanceViewSet.rbac_permissions['destroy'],
+            'netops.platform.manage',
+        )
+        self.assertEqual(
+            LibreNMSBindingViewSet.rbac_permissions['bulk'],
+            'netops.platform.manage',
+        )
+        self.assertEqual(
+            LibreNMSBindingViewSet.rbac_permissions['bulk_disable'],
+            'netops.platform.manage',
+        )
+
+
+class _WirelessConnCtx:
+    def __init__(self, conn):
+        self.conn = conn
+
+    def __enter__(self):
+        return self.conn
+
+    def __exit__(self, *exc_info):
+        return False
+
+
+class _WirelessCursor:
+    def __init__(self, result=None, rowcount=0):
+        self._result = result
+        self.rowcount = rowcount
+
+    def fetchone(self):
+        if isinstance(self._result, list):
+            return self._result[0] if self._result else None
+        return self._result
+
+    def fetchall(self):
+        if isinstance(self._result, list):
+            return list(self._result)
+        return []
+
+
+class _WirelessConn:
+    def __init__(self, *results):
+        self._results = list(results)
+        self.statements = []
+        self.commits = 0
+
+    def execute(self, sql, params=()):
+        self.statements.append((' '.join(str(sql).split()), params))
+        result = self._results.pop(0) if self._results else None
+        return _WirelessCursor(result)
+
+    def commit(self):
+        self.commits += 1
+
+
+class LibreNMSWirelessSyncTests(SimpleTestCase):
+    def test_wireless_controller_os_is_classified(self):
+        self.assertTrue(librenms.is_wireless_controller({'os': 'arubaos', 'hardware': ''}))
+        self.assertTrue(librenms.is_wireless_controller({'os': 'ciscowlc'}))
+        self.assertTrue(librenms.is_wireless_controller({'os': 'ruckuswireless-unleashed'}))
+
+    def test_generic_os_requires_wireless_model_evidence(self):
+        self.assertTrue(librenms.is_wireless_controller({
+            'os': 'ios', 'hardware': 'Cisco AIR-CT5508-K9',
+        }))
+        self.assertTrue(librenms.is_wireless_controller({
+            'os': 'comware', 'display': 'H3C WX3520H WLAN Controller',
+        }))
+        self.assertFalse(librenms.is_wireless_controller({
+            'os': 'ios', 'hardware': 'Cisco ISR4331 Router',
+        }))
+        self.assertFalse(librenms.is_wireless_controller({'os': 'linux'}))
+        self.assertFalse(librenms.is_wireless_controller({}))
+
+    def test_candidate_requires_native_device_id(self):
+        self.assertIsNone(librenms._wireless_candidate('lnms-1', {'os': 'arubaos'}, 'now'))
+        candidate = librenms._wireless_candidate(
+            'lnms-1',
+            {'device_id': 7, 'hostname': 'ac-1', 'os': 'ARUBAOS', 'status': 'up'},
+            '2026-12-01T00:00:00+00:00',
+        )
+        self.assertEqual(candidate['native_device_id'], '7')
+        self.assertEqual(candidate['os_key'], 'arubaos')
+        self.assertEqual(candidate['hostname'], 'ac-1')
+
+    def test_merge_plan_is_idempotent(self):
+        now = '2026-12-01T00:00:00+00:00'
+        candidates = [
+            librenms._wireless_candidate(
+                'lnms-1', {'device_id': '2', 'hostname': 'ac-2', 'os': 'arubaos'}, now,
+            ),
+            librenms._wireless_candidate(
+                'lnms-1', {'device_id': '1', 'hostname': 'ac-1', 'os': 'ciscowlc'}, now,
+            ),
+        ]
+        upserts, removed = librenms.plan_wireless_merge([], candidates, now)
+        self.assertEqual([row['native_device_id'] for row in upserts], ['1', '2'])
+        self.assertEqual(removed, [])
+        state = [{
+            'id': row['id'],
+            'native_device_id': row['native_device_id'],
+            'created_at': row['created_at'],
+        } for row in upserts]
+
+        upserts_again, removed_again = librenms.plan_wireless_merge(state, candidates, now)
+        self.assertEqual(removed_again, [])
+        self.assertEqual(
+            [row['id'] for row in upserts_again],
+            [row['id'] for row in upserts],
+        )
+
+        upserts_trimmed, removed_trimmed = librenms.plan_wireless_merge(
+            state, candidates[:1], now,
+        )
+        self.assertEqual(len(upserts_trimmed), 1)
+        self.assertEqual(removed_trimmed, ['1'])
+
+    def test_sync_state_records_failure_and_success(self):
+        conn = _WirelessConn()
+        with mock.patch.object(
+            librenms, 'engine_connection', lambda: _WirelessConnCtx(conn)
+        ):
+            librenms._record_wireless_sync(
+                'lnms-1', status='failed', now='2026-12-01T00:00:00+00:00',
+                error_code='unreachable', error_text='实例不可达',
+            )
+        sql, params = conn.statements[0]
+        self.assertIn('wireless_sync_status = ?', sql)
+        self.assertEqual(params[:4], ('failed', 'unreachable', '实例不可达', '2026-12-01T00:00:00+00:00'))
+
+        conn = _WirelessConn()
+        with mock.patch.object(
+            librenms, 'engine_connection', lambda: _WirelessConnCtx(conn)
+        ):
+            librenms._record_wireless_sync(
+                'lnms-1', status='synced', now='2026-12-01T00:01:00+00:00', count=3,
+            )
+        sql, params = conn.statements[0]
+        self.assertIn('wireless_last_synced_at = ?', sql)
+        self.assertIn('wireless_controller_count = ?', sql)
+        self.assertEqual(
+            params,
+            ('synced', '', '', '2026-12-01T00:01:00+00:00', 3, '2026-12-01T00:01:00+00:00', 'lnms-1'),
+        )
+
+    def test_sync_failure_marks_instance_before_raising(self):
+        instance = {
+            'id': 'lnms-1', 'base_url': 'http://localhost:8000',
+            'token_credential_id': 'cred-1', 'display_name': 'lab',
+            'enabled': True, 'health_state': 'healthy',
+        }
+        load_conn = _WirelessConn(instance)
+        status_conn = _WirelessConn()
+        statuses = []
+
+        def connection():
+            statuses.append(len(statuses))
+            return _WirelessConnCtx(status_conn if len(statuses) > 1 else load_conn)
+
+        def fail_call(*_args, **_kwargs):
+            raise librenms.LibreNMSUnavailable('LibreNMS 实例不可达')
+
+        with mock.patch.object(librenms, 'engine_connection', connection), \
+                mock.patch.object(librenms, '_instance_token', lambda *_: 'token'), \
+                mock.patch.object(librenms, '_call', fail_call):
+            with self.assertRaisesMessage(librenms.LibreNMSUnavailable, '不可达'):
+                librenms.sync_wireless_controllers('lnms-1')
+
+        sql, params = status_conn.statements[-1]
+        self.assertIn('wireless_sync_status = ?', sql)
+        self.assertEqual(params[0], 'failed')
+        self.assertEqual(params[1], 'unreachable')
+
+    def test_bulk_payload_requires_items_within_limit(self):
+        with self.assertRaisesMessage(ValueError, '非空数组'):
+            librenms.bulk_upsert_bindings({})
+        with self.assertRaisesMessage(ValueError, '最多'):
+            librenms.bulk_upsert_bindings({
+                'items': [{'device_id': f'd-{index}'} for index in range(51)],
+            })
+        with self.assertRaisesMessage(ValueError, '非空数组'):
+            librenms.bulk_disable_bindings({'device_ids': []})
+
+    def test_bulk_binding_reports_per_item_errors(self):
+        with mock.patch.object(
+            librenms, 'upsert_binding', side_effect=[{'id': 'b-1'}, ValueError('实例未启用')]
+        ):
+            payload = librenms.bulk_upsert_bindings({
+                'items': [
+                    {'device_id': 'd-1', 'instance_id': 'lnms-1', 'native_device_id': '1'},
+                    {'device_id': 'd-2', 'instance_id': 'lnms-1', 'native_device_id': '2'},
+                    {'device_id': ''},
+                ],
+            })
+        self.assertEqual(payload['total'], 3)
+        self.assertEqual(payload['succeeded'], 1)
+        self.assertEqual(payload['failed'], 2)
+        self.assertEqual(payload['items'][1]['error'], '实例未启用')
+        self.assertEqual(payload['items'][2]['error'], 'device_id 必填')
+
+    def test_delete_requires_force_when_bindings_exist(self):
+        conn = _WirelessConn(
+            {'id': 'lnms-1', 'display_name': 'lab'},
+            {'total': 2},
+        )
+        with mock.patch.object(
+            librenms, 'engine_connection', lambda: _WirelessConnCtx(conn)
+        ), self.assertRaisesMessage(ValueError, '需确认后强制删除'):
+            librenms.delete_instance('lnms-1')
 
 
 class LibreNMSAlertMappingTests(SimpleTestCase):

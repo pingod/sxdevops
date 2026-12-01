@@ -75,7 +75,7 @@
             <el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '启用' : '停用' }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="300" fixed="right">
+        <el-table-column label="操作" width="350" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" :loading="instances.checkingId === row.id" @click="checkHealth(row)">健康检查</el-button>
             <el-button link type="primary" size="small" @click="viewNativeDevices(row)">设备</el-button>
@@ -85,6 +85,7 @@
               <el-button link :type="row.enabled ? 'warning' : 'success'" size="small" @click="toggleInstance(row)">
                 {{ row.enabled ? '停用' : '启用' }}
               </el-button>
+              <el-button link type="danger" size="small" @click="removeInstance(row)">删除</el-button>
             </template>
           </template>
         </el-table-column>
@@ -98,11 +99,25 @@
           <span class="toolbar-desc">绑定前会向 LibreNMS 校验原生设备 ID；需要已启用且健康的实例。</span>
         </div>
         <div class="workbench-card-actions">
+          <el-button
+            v-if="canManage"
+            :disabled="!bindingSelection.length"
+            :loading="bindings.bulkDisabling"
+            @click="bulkDisableSelectedBindings"
+          >批量停用{{ bindingSelection.length ? ` (${bindingSelection.length})` : '' }}</el-button>
           <el-button v-if="canManage" type="primary" @click="openBindingDialog">新建绑定</el-button>
         </div>
       </div>
 
-      <el-table v-loading="bindings.loading" :data="bindings.items" stripe empty-text="尚未绑定设备">
+      <el-table
+        v-loading="bindings.loading"
+        :data="bindings.items"
+        row-key="device_id"
+        stripe
+        empty-text="尚未绑定设备"
+        @selection-change="onBindingSelectionChange"
+      >
+        <el-table-column v-if="canManage" type="selection" width="46" />
         <el-table-column label="网络设备" min-width="200">
           <template #default="{ row }">
             <div class="netops-device-cell">
@@ -143,6 +158,94 @@
           </template>
         </el-table-column>
       </el-table>
+    </div>
+
+    <div class="workbench-card release-content-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
+          <span class="toolbar-title">无线控制器</span>
+          <span class="toolbar-desc">{{ wirelessSummary }}</span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-select
+            v-model="wireless.instanceId"
+            size="small"
+            filterable
+            placeholder="选择 LibreNMS 实例"
+            style="width: 200px"
+            @change="applyWirelessInstance"
+          >
+            <el-option v-for="item in instances.items" :key="item.id" :label="item.display_name" :value="item.id" />
+          </el-select>
+          <el-button :loading="wireless.loading" :disabled="!wireless.instanceId" @click="loadWireless">刷新</el-button>
+          <el-button
+            v-if="canManage"
+            :disabled="!wirelessInstanceReady"
+            :loading="wireless.syncing"
+            @click="syncWireless"
+          >{{ wireless.summary.sync_status === 'failed' ? '重试同步' : '同步控制器' }}</el-button>
+          <el-button
+            v-if="canManage"
+            :disabled="!wireless.selection.length"
+            @click="openWirelessBindDialog"
+          >批量绑定{{ wireless.selection.length ? ` (${wireless.selection.length})` : '' }}</el-button>
+        </div>
+      </div>
+
+      <el-alert
+        v-if="wireless.summary.sync_status === 'failed'"
+        type="error"
+        :closable="false"
+        show-icon
+        :title="`上次同步失败：${wireless.summary.sync_error_code || 'unknown'}`"
+        style="margin-bottom: 12px"
+      />
+
+      <el-table
+        v-loading="wireless.loading"
+        :data="wireless.items"
+        row-key="id"
+        size="small"
+        stripe
+        empty-text="尚未同步无线控制器"
+        @selection-change="(rows) => (wireless.selection = rows)"
+      >
+        <el-table-column v-if="canManage" type="selection" width="46" />
+        <el-table-column label="主机名" min-width="180">
+          <template #default="{ row }">
+            <span class="netops-device-name">{{ row.hostname }}</span>
+            <span class="netops-device-sub">{{ row.native_device_id }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="os_key" label="OS" width="130" />
+        <el-table-column prop="hardware" label="型号" min-width="180" show-overflow-tooltip />
+        <el-table-column prop="version" label="版本" min-width="130" show-overflow-tooltip />
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.native_status === 'up' ? 'success' : 'info'">
+              {{ row.native_status || '-' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="绑定设备" min-width="170">
+          <template #default="{ row }">
+            <span>{{ row.bound_hostname || '未绑定' }}</span>
+            <span v-if="row.bound_device_id" class="netops-device-sub">{{ row.bound_device_id }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="最近采集" min-width="150">
+          <template #default="{ row }">{{ row.last_polled_at || '-' }}</template>
+        </el-table-column>
+      </el-table>
+      <el-pagination
+        v-model:current-page="wireless.page"
+        v-model:page-size="wireless.page_size"
+        :total="wireless.total"
+        :page-sizes="[50, 100, 200]"
+        layout="total, sizes, prev, pager, next"
+        @current-change="loadWireless"
+        @size-change="applyWirelessFilters"
+      />
     </div>
 
     <div class="workbench-card release-content-card">
@@ -273,6 +376,39 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="wirelessBindDialog.visible" title="批量绑定无线控制器" width="720px">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
+          <span class="toolbar-title">已选 {{ wirelessBindDialog.rows.length }} 个控制器</span>
+          <span class="toolbar-desc">为每个控制器选择本地网络设备；未选择的行不会提交。</span>
+        </div>
+      </div>
+      <el-table :data="wirelessBindDialog.rows" size="small" max-height="420">
+        <el-table-column label="无线控制器" min-width="200">
+          <template #default="{ row }">
+            <span class="netops-device-name">{{ row.controller.hostname }}</span>
+            <span class="netops-device-sub">#{{ row.controller.native_device_id }} · {{ row.controller.os_key || '-' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="本地网络设备" min-width="240">
+          <template #default="{ row }">
+            <el-select v-model="row.deviceId" filterable clearable size="small" placeholder="选择设备" style="width: 100%">
+              <el-option
+                v-for="item in devices.items"
+                :key="item.id"
+                :label="`${item.hostname || item.id} (${item.ip_address || '-'})`"
+                :value="item.id"
+              />
+            </el-select>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="wirelessBindDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="wirelessBindDialog.saving" @click="submitWirelessBindings">提交绑定</el-button>
+      </template>
+    </el-dialog>
+
     <el-drawer v-model="nativeDrawer.visible" :title="`LibreNMS 原生设备 · ${nativeDrawer.instanceName}`" size="58%">
       <div v-loading="nativeDrawer.loading">
         <el-table :data="nativeDrawer.items" size="small" empty-text="没有返回设备">
@@ -349,12 +485,15 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Connection } from '@element-plus/icons-vue'
 import {
+  bulkDisableLibrenmsBindings,
+  bulkUpsertLibrenmsBindings,
   checkLibrenmsHealth,
   createLibrenmsInstance,
+  deleteLibrenmsInstance,
   disableLibrenmsBinding,
   getLibrenmsRulesStatus,
   listCredentials,
@@ -364,8 +503,10 @@ import {
   listLibrenmsInstances,
   listLibrenmsNativeDevices,
   listLibrenmsRules,
+  listLibrenmsWirelessControllers,
   syncLibrenmsAlerts,
   syncLibrenmsRules,
+  syncLibrenmsWirelessControllers,
   updateLibrenmsInstance,
   upsertLibrenmsBinding,
 } from '@/api/modules/netops'
@@ -375,12 +516,41 @@ const authStore = useAuthStore()
 const canManage = computed(() => authStore.hasPermission('netops.platform.manage'))
 
 const instances = reactive({ items: [], loading: false, checkingId: '' })
-const bindings = reactive({ items: [], loading: false })
+const bindings = reactive({ items: [], loading: false, bulkDisabling: false })
+const bindingSelection = ref([])
 const credentials = reactive({ items: [] })
 const devices = reactive({ items: [] })
 const healthyCount = computed(() => instances.items.filter((item) => item.health_state === 'healthy').length)
 const enabledCount = computed(() => instances.items.filter((item) => item.enabled).length)
 const bindableInstances = computed(() => instances.items.filter((item) => item.enabled && item.health_state === 'healthy'))
+const wireless = reactive({
+  instanceId: '',
+  items: [],
+  total: 0,
+  page: 1,
+  page_size: 50,
+  loading: false,
+  syncing: false,
+  selection: [],
+  summary: {},
+})
+const wirelessBindDialog = reactive({ visible: false, saving: false, rows: [] })
+const wirelessInstance = computed(() => instances.items.find((item) => item.id === wireless.instanceId) || null)
+const wirelessInstanceReady = computed(() => Boolean(
+  wirelessInstance.value?.enabled && wirelessInstance.value?.health_state === 'healthy',
+))
+const wirelessSummary = computed(() => {
+  const item = wirelessInstance.value
+  if (!item) return '选择实例后同步该实例的无线控制器；同步以原生设备 ID 幂等写入。'
+  const summary = wireless.summary || {}
+  const status = summary.sync_status || item.wireless_sync_status || 'idle'
+  const statusLabel = { idle: '未同步', syncing: '同步中', synced: '已同步', failed: '失败' }[status] || status
+  const parts = [`${statusLabel} · ${summary.controller_count ?? item.wireless_controller_count ?? 0} 个控制器`]
+  const syncedAt = summary.last_synced_at || item.wireless_last_synced_at
+  if (syncedAt) parts.push(`最近同步 ${formatTime(syncedAt)}`)
+  if (status === 'failed') parts.push(summary.sync_error_code || item.wireless_sync_error_code || 'unknown')
+  return parts.join(' · ')
+})
 
 const instanceDialog = reactive({
   visible: false,
@@ -488,6 +658,24 @@ async function loadInstances() {
   } finally {
     instances.loading = false
   }
+  ensureWirelessInstance()
+}
+
+function ensureWirelessInstance() {
+  if (!instances.items.length) {
+    wireless.instanceId = ''
+    wireless.items = []
+    wireless.total = 0
+    wireless.summary = {}
+    return
+  }
+  if (instances.items.some((item) => item.id === wireless.instanceId)) return
+  const preferred = instances.items.find(
+    (item) => item.enabled && item.health_state === 'healthy',
+  ) || instances.items[0]
+  wireless.instanceId = preferred.id
+  wireless.page = 1
+  loadWireless()
 }
 
 async function loadBindings() {
@@ -495,10 +683,153 @@ async function loadBindings() {
   try {
     const data = await listLibrenmsBindings()
     bindings.items = Array.isArray(data?.items) ? data.items : []
+    bindingSelection.value = []
   } catch (error) {
     bindings.items = []
   } finally {
     bindings.loading = false
+  }
+}
+
+function onBindingSelectionChange(rows) {
+  bindingSelection.value = Array.isArray(rows) ? rows : []
+}
+
+async function bulkDisableSelectedBindings() {
+  const rows = bindingSelection.value
+  if (!rows.length) return
+  try {
+    await ElMessageBox.confirm(
+      `确定停用选中的 ${rows.length} 个 LibreNMS 设备绑定？`,
+      '批量停用绑定',
+      { type: 'warning' },
+    )
+  } catch (error) {
+    return
+  }
+  bindings.bulkDisabling = true
+  try {
+    const result = await bulkDisableLibrenmsBindings({
+      device_ids: rows.map((row) => row.device_id),
+    })
+    const failed = Number(result?.failed || 0)
+    if (failed) ElMessage.warning(`已停用 ${result?.succeeded || 0} 个，失败 ${failed} 个`)
+    else ElMessage.success(`已停用 ${result?.succeeded || 0} 个绑定`)
+    await loadBindings()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    bindings.bulkDisabling = false
+  }
+}
+
+async function loadWireless() {
+  if (!wireless.instanceId) {
+    wireless.items = []
+    wireless.total = 0
+    wireless.summary = {}
+    return
+  }
+  wireless.loading = true
+  try {
+    const data = await listLibrenmsWirelessControllers(wireless.instanceId, {
+      page: wireless.page,
+      page_size: wireless.page_size,
+    })
+    wireless.items = Array.isArray(data?.items) ? data.items : []
+    wireless.total = Number(data?.total || 0)
+    wireless.selection = []
+    wireless.summary = {
+      sync_status: data?.sync_status || 'idle',
+      sync_error_code: data?.sync_error_code || '',
+      last_synced_at: data?.last_synced_at || '',
+      controller_count: Number(data?.controller_count || 0),
+    }
+  } catch (error) {
+    wireless.items = []
+    wireless.total = 0
+  } finally {
+    wireless.loading = false
+  }
+}
+
+function applyWirelessInstance() {
+  wireless.page = 1
+  loadWireless()
+}
+
+function applyWirelessFilters() {
+  wireless.page = 1
+  loadWireless()
+}
+
+async function syncWireless() {
+  if (!wireless.instanceId) return
+  wireless.syncing = true
+  try {
+    const result = await syncLibrenmsWirelessControllers(wireless.instanceId)
+    ElMessage.success(
+      `同步完成：控制器 ${result?.controllers || 0}，新增 ${result?.created || 0}，移除 ${result?.removed || 0}`,
+    )
+    wireless.page = 1
+    await loadWireless()
+    await loadInstances()
+  } catch (error) {
+    await loadWireless()
+  } finally {
+    wireless.syncing = false
+  }
+}
+
+function matchLocalDevice(hostname) {
+  const key = String(hostname || '').trim().toLowerCase()
+  if (!key) return ''
+  const match = devices.items.find(
+    (item) => String(item.hostname || '').trim().toLowerCase() === key,
+  )
+  return match?.id || ''
+}
+
+function openWirelessBindDialog() {
+  const rows = wireless.selection.map((controller) => ({
+    controller,
+    deviceId: matchLocalDevice(controller.hostname),
+  }))
+  if (!rows.length) return
+  Object.assign(wirelessBindDialog, { visible: true, saving: false, rows })
+  loadOptions()
+}
+
+async function submitWirelessBindings() {
+  if (!wireless.instanceId) return
+  const selected = wirelessBindDialog.rows.filter((row) => row.deviceId)
+  if (!selected.length) {
+    ElMessage.warning('请至少为一行选择本地网络设备')
+    return
+  }
+  wirelessBindDialog.saving = true
+  try {
+    const result = await bulkUpsertLibrenmsBindings({
+      items: selected.map((row) => ({
+        device_id: row.deviceId,
+        instance_id: wireless.instanceId,
+        native_device_id: row.controller.native_device_id,
+        native_hostname: row.controller.hostname,
+        desired_state: 'enabled',
+      })),
+    })
+    const failed = Number(result?.failed || 0)
+    if (failed) {
+      ElMessage.warning(`批量绑定完成：成功 ${result?.succeeded || 0}，失败 ${failed}`)
+    } else {
+      ElMessage.success(`已绑定 ${result?.succeeded || 0} 个无线控制器`)
+      wirelessBindDialog.visible = false
+    }
+    await Promise.all([loadBindings(), loadWireless()])
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    wirelessBindDialog.saving = false
   }
 }
 
@@ -690,6 +1021,32 @@ async function toggleInstance(row) {
     await updateLibrenmsInstance(row.id, { enabled: enable })
     ElMessage.success(enable ? '实例已启用' : '实例已停用')
     await loadInstances()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  }
+}
+
+async function removeInstance(row) {
+  try {
+    await ElMessageBox.confirm(
+      `删除实例「${row.display_name}」会同时删除其设备绑定与无线控制器缓存，且不可恢复。确定继续？`,
+      '删除 LibreNMS 实例',
+      { type: 'warning', confirmButtonText: '删除', confirmButtonClass: 'el-button--danger' },
+    )
+  } catch (error) {
+    return
+  }
+  try {
+    const result = await deleteLibrenmsInstance(row.id, true)
+    ElMessage.success(`实例已删除，同时移除 ${result?.bindings_deleted || 0} 个设备绑定`)
+    if (wireless.instanceId === row.id) {
+      wireless.instanceId = ''
+      wireless.items = []
+      wireless.total = 0
+      wireless.summary = {}
+    }
+    await loadAll()
+    loadOptions()
   } catch (error) {
     // 错误提示由请求层统一处理
   }

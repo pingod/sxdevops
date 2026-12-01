@@ -549,11 +549,19 @@ export const listDeviceActionRuns = (deviceId, params = {}) => request.get(`/net
 export const listLibrenmsInstances = () => request.get('/netops/platforms/librenms/instances/')
 export const createLibrenmsInstance = (data) => request.post('/netops/platforms/librenms/instances/', data)
 export const updateLibrenmsInstance = (id, data) => request.patch(`/netops/platforms/librenms/instances/${id}/`, data)
+export const deleteLibrenmsInstance = (id, force = false) =>
+  request.delete(`/netops/platforms/librenms/instances/${id}/${force ? '?force=1' : ''}`)
+export const listLibrenmsWirelessControllers = (id, params = {}) =>
+  request.get(`/netops/platforms/librenms/instances/${id}/wireless/`, { params })
+export const syncLibrenmsWirelessControllers = (id) =>
+  request.post(`/netops/platforms/librenms/instances/${id}/wireless/sync/`)
 export const checkLibrenmsHealth = (id) => request.post(`/netops/platforms/librenms/instances/${id}/health/`)
 export const listLibrenmsNativeDevices = (id, params = {}) => request.get(`/netops/platforms/librenms/instances/${id}/devices/`, { params })
 export const listLibrenmsBindings = (params = {}) => request.get('/netops/platforms/librenms/bindings/', { params })
 export const upsertLibrenmsBinding = (data) => request.post('/netops/platforms/librenms/bindings/upsert/', data)
 export const disableLibrenmsBinding = (data) => request.post('/netops/platforms/librenms/bindings/disable/', data)
+export const bulkUpsertLibrenmsBindings = (data) => request.post('/netops/platforms/librenms/bindings/bulk/', data)
+export const bulkDisableLibrenmsBindings = (data) => request.post('/netops/platforms/librenms/bindings/bulk/disable/', data)
 export const listLibrenmsInstanceAlerts = (id, params = {}) => request.get(`/netops/platforms/librenms/instances/${id}/alerts/`, { params })
 export const syncLibrenmsAlerts = (id) => request.post(`/netops/platforms/librenms/instances/${id}/alerts/sync/`)
 export const listLibrenmsRules = (params = {}) => request.get('/netops/platforms/librenms/rules/', { params })

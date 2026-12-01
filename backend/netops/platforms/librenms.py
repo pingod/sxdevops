@@ -1,7 +1,9 @@
-"""LibreNMS 原生实例与设备绑定。
+"""LibreNMS 原生实例、无线控制器与设备绑定。
 
 实例 CRUD、健康检查与设备验证复用引擎的 LibreNMS 运行时客户端；绑定写入
-沿用上游 `librenms_device_bindings` 表，并在启用前要求实例健康。
+沿用上游 `librenms_device_bindings` 表，并在启用前要求实例健康。无线控制器
+按引擎无线 OS 规则同步到本地缓存，绑定支持逐条与批量操作，实例删除要求
+显式处理既有绑定。
 """
 from __future__ import annotations
 
@@ -18,6 +20,16 @@ INSTANCE_URL_MAX = 512
 INSTANCE_TOKEN_MAX = 128
 DESIRED_STATES = {'enabled', 'disabled'}
 SYNC_STATUSES = {'pending', 'synced', 'failed', 'disabled'}
+WIRELESS_SYNC_STATUSES = {'idle', 'syncing', 'synced', 'failed'}
+MAX_BULK_BINDINGS = 50
+# 这些 OS 既可能承载无线控制器，也可能是普通路由交换设备；只有型号/硬件
+# 命中无线特征时才计入控制器，避免把整个 iOS/Comware 设备池当成无线控制器。
+_GENERIC_WIRELESS_OS = frozenset({'ios', 'iosxe', 'comware', 'vrp'})
+_WIRELESS_MODEL_TOKENS = (
+    'air-', 'wlc', 'c9800', 'ewc', 'wireless', 'wlan',
+    'ac6005', 'ac6605', 'ruckus', 'wavence',
+)
+_WIRELESS_OS_KEYS = None
 
 
 class LibreNMSUnavailable(RuntimeError):
@@ -69,6 +81,11 @@ def _safe_instance(row):
         'health_state': data.get('health_state') or 'unknown',
         'health_checked_at': data.get('health_checked_at') or '',
         'health_error_code': data.get('health_error_code') or '',
+        'wireless_sync_status': data.get('wireless_sync_status') or 'idle',
+        'wireless_sync_error_code': data.get('wireless_sync_error_code') or '',
+        'wireless_sync_error_text': data.get('wireless_sync_error_text') or '',
+        'wireless_last_synced_at': data.get('wireless_last_synced_at') or '',
+        'wireless_controller_count': int(data.get('wireless_controller_count') or 0),
         'created_at': data.get('created_at') or '',
         'updated_at': data.get('updated_at') or '',
     }
@@ -447,6 +464,363 @@ def disable_binding(device_id):
             raise LookupError('LibreNMS 设备绑定不存在')
         conn.commit()
     return {'device_id': device_id, 'desired_state': 'disabled'}
+
+
+# ──────────────────────────────────────────────
+# 绑定批量操作、实例删除与无线控制器同步
+# ──────────────────────────────────────────────
+
+def _wireless_os_keys():
+    global _WIRELESS_OS_KEYS
+    if _WIRELESS_OS_KEYS is None:
+        from netops.engine.services.librenms_wireless_rule_service import (
+            WIRELESS_RULE_OS_KEYS,
+        )
+
+        _WIRELESS_OS_KEYS = frozenset(
+            str(key).strip().casefold() for key in WIRELESS_RULE_OS_KEYS
+        )
+    return _WIRELESS_OS_KEYS
+
+
+def _wireless_model_matches(device):
+    haystack = ' '.join(
+        str(device.get(field) or '')
+        for field in ('hardware', 'display', 'hostname', 'sysObjectID')
+    ).casefold()
+    return any(token in haystack for token in _WIRELESS_MODEL_TOKENS)
+
+
+def is_wireless_controller(device):
+    """按引擎内置无线规则集判断 LibreNMS 设备是否为无线控制器。"""
+    device = device if isinstance(device, dict) else {}
+    os_key = str(device.get('os') or '').strip().casefold()
+    if not os_key or os_key not in _wireless_os_keys():
+        return False
+    if os_key in _GENERIC_WIRELESS_OS:
+        return _wireless_model_matches(device)
+    return True
+
+
+def _wireless_candidate(instance_id, device, now):
+    native_id = str(device.get('device_id') or '').strip()
+    if not native_id:
+        return None
+    return {
+        'instance_id': instance_id,
+        'native_device_id': native_id,
+        'hostname': str(device.get('hostname') or device.get('display') or native_id)[:255],
+        'os_key': str(device.get('os') or '').strip().casefold()[:64],
+        'hardware': str(device.get('hardware') or '')[:255],
+        'version': str(device.get('version') or '')[:128],
+        'native_status': str(device.get('status') or '')[:32],
+        'last_polled_at': str(device.get('last_polled') or '')[:64],
+        'updated_at': now,
+    }
+
+
+def plan_wireless_merge(existing_rows, candidates, now, id_factory=None):
+    """纯函数：返回要写入的控制器行与需要清理的原生设备 ID。
+
+    以 `(instance_id, native_device_id)` 为幂等键；已有行沿用原 ID，
+    因此同一批候选重复执行不会新增记录，第二次的 `removed` 也为空。
+    """
+    id_factory = id_factory or (lambda: f'lnmw-{uuid.uuid4().hex[:16]}')
+    existing = {
+        str(row.get('native_device_id') or ''): dict(row)
+        for row in (existing_rows or [])
+        if str(row.get('native_device_id') or '')
+    }
+    incoming = {
+        str(candidate.get('native_device_id') or ''): dict(candidate)
+        for candidate in (candidates or [])
+        if str(candidate.get('native_device_id') or '')
+    }
+    upserts = []
+    for native_id in sorted(incoming):
+        candidate = incoming[native_id]
+        current = existing.get(native_id) or {}
+        upserts.append({
+            **candidate,
+            'id': current.get('id') or id_factory(),
+            'created_at': current.get('created_at') or now,
+        })
+    removed = sorted(native_id for native_id in existing if native_id not in incoming)
+    return upserts, removed
+
+
+def _wireless_sync_error(exc):
+    if isinstance(exc, LibreNMSUnavailable):
+        return 'unreachable'
+    if isinstance(exc, LookupError):
+        return 'not_found'
+    return 'credential_unavailable'
+
+
+def _record_wireless_sync(instance_id, *, status, now, error_code='', error_text='', count=None):
+    assignments = [
+        'wireless_sync_status = ?',
+        'wireless_sync_error_code = ?',
+        'wireless_sync_error_text = ?',
+        'updated_at = ?',
+    ]
+    values = [status, error_code[:64], error_text[:500], now]
+    if count is not None:
+        assignments.insert(3, 'wireless_controller_count = ?')
+        values.insert(3, int(count))
+    if status == 'synced':
+        assignments.insert(3, 'wireless_last_synced_at = ?')
+        values.insert(3, now)
+    values.append(instance_id)
+    with engine_connection() as conn:
+        conn.execute(
+            f"UPDATE librenms_instances SET {', '.join(assignments)} WHERE id = ?",
+            tuple(values),
+        )
+        conn.commit()
+
+
+def delete_instance(instance_id, *, force=False):
+    """删除实例；仍有设备绑定时必须显式 force。"""
+    force = _bool(force, 'force')
+    with engine_connection() as conn:
+        _require_instance(conn, instance_id)
+        binding_count = int(conn.execute(
+            'SELECT COUNT(*) AS total FROM librenms_device_bindings WHERE instance_id = ?',
+            (instance_id,),
+        ).fetchone()['total'] or 0)
+        if binding_count and not force:
+            raise ValueError(
+                f'实例仍关联 {binding_count} 个设备绑定，需确认后强制删除'
+            )
+        deleted_bindings = 0
+        if binding_count:
+            deleted_bindings = int(conn.execute(
+                'DELETE FROM librenms_device_bindings WHERE instance_id = ?',
+                (instance_id,),
+            ).rowcount or 0)
+        conn.execute(
+            'DELETE FROM librenms_wireless_controllers WHERE instance_id = ?',
+            (instance_id,),
+        )
+        conn.execute('DELETE FROM librenms_instances WHERE id = ?', (instance_id,))
+        conn.commit()
+    return {
+        'id': instance_id,
+        'deleted': True,
+        'bindings_deleted': deleted_bindings,
+    }
+
+
+def sync_wireless_controllers(instance_id):
+    """从 LibreNMS 设备列表同步无线控制器；失败写状态，重新调用即重试。"""
+    with engine_connection() as conn:
+        instance = _require_instance(conn, instance_id)
+        if not bool(instance.get('enabled')) or str(
+            instance.get('health_state') or 'unknown'
+        ) != 'healthy':
+            raise ValueError('需要先启用并通过健康检查的 LibreNMS 实例')
+        token = _instance_token(conn, instance)
+    now = _now()
+    _record_wireless_sync(instance_id, status='syncing', now=now)
+    try:
+        devices = _call(
+            instance['base_url'],
+            token,
+            lambda client: client.get_devices(device_type='all'),
+        )
+    except Exception as exc:  # noqa: BLE001 - 失败状态落库后原样抛出
+        _record_wireless_sync(
+            instance_id,
+            status='failed',
+            now=now,
+            error_code=_wireless_sync_error(exc),
+            error_text=str(exc),
+        )
+        raise
+    candidates = []
+    for device in devices if isinstance(devices, list) else []:
+        if not is_wireless_controller(device):
+            continue
+        candidate = _wireless_candidate(instance_id, device, now)
+        if candidate:
+            candidates.append(candidate)
+    with engine_connection() as conn:
+        existing = [
+            dict(row) for row in conn.execute(
+                """SELECT id, native_device_id, created_at
+                     FROM librenms_wireless_controllers
+                    WHERE instance_id = ?""",
+                (instance_id,),
+            ).fetchall()
+        ]
+        existing_ids = {
+            str(row.get('native_device_id') or '') for row in existing
+        }
+        upserts, removed = plan_wireless_merge(existing, candidates, now)
+        for item in upserts:
+            conn.execute(
+                """INSERT INTO librenms_wireless_controllers
+                   (id, instance_id, native_device_id, hostname, os_key, hardware,
+                    version, native_status, last_polled_at, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT (instance_id, native_device_id) DO UPDATE SET
+                     hostname = excluded.hostname,
+                     os_key = excluded.os_key,
+                     hardware = excluded.hardware,
+                     version = excluded.version,
+                     native_status = excluded.native_status,
+                     last_polled_at = excluded.last_polled_at,
+                     updated_at = excluded.updated_at""",
+                (
+                    item['id'], item['instance_id'], item['native_device_id'],
+                    item['hostname'], item['os_key'], item['hardware'],
+                    item['version'], item['native_status'], item['last_polled_at'],
+                    item['created_at'], item['updated_at'],
+                ),
+            )
+        if removed:
+            placeholders = ','.join('?' for _ in removed)
+            conn.execute(
+                f"""DELETE FROM librenms_wireless_controllers
+                     WHERE instance_id = ? AND native_device_id IN ({placeholders})""",
+                (instance_id, *removed),
+            )
+        conn.commit()
+    created = sum(
+        1 for item in upserts if item['native_device_id'] not in existing_ids
+    )
+    _record_wireless_sync(
+        instance_id,
+        status='synced',
+        now=now,
+        count=len(upserts),
+    )
+    return {
+        'instance_id': instance_id,
+        'display_name': str(instance.get('display_name') or ''),
+        'status': 'synced',
+        'controllers': len(upserts),
+        'created': created,
+        'updated': len(upserts) - created,
+        'removed': len(removed),
+        'synced_at': now,
+    }
+
+
+def list_wireless_controllers(instance_id, params=None):
+    params = params if isinstance(params, dict) else {}
+    page = max(1, int(params.get('page') or 1))
+    page_size = max(1, min(int(params.get('page_size') or 50), 200))
+    keyword = _text(params.get('search') or params.get('q'), 'search', 128).casefold()
+    clauses = ['w.instance_id = ?']
+    values = [instance_id]
+    if keyword:
+        clauses.append(
+            '(LOWER(w.hostname) LIKE ? OR LOWER(w.os_key) LIKE ? OR LOWER(w.hardware) LIKE ?)'
+        )
+        values.extend([f'%{keyword}%'] * 3)
+    where = ' AND '.join(clauses)
+    with engine_connection() as conn:
+        instance = _require_instance(conn, instance_id)
+        total = int(conn.execute(
+            f'SELECT COUNT(*) AS total FROM librenms_wireless_controllers w WHERE {where}',
+            tuple(values),
+        ).fetchone()['total'] or 0)
+        rows = conn.execute(
+            f"""SELECT w.id, w.instance_id, w.native_device_id, w.hostname, w.os_key,
+                       w.hardware, w.version, w.native_status, w.last_polled_at,
+                       w.created_at, w.updated_at,
+                       b.device_id AS bound_device_id, d.hostname AS bound_hostname
+                  FROM librenms_wireless_controllers w
+                  LEFT JOIN librenms_device_bindings b
+                         ON b.instance_id = w.instance_id
+                        AND b.librenms_device_id = w.native_device_id
+                  LEFT JOIN devices d ON d.id = b.device_id
+                 WHERE {where}
+                 ORDER BY w.hostname, w.native_device_id
+                 LIMIT ? OFFSET ?""",
+            tuple([*values, page_size, (page - 1) * page_size]),
+        ).fetchall()
+    return {
+        'items': [dict(row) for row in rows],
+        'total': total,
+        'page': page,
+        'page_size': page_size,
+        'total_pages': max(1, (total + page_size - 1) // page_size),
+        'sync_status': str(instance.get('wireless_sync_status') or 'idle'),
+        'sync_error_code': str(instance.get('wireless_sync_error_code') or ''),
+        'last_synced_at': str(instance.get('wireless_last_synced_at') or ''),
+        'controller_count': int(instance.get('wireless_controller_count') or 0),
+    }
+
+
+def _bulk_payload(data, key='items'):
+    data = data if isinstance(data, dict) else {}
+    items = data.get(key)
+    if not isinstance(items, list) or not items:
+        raise ValueError(f'{key} 必须是非空数组')
+    if len(items) > MAX_BULK_BINDINGS:
+        raise ValueError(f'单次最多处理 {MAX_BULK_BINDINGS} 条')
+    return items
+
+
+def bulk_upsert_bindings(data):
+    """逐条绑定；单条失败不影响其他条目，返回可重试的失败清单。"""
+    items = _bulk_payload(data)
+    results = []
+    succeeded = 0
+    for raw in items:
+        item = raw if isinstance(raw, dict) else {}
+        device_id = str(item.get('device_id') or '').strip()
+        if not device_id:
+            results.append({'device_id': '', 'status': 'error', 'error': 'device_id 必填'})
+            continue
+        try:
+            binding = upsert_binding(device_id, item)
+        except Exception as exc:  # noqa: BLE001 - 批量逐条收集错误
+            results.append({
+                'device_id': device_id,
+                'status': 'error',
+                'error': str(exc) or exc.__class__.__name__,
+            })
+            continue
+        succeeded += 1
+        results.append({'device_id': device_id, 'status': 'ok', 'binding': binding})
+    return {
+        'total': len(items),
+        'succeeded': succeeded,
+        'failed': len(items) - succeeded,
+        'items': results,
+    }
+
+
+def bulk_disable_bindings(data):
+    items = _bulk_payload(data, key='device_ids')
+    results = []
+    succeeded = 0
+    for raw in items:
+        device_id = str(raw or '').strip()
+        if not device_id:
+            results.append({'device_id': '', 'status': 'error', 'error': 'device_id 必填'})
+            continue
+        try:
+            payload = disable_binding(device_id)
+        except Exception as exc:  # noqa: BLE001 - 批量逐条收集错误
+            results.append({
+                'device_id': device_id,
+                'status': 'error',
+                'error': str(exc) or exc.__class__.__name__,
+            })
+            continue
+        succeeded += 1
+        results.append({'device_id': device_id, 'status': 'ok', 'binding': payload})
+    return {
+        'total': len(items),
+        'succeeded': succeeded,
+        'failed': len(items) - succeeded,
+        'items': results,
+    }
 
 # ──────────────────────────────────────────────
 # 规则同步与告警归集

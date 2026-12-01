@@ -393,9 +393,12 @@ class LibreNMSInstanceViewSet(NetopsServiceViewSet):
         'alerts': 'netops.platform.view',
         'sync_alerts': 'netops.platform.manage',
         'health': 'netops.platform.manage',
+        'wireless': 'netops.platform.view',
+        'sync_wireless': 'netops.platform.manage',
         'create': 'netops.platform.manage',
         'update': 'netops.platform.manage',
         'partial_update': 'netops.platform.manage',
+        'destroy': 'netops.platform.manage',
     }
 
     def list(self, request):
@@ -430,6 +433,51 @@ class LibreNMSInstanceViewSet(NetopsServiceViewSet):
 
     def partial_update(self, request, pk=None):
         return self.update(request, pk=pk)
+
+    def destroy(self, request, pk=None):
+        force = request.query_params.get('force')
+        if force is None and isinstance(request.data, dict):
+            force = request.data.get('force')
+        payload = _run(librenms.delete_instance, pk, force=force)
+        mirror_event(
+            request=request,
+            action='librenms.instance.delete',
+            title=f'删除 LibreNMS 实例 {pk}',
+            summary=f'同时删除 {payload.get("bindings_deleted", 0)} 个设备绑定',
+            resource_type='netops_librenms_instance',
+            resource_id=str(pk),
+            severity='warning',
+            metadata={'bindings_deleted': payload.get('bindings_deleted', 0)},
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['get'], url_path='wireless')
+    def wireless(self, request, pk=None):
+        return Response(
+            _run(librenms.list_wireless_controllers, pk, request.query_params)
+        )
+
+    @action(detail=True, methods=['post'], url_path='wireless/sync')
+    def sync_wireless(self, request, pk=None):
+        payload = _run(librenms.sync_wireless_controllers, pk)
+        mirror_event(
+            request=request,
+            action='librenms.wireless.sync',
+            title=f'同步 LibreNMS 无线控制器 {payload.get("display_name") or pk}',
+            summary=(
+                f'控制器 {payload.get("controllers", 0)}，新增 {payload.get("created", 0)}，'
+                f'移除 {payload.get("removed", 0)}'
+            ),
+            resource_type='netops_librenms_instance',
+            resource_id=str(pk),
+            resource_name=str(payload.get('display_name') or ''),
+            metadata={
+                'controllers': payload.get('controllers', 0),
+                'created': payload.get('created', 0),
+                'removed': payload.get('removed', 0),
+            },
+        )
+        return Response(payload)
 
     @action(detail=True, methods=['post'], url_path='health')
     def health(self, request, pk=None):
@@ -487,6 +535,8 @@ class LibreNMSBindingViewSet(NetopsServiceViewSet):
         'list': 'netops.platform.view',
         'upsert': 'netops.platform.manage',
         'disable': 'netops.platform.manage',
+        'bulk': 'netops.platform.manage',
+        'bulk_disable': 'netops.platform.manage',
     }
 
     def list(self, request):
@@ -522,6 +572,48 @@ class LibreNMSBindingViewSet(NetopsServiceViewSet):
             title=f'停用 LibreNMS 绑定 {device_id}',
             resource_type='netops_librenms_binding',
             resource_id=device_id,
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['post'])
+    def bulk(self, request):
+        payload = _run(librenms.bulk_upsert_bindings, request.data or {})
+        mirror_event(
+            request=request,
+            action='librenms.binding.bulk',
+            title='批量绑定 LibreNMS 设备',
+            summary=(
+                f'成功 {payload.get("succeeded", 0)}，失败 {payload.get("failed", 0)}'
+            ),
+            resource_type='netops_librenms_binding',
+            resource_id='bulk',
+            severity='warning' if payload.get('failed') else 'info',
+            metadata={
+                'total': payload.get('total', 0),
+                'succeeded': payload.get('succeeded', 0),
+                'failed': payload.get('failed', 0),
+            },
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['post'], url_path='bulk/disable')
+    def bulk_disable(self, request):
+        payload = _run(librenms.bulk_disable_bindings, request.data or {})
+        mirror_event(
+            request=request,
+            action='librenms.binding.bulk_disable',
+            title='批量停用 LibreNMS 绑定',
+            summary=(
+                f'成功 {payload.get("succeeded", 0)}，失败 {payload.get("failed", 0)}'
+            ),
+            resource_type='netops_librenms_binding',
+            resource_id='bulk',
+            severity='warning' if payload.get('failed') else 'info',
+            metadata={
+                'total': payload.get('total', 0),
+                'succeeded': payload.get('succeeded', 0),
+                'failed': payload.get('failed', 0),
+            },
         )
         return Response(payload)
 
