@@ -21,6 +21,7 @@ from . import rack_ops_service
 from . import rack_quality_ops
 from . import rack_type_ops
 from . import site_io
+from . import vip_ops
 from . import vlan_binding_ops
 from . import reconciliation_ops_service
 from . import services as helpers
@@ -1506,6 +1507,98 @@ class FhrpGroupViewSet(NetopsServiceViewSet):
             resource_type='ipam_fhrp_group',
             resource_id=pk,
             metadata={'vip_id': vip_id},
+        )
+        return Response(payload)
+
+
+class VipViewSet(NetopsServiceViewSet):
+    """虚拟 IP：列表、创建、更新与删除，删除受冗余组引用保护。"""
+
+    netops_module = 'ipam'
+    rbac_permissions = {
+        'list': 'netops.ipam.view',
+        'create': 'netops.ipam.manage',
+        'update': 'netops.ipam.manage',
+        'partial_update': 'netops.ipam.manage',
+        'destroy': 'netops.ipam.manage',
+    }
+
+    def list(self, request):
+        page, page_size = _paged(request, 20, vip_ops.MAX_PAGE_SIZE)
+        payload = _run(
+            vip_ops.list_vips,
+            q=_query(request, 'q') or _query(request, 'search'),
+            vip_type=_query(request, 'vip_type'),
+            status=_query(request, 'status'),
+            prefix_id=_query(request, 'prefix_id'),
+            page=page,
+            page_size=page_size,
+        )
+        return Response(payload)
+
+    def create(self, request):
+        payload = _run(
+            vip_ops.create_vip,
+            request.data if isinstance(request.data, dict) else {},
+            request.user.get_username(),
+            self.netops_user(),
+        )
+        mirror_event(
+            request,
+            action='netops.ipam.vip.create',
+            title=f"创建虚拟 IP {payload.get('address') or ''}",
+            summary=str(payload.get('address') or ''),
+            resource_type='ipam_vip',
+            resource_id=str(payload.get('id') or ''),
+            resource_name=str(payload.get('address') or ''),
+            metadata={
+                'prefix_id': payload.get('prefix_id'),
+                'vip_type': payload.get('vip_type'),
+                'status': payload.get('status'),
+            },
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    def update(self, request, pk=None):
+        payload = _run(
+            vip_ops.update_vip,
+            pk,
+            request.data if isinstance(request.data, dict) else {},
+            request.user.get_username(),
+            self.netops_user(),
+        )
+        mirror_event(
+            request,
+            action='netops.ipam.vip.update',
+            title=f'更新虚拟 IP {pk}',
+            resource_type='ipam_vip',
+            resource_id=pk,
+            metadata={'revision': request.data.get('expected_revision')},
+        )
+        return Response(payload)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    def destroy(self, request, pk=None):
+        revision = _query(request, 'expected_revision')
+        if not revision:
+            data = request.data if isinstance(request.data, dict) else {}
+            revision = data.get('expected_revision')
+        payload = _run(
+            vip_ops.delete_vip,
+            pk,
+            revision,
+            request.user.get_username(),
+            self.netops_user(),
+        )
+        mirror_event(
+            request,
+            action='netops.ipam.vip.delete',
+            title=f'删除虚拟 IP {pk}',
+            resource_type='ipam_vip',
+            resource_id=pk,
+            metadata={'revision': revision},
         )
         return Response(payload)
 

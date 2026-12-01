@@ -608,6 +608,12 @@ const routes = [
         meta: { title: '冗余组', icon: 'Connection', permission: 'netops.ipam.view' },
       },
       {
+        path: 'netops/vips',
+        name: 'NetopsVips',
+        component: () => import('@/views/netops/NetopsVips.vue'),
+        meta: { title: '虚拟 IP', icon: 'Location', permission: 'netops.ipam.view' },
+      },
+      {
         path: 'netops/reconcile',
         name: 'NetopsReconcile',
         component: () => import('@/views/netops/NetopsReconcile.vue'),

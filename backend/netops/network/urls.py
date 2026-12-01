@@ -18,6 +18,7 @@ from .views import (
     ReconciliationViewSet,
     SiteViewSet,
     SubnetViewSet,
+    VipViewSet,
     VlanBusinessBindingViewSet,
     VlanViewSet,
     VrfViewSet,
@@ -45,6 +46,7 @@ router.register('ipam-address-spaces', AddressSpaceViewSet, basename='netops-ipa
 router.register(
     'ipam-fhrp-groups', FhrpGroupViewSet, basename='netops-ipam-fhrp-group',
 )
+router.register('ipam-vips', VipViewSet, basename='netops-ipam-vip')
 router.register('ipam-subnets', SubnetViewSet, basename='netops-ipam-subnet')
 router.register('ipam-addresses', AddressViewSet, basename='netops-ipam-address')
 router.register(

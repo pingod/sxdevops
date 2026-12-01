@@ -403,6 +403,13 @@ export const detachFhrpGroupVip = (id, vipId, expectedRevision) => request.delet
   `/netops/ipam-fhrp-groups/${id}/vips/${vipId}/`,
   { params: { expected_revision: expectedRevision } },
 )
+export const listIpamVips = (params = {}) => request.get('/netops/ipam-vips/', { params })
+export const createIpamVip = (data) => request.post('/netops/ipam-vips/', data)
+export const updateIpamVip = (id, data) => request.put(`/netops/ipam-vips/${id}/`, data)
+export const deleteIpamVip = (id, expectedRevision) => request.delete(
+  `/netops/ipam-vips/${id}/`,
+  { params: { expected_revision: expectedRevision } },
+)
 export const listIpamSubnets = (params = {}) => request.get('/netops/ipam-subnets/', { params })
 export const getIpamSubnet = (id) => request.get(`/netops/ipam-subnets/${id}/`)
 export const getIpamSubnetTree = () => request.get('/netops/ipam-subnets/tree/')
