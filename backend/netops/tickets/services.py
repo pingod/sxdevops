@@ -28,6 +28,7 @@ SERVICE_REQUEST_ACTIONS = {
 }
 MAX_BATCH_TICKETS = 100
 BATCH_INCIDENT_ACTIONS = INCIDENT_ACTIONS - {'merge'}
+BATCH_SERVICE_REQUEST_ACTIONS = SERVICE_REQUEST_ACTIONS - {'link_change_order'}
 MAX_TICKET_EXPORT_ROWS = 50000
 TICKET_EXPORT_PAGE_SIZE = 200
 SLA_SOURCE_TYPES = ('incident', 'service_request')
@@ -322,7 +323,7 @@ def ticket_export_plan(params, user, *, limit=MAX_TICKET_EXPORT_ROWS):
                     return
                 yielded += 1
                 yield item
-            if yielded >= total:
+            if yielded >= total or yielded >= capped:
                 return
             page += 1
             payload = list_incident_tickets(
@@ -669,6 +670,98 @@ def perform_service_request_action(request_id, user, data):
             conn.rollback()
             raise
     return result
+
+
+def batch_service_request_actions(ids, user, data):
+    """对多个服务申请逐条执行同一动作，失败项不影响其余申请。"""
+    values = _batch_ids(ids)
+    payload = dict(data or {})
+    action = str(payload.get('action') or '').strip().lower()
+    if action not in BATCH_SERVICE_REQUEST_ACTIONS:
+        raise ValueError('不支持的服务申请操作')
+    items = []
+    for request_id in values:
+        try:
+            request = perform_service_request_action(
+                request_id, user, {**payload, 'action': action},
+            )
+            items.append({
+                'id': request_id,
+                'ok': True,
+                'request_number': str(request.get('request_number') or ''),
+                'status': str(request.get('status') or ''),
+            })
+        except Exception as exc:  # noqa: BLE001 - 逐条失败不影响其余申请
+            items.append({'id': request_id, 'ok': False, 'message': str(exc) or '操作失败'})
+    return {
+        'items': items,
+        'action': action,
+        'succeeded': sum(1 for item in items if item['ok']),
+        'failed': sum(1 for item in items if not item['ok']),
+    }
+
+
+SERVICE_REQUEST_EXPORT_COLUMNS = (
+    ('request_number', '申请编号'),
+    ('title', '标题'),
+    ('status', '状态'),
+    ('priority', '优先级'),
+    ('requester_username', '申请人'),
+    ('assignment_group_name', '责任组'),
+    ('assignee_username', '处理人'),
+    ('next_step', '下一步'),
+    ('created_at', '创建时间'),
+    ('updated_at', '更新时间'),
+)
+
+
+def service_request_export_csv_header():
+    buffer = io.StringIO()
+    csv.writer(buffer).writerow([label for _key, label in SERVICE_REQUEST_EXPORT_COLUMNS])
+    return buffer.getvalue()
+
+
+def service_request_export_csv_row(row):
+    buffer = io.StringIO()
+    csv.writer(buffer).writerow([
+        _csv_cell(row.get(key)) for key, _label in SERVICE_REQUEST_EXPORT_COLUMNS
+    ])
+    return buffer.getvalue()
+
+
+def service_request_export_plan(params, user, *, limit=MAX_TICKET_EXPORT_ROWS):
+    """返回 (逐行迭代器, 总数, 是否截断)，按页读取服务申请。"""
+    params = params if isinstance(params, dict) else {}
+    base = {
+        'status': str(params.get('status') or ''),
+        'search': str(params.get('search') or params.get('q') or ''),
+        'my_todo': str(params.get('my_todo') or '').strip().lower() in {'1', 'true', 'yes', 'on'},
+    }
+    first = list_service_requests(
+        user, page=1, page_size=TICKET_EXPORT_PAGE_SIZE, **base,
+    )
+    first_items = list(first.get('items') or [])
+    total = int(first.get('total') or 0)
+    capped = max(0, min(total, int(limit or 0)))
+
+    def rows():
+        yielded = 0
+        page_items, page = first_items, 1
+        while page_items and yielded < capped:
+            for item in page_items:
+                if yielded >= capped:
+                    return
+                yielded += 1
+                yield item
+            if yielded >= total or yielded >= capped:
+                return
+            page += 1
+            payload = list_service_requests(
+                user, page=page, page_size=TICKET_EXPORT_PAGE_SIZE, **base,
+            )
+            page_items = list(payload.get('items') or [])
+
+    return rows(), total, total > capped
 
 
 def link_change_order(request_id, user, change_order_number):

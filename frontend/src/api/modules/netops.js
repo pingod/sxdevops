@@ -475,6 +475,8 @@ export const listServiceRequests = (params = {}) => request.get('/netops/service
 export const getServiceRequest = (id) => request.get(`/netops/service-requests/${id}/`)
 export const createServiceRequest = (data) => request.post('/netops/service-requests/', data)
 export const performServiceRequestAction = (id, data) => request.post(`/netops/service-requests/${id}/actions/`, data)
+export const batchServiceRequestActions = (data) => request.post('/netops/service-requests/batch-actions/', data)
+export const exportServiceRequests = (params = {}) => request.get('/netops/service-requests/export/', { params, responseType: 'blob' })
 export const linkServiceRequestChangeOrder = (id, data) => request.post(`/netops/service-requests/${id}/change-orders/`, data)
 
 export const listTicketWorkCalendars = () => request.get('/netops/ticket-sla/work-calendars/')

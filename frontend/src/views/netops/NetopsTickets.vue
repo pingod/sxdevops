@@ -164,6 +164,75 @@
           </div>
         </el-tab-pane>
 
+        <el-tab-pane label="服务申请" name="services">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-input v-model="serviceFilters.search" clearable placeholder="搜索申请编号 / 标题 / 申请人" style="width: 260px" @keyup.enter="resetServices" />
+              <el-select v-model="serviceFilters.status" clearable placeholder="状态" style="width: 150px">
+                <el-option v-for="item in serviceStatusOptions" :key="item.value" :label="item.label" :value="item.value" />
+              </el-select>
+              <el-checkbox v-model="serviceFilters.my_todo">我的待办</el-checkbox>
+              <el-button type="primary" @click="resetServices">查询</el-button>
+            </div>
+            <div class="workbench-toolbar-right">
+              <span class="netops-muted">已选 {{ selectedServices.length }} 个</span>
+              <template v-if="canManage">
+                <el-button :disabled="!selectedServices.length || serviceBatchRunning" @click="runBatchService('approve')">批量通过</el-button>
+                <el-button :disabled="!selectedServices.length || serviceBatchRunning" @click="runBatchService('claim')">批量认领</el-button>
+                <el-button :disabled="!selectedServices.length || serviceBatchRunning" @click="runBatchService('start')">批量开始</el-button>
+                <el-button :disabled="!selectedServices.length || serviceBatchRunning" @click="openServiceBatchAssign">批量指派</el-button>
+              </template>
+              <el-button
+                :disabled="!selectedServices.length || serviceBatchRunning"
+                @click="runBatchService('cancel')"
+              >批量取消</el-button>
+              <el-button :loading="exportingServices" @click="exportServices">导出</el-button>
+            </div>
+          </div>
+          <el-table
+            ref="serviceTable"
+            v-loading="loading.services"
+            :data="serviceRequests.items"
+            stripe
+            @row-click="openServiceRow"
+            @selection-change="onServiceSelection"
+          >
+            <el-table-column type="selection" width="44" />
+            <el-table-column label="申请" min-width="260">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.title || '-' }}</span>
+                  <span class="netops-device-sub">{{ row.request_number || row.id }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="140">
+              <template #default="{ row }">
+                <el-tag size="small" :type="statusTagType(row.status)">{{ statusLabel(row.status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="优先级" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="priorityTagType(row.priority)">{{ row.priority || '-' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="requester_username" label="申请人" min-width="120" />
+            <el-table-column label="责任组 / 处理人" min-width="180">
+              <template #default="{ row }">
+                <span>{{ row.assignment_group_name || '未指派' }}</span>
+                <span class="netops-device-sub">{{ row.assignee_username || '' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="更新时间" min-width="160">
+              <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无服务申请" :image-size="80" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination v-model:current-page="serviceFilters.page" v-model:page-size="serviceFilters.page_size" :total="serviceRequests.total" :page-sizes="[10, 20, 50]" layout="total, sizes, prev, pager, next" @current-change="loadServices" @size-change="resetServices" />
+          </div>
+        </el-tab-pane>
+
         <el-tab-pane v-if="canManage" label="责任组" name="groups">
           <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
             <div class="workbench-toolbar-left">
@@ -321,6 +390,26 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="serviceBatchAssign.visible" title="批量指派服务申请" width="520px">
+      <el-form label-width="110px">
+        <el-form-item label="申请数量">
+          <span>{{ selectedServices.length }} 个</span>
+        </el-form-item>
+        <el-form-item label="责任组">
+          <el-select v-model="serviceBatchAssign.groupId" clearable placeholder="选择责任组" style="width: 100%">
+            <el-option v-for="group in groups" :key="group.id" :label="group.name" :value="group.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="处理人 ID">
+          <el-input v-model="serviceBatchAssign.assigneeId" placeholder="网络运维用户 ID，如 sx-zhangsan；留空则只指派责任组" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="serviceBatchAssign.visible = false">取消</el-button>
+        <el-button type="primary" :loading="serviceBatchAssign.saving" @click="saveServiceBatchAssign">提交</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="incidentDialog.visible" title="从告警创建故障工单" width="520px">
       <el-form label-width="110px">
         <el-form-item label="告警 ID">
@@ -401,14 +490,17 @@ import { RefreshRight, Tickets } from '@element-plus/icons-vue'
 import {
   addTicketGroupMember,
   batchIncidentTicketActions,
+  batchServiceRequestActions,
   createTicketAssignmentGroup,
   createTicketFromIncident,
   deleteTicketAssignmentGroup,
   exportIncidentTickets,
+  exportServiceRequests,
   getIncidentTicket,
   getServiceRequest,
   getTicketSummary,
   listIncidentTickets,
+  listServiceRequests,
   listTicketAssignmentGroups,
   listTicketGroupMembers,
   listUnifiedTickets,
@@ -438,6 +530,9 @@ const statusOptions = [
 ]
 const incidentStatusOptions = statusOptions.filter((item) =>
   ['open', 'in_progress', 'pending_confirmation', 'closed', 'cancelled', 'merged'].includes(item.value)
+)
+const serviceStatusOptions = statusOptions.filter((item) =>
+  ['pending_approval', 'accepted', 'in_progress', 'waiting_external', 'pending_confirmation', 'completed', 'cancelled', 'rejected'].includes(item.value)
 )
 const statusLabels = Object.fromEntries(statusOptions.map((item) => [item.value, item.label]))
 const actionLabels = {
@@ -470,7 +565,7 @@ const actionLabels = {
 
 const activeTab = ref('unified')
 const summary = reactive({ totals: { all: 0, incident: 0, service_request: 0, active: 0 } })
-const loading = reactive({ unified: false, incidents: false, groups: false })
+const loading = reactive({ unified: false, incidents: false, services: false, groups: false })
 
 const unifiedFilters = reactive({ search: '', source_type: 'all', status: '', my_todo: false, page: 1, page_size: 20 })
 const unified = reactive({ items: [], total: 0 })
@@ -482,6 +577,14 @@ const selectedIncidents = ref([])
 const exportingIncidents = ref(false)
 const batchRunning = ref(false)
 const batchAssign = reactive({ visible: false, saving: false, groupId: '', assigneeId: '' })
+
+const serviceFilters = reactive({ search: '', status: '', my_todo: false, page: 1, page_size: 20 })
+const serviceRequests = reactive({ items: [], total: 0 })
+const serviceTable = ref(null)
+const selectedServices = ref([])
+const exportingServices = ref(false)
+const serviceBatchRunning = ref(false)
+const serviceBatchAssign = reactive({ visible: false, saving: false, groupId: '', assigneeId: '' })
 
 const detail = reactive({ visible: false, loading: false, kind: '', ticket: null, events: [], linkedOrders: [] })
 const actionDialog = reactive({ visible: false, saving: false, action: '', source: '', form: {} })
@@ -614,6 +717,24 @@ async function loadGroups() {
   }
 }
 
+async function loadServices() {
+  loading.services = true
+  try {
+    const params = { ...serviceFilters }
+    if (!params.search) delete params.search
+    if (!params.status) delete params.status
+    if (!params.my_todo) delete params.my_todo
+    const data = await listServiceRequests(params)
+    serviceRequests.items = data?.items || []
+    serviceRequests.total = data?.total || 0
+    clearServiceSelection()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载服务申请失败'))
+  } finally {
+    loading.services = false
+  }
+}
+
 function resetUnified() {
   unifiedFilters.page = 1
   loadUnified()
@@ -622,14 +743,20 @@ function resetIncidents() {
   incidentFilters.page = 1
   loadIncidents()
 }
+function resetServices() {
+  serviceFilters.page = 1
+  loadServices()
+}
 function reloadActive() {
   loadSummary()
   if (activeTab.value === 'unified') loadUnified()
   else if (activeTab.value === 'incidents') loadIncidents()
+  else if (activeTab.value === 'services') loadServices()
   else loadGroups()
 }
 function onTabChange(name) {
   if (name === 'incidents' && !incidents.items.length) loadIncidents()
+  if (name === 'services' && !serviceRequests.items.length) loadServices()
   if (name === 'groups' && !groups.value.length) loadGroups()
 }
 
@@ -723,6 +850,121 @@ async function saveBatchAssign() {
     batchAssign.visible = false
   } finally {
     batchAssign.saving = false
+  }
+}
+
+function openServiceRow(row, column, event) {
+  if (column?.type === 'selection' || event?.target?.closest?.('.el-checkbox')) return
+  openServiceDetail(row.source_id || row.id)
+}
+
+function onServiceSelection(rows) {
+  selectedServices.value = rows
+}
+
+function clearServiceSelection() {
+  selectedServices.value = []
+  serviceTable.value?.clearSelection()
+}
+
+function serviceBatchMessage(payload) {
+  const succeeded = Number(payload?.succeeded || 0)
+  const failed = Number(payload?.failed || 0)
+  if (!failed) {
+    ElMessage.success(`批量操作完成，成功 ${succeeded} 个`)
+    return
+  }
+  const failures = (payload?.items || [])
+    .filter(item => !item.ok)
+    .slice(0, 10)
+    .map(item => `${item.id}：${item.message || '操作失败'}`)
+    .join('\n')
+  ElMessageBox.alert(failures, `批量操作完成：成功 ${succeeded} 个，失败 ${failed} 个`, {
+    type: failed === succeeded ? 'error' : 'warning',
+    confirmButtonText: '知道了',
+  })
+}
+
+async function runBatchService(action, extra = {}) {
+  if (!selectedServices.value.length) return
+  if (action === 'cancel') {
+    try {
+      await ElMessageBox.confirm(
+        `取消选中的 ${selectedServices.value.length} 个服务申请？取消后不可恢复。`,
+        '批量取消',
+        { type: 'warning', confirmButtonText: '取消申请', cancelButtonText: '返回' },
+      )
+    } catch {
+      return
+    }
+  }
+  serviceBatchRunning.value = true
+  try {
+    const payload = await batchServiceRequestActions({
+      ids: selectedServices.value.map(row => row.id),
+      action,
+      ...extra,
+    })
+    serviceBatchMessage(payload)
+    clearServiceSelection()
+    await Promise.all([loadSummary(), loadServices()])
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '批量操作失败'))
+  } finally {
+    serviceBatchRunning.value = false
+  }
+}
+
+function openServiceBatchAssign() {
+  serviceBatchAssign.groupId = ''
+  serviceBatchAssign.assigneeId = ''
+  serviceBatchAssign.visible = true
+  if (!groups.value.length) loadGroups()
+}
+
+async function saveServiceBatchAssign() {
+  if (!serviceBatchAssign.groupId && !serviceBatchAssign.assigneeId.trim()) {
+    ElMessage.warning('请选择责任组或填写处理人 ID')
+    return
+  }
+  serviceBatchAssign.saving = true
+  try {
+    await runBatchService('assign', {
+      assignment_group_id: serviceBatchAssign.groupId,
+      assignee_id: serviceBatchAssign.assigneeId.trim(),
+    })
+    serviceBatchAssign.visible = false
+  } finally {
+    serviceBatchAssign.saving = false
+  }
+}
+
+function serviceExportParams() {
+  return {
+    status: serviceFilters.status || undefined,
+    search: serviceFilters.search || undefined,
+    my_todo: serviceFilters.my_todo ? 1 : undefined,
+  }
+}
+
+async function exportServices() {
+  exportingServices.value = true
+  try {
+    const blob = await exportServiceRequests(serviceExportParams())
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '')
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `netops-service-requests-${stamp}.csv`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+    ElMessage.success('服务申请已开始下载')
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    exportingServices.value = false
   }
 }
 

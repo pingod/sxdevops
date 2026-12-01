@@ -456,12 +456,14 @@ class ServiceRequestViewSet(NetopsServiceViewSet):
         'retrieve': 'netops.service.view',
         'create': 'netops.service.request',
         'actions': 'netops.service.manage',
+        'batch_actions': 'netops.service.manage',
+        'export': 'netops.service.view',
         'change_orders': 'netops.service.request',
     }
 
     def get_permissions(self):
         action_name = getattr(self, 'action', None)
-        if action_name == 'actions':
+        if action_name in {'actions', 'batch_actions'}:
             try:
                 data = self.request.data or {}
             except Exception:  # noqa: BLE001 - 正文解析失败时按管理动作处理
@@ -532,6 +534,60 @@ class ServiceRequestViewSet(NetopsServiceViewSet):
             resource_name=_summary_text(payload, 'request_number', 'title'),
         )
         return Response(payload)
+
+    @action(detail=False, methods=['post'], url_path='batch-actions')
+    def batch_actions(self, request):
+        data = request.data or {}
+        payload = _run(
+            services.batch_service_request_actions,
+            data.get('ids') or [],
+            self.netops_user(),
+            data,
+        )
+        action_name = str(data.get('action') or '').strip().lower()
+        mirror_event(
+            request=request,
+            action=f'service.request.batch_{action_name or "action"}',
+            title=f'批量执行服务申请操作 {action_name}',
+            summary=(
+                f"成功 {payload.get('succeeded') or 0} 个，"
+                f"失败 {payload.get('failed') or 0} 个"
+            ),
+            resource_type='netops_service_request',
+            metadata={
+                'action': action_name,
+                'ids': [item.get('id') for item in payload.get('items') or []],
+                'succeeded': payload.get('succeeded') or 0,
+                'failed': payload.get('failed') or 0,
+            },
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['get'])
+    def export(self, request):
+        rows, total, truncated = _run(
+            services.service_request_export_plan,
+            request.query_params,
+            self.netops_user(),
+        )
+
+        def stream():
+            yield '\ufeff' + services.service_request_export_csv_header()
+            for row in rows:
+                yield services.service_request_export_csv_row(row)
+
+        response = StreamingHttpResponse(
+            stream(), content_type='text/csv; charset=utf-8',
+        )
+        response['Content-Disposition'] = (
+            'attachment; filename="netops-service-requests.csv"'
+        )
+        response['Cache-Control'] = 'no-store'
+        response['X-Netops-Export-Rows'] = str(
+            min(total, services.MAX_TICKET_EXPORT_ROWS)
+        )
+        response['X-Netops-Export-Truncated'] = '1' if truncated else '0'
+        return response
 
     @action(
         detail=False,

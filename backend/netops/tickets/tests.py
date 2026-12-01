@@ -493,6 +493,87 @@ class TicketBatchExportTests(SimpleTestCase):
         )
 
 
+
+class ServiceRequestBatchExportTests(SimpleTestCase):
+    def test_batch_validates_action_and_rejects_link_change_order(self):
+        with self.assertRaisesMessage(ValueError, 'ids 必须是非空数组'):
+            services.batch_service_request_actions([], {}, {'action': 'claim'})
+        with self.assertRaisesMessage(ValueError, '不支持的服务申请操作'):
+            services.batch_service_request_actions(
+                ['r1'], {}, {'action': 'link_change_order'},
+            )
+
+    def test_batch_records_per_request_results(self):
+        calls = []
+
+        def fake_action(request_id, user, data):
+            calls.append((request_id, data.get('action')))
+            if request_id == 'r2':
+                raise ValueError('申请状态不允许')
+            return {'request_number': f'SR-{request_id}', 'status': 'in_progress'}
+
+        with patch.object(services, 'perform_service_request_action', side_effect=fake_action):
+            payload = services.batch_service_request_actions(
+                ['r1', 'r2', 'r1'], {}, {'action': 'start'},
+            )
+        self.assertEqual(payload['succeeded'], 1)
+        self.assertEqual(payload['failed'], 1)
+        self.assertEqual([item['id'] for item in payload['items']], ['r1', 'r2'])
+        self.assertEqual(payload['items'][0]['request_number'], 'SR-r1')
+        self.assertIn('申请状态不允许', payload['items'][1]['message'])
+        self.assertEqual(calls, [('r1', 'start'), ('r2', 'start')])
+
+    def test_export_plan_pages_and_marks_truncation(self):
+        calls = []
+
+        def fake_list(user, **kwargs):
+            calls.append(kwargs)
+            page = kwargs['page']
+            size = kwargs['page_size']
+            start = (page - 1) * size
+            total = 250
+            return {
+                'items': [
+                    {'request_number': f'SR-{index}'}
+                    for index in range(start, min(start + size, total))
+                ],
+                'total': total,
+            }
+
+        with patch.object(services, 'list_service_requests', side_effect=fake_list):
+            rows, total, truncated = services.service_request_export_plan(
+                {'status': 'accepted', 'my_todo': '1'}, {}, limit=200,
+            )
+            items = list(rows)
+        self.assertEqual(len(items), 200)
+        self.assertEqual(total, 250)
+        self.assertTrue(truncated)
+        self.assertEqual([call['page'] for call in calls], [1])
+        self.assertTrue(all(call['status'] == 'accepted' for call in calls))
+        self.assertTrue(all(call['my_todo'] is True for call in calls))
+
+    def test_csv_header_and_formula_escaping(self):
+        header = services.service_request_export_csv_header()
+        self.assertIn('申请编号', header)
+        self.assertIn('责任组', header)
+        row = services.service_request_export_csv_row({
+            'request_number': 'SR-1',
+            'title': '=1+1',
+            'status': 'accepted',
+        })
+        self.assertIn("'=1+1", row)
+
+    def test_batch_and_export_permissions(self):
+        self.assertEqual(
+            ServiceRequestViewSet().rbac_permissions['batch_actions'],
+            'netops.service.manage',
+        )
+        self.assertEqual(
+            ServiceRequestViewSet().rbac_permissions['export'],
+            'netops.service.view',
+        )
+
+
 class SlaExportTests(SimpleTestCase):
     def _report(self):
         return {
