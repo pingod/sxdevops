@@ -73,7 +73,7 @@ def translate_engine_exception(exc):
         if status_code == 404:
             return NotFound(detail)
         if status_code == 409:
-            return APIException(detail, code='conflict')
+            return NetopsConflict(detail)
         if status_code == 429:
             return APIException(detail, code='throttled')
         if status_code >= 500:

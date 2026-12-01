@@ -624,6 +624,9 @@ class PlaybookExecutionViewSet(NetopsServiceViewSet):
         'retrieve': 'netops.playbook.view',
         'create': 'netops.playbook.execute',
         'cancel': 'netops.playbook.execute',
+        'approvals': 'netops.playbook.view',
+        'approve': 'netops.playbook.approve',
+        'reject': 'netops.playbook.approve',
     }
 
     def list(self, request):
@@ -647,12 +650,18 @@ class PlaybookExecutionViewSet(NetopsServiceViewSet):
     def create(self, request):
         actor = self.netops_user()
         payload = _run(playbook_runs.create_execution, request.data or {}, user=actor)
+        awaiting = payload.get('status') == 'awaiting_approval'
         mirror_event(
             request=request,
-            action='playbook.execute.start',
-            title=f"启动 Playbook：{payload.get('scenario_name')}",
+            action='playbook.execute.submit' if awaiting else 'playbook.execute.start',
+            title=(
+                f"提交 Playbook 执行审批：{payload.get('scenario_name')}"
+                if awaiting else
+                f"启动 Playbook：{payload.get('scenario_name')}"
+            ),
             summary=f"{len(payload.get('device_ids') or [])} 台设备"
-                    + ('（预演）' if payload.get('dry_run') else ''),
+                    + ('（预演）' if payload.get('dry_run') else '')
+                    + (f"，待审批 {payload.get('approval_pending') or 0} 项" if awaiting else ''),
             resource_type='netops_playbook_execution',
             resource_id=str(payload.get('id') or ''),
             resource_name=str(payload.get('scenario_name') or ''),
@@ -662,6 +671,7 @@ class PlaybookExecutionViewSet(NetopsServiceViewSet):
                 'platform': payload.get('platform'),
                 'device_count': len(payload.get('device_ids') or []),
                 'dry_run': payload.get('dry_run'),
+                'approval_count': payload.get('approval_total') or 0,
             },
         )
         return Response(payload, status=status.HTTP_201_CREATED)
@@ -679,6 +689,70 @@ class PlaybookExecutionViewSet(NetopsServiceViewSet):
             severity='warning',
         )
         return Response(payload)
+
+    @action(detail=True, methods=['get'])
+    def approvals(self, request, pk=None):
+        items = _run(
+            playbook_runs.list_execution_approvals, pk, user=self.netops_user()
+        )
+        return Response({'items': items})
+
+    def _decide_approval(self, request, pk, approval_id, decision):
+        approval_id = str(approval_id or '').strip()
+        if not approval_id:
+            raise ValidationError('缺少审批记录 ID。')
+        reason = str((request.data or {}).get('reason') or '')
+        payload = _run(
+            playbook_runs.decide_execution_approval,
+            pk,
+            approval_id,
+            decision,
+            user=self.netops_user(),
+            reason=reason,
+        )
+        approval = payload.get('approval') or {}
+        verb = '批准' if decision == 'APPROVED' else '驳回'
+        mirror_event(
+            request=request,
+            action='playbook.execute.approve' if decision == 'APPROVED'
+            else 'playbook.execute.reject',
+            title=f"{verb} Playbook 执行：{payload.get('scenario_name')}",
+            summary=(
+                f"审批门禁 {approval.get('title') or approval_id}"
+                f" → {approval.get('status') or decision}"
+                + (f"；执行已启动" if payload.get('execution_started') else '')
+            ),
+            detail=reason,
+            resource_type='netops_playbook_execution',
+            resource_id=str(pk),
+            resource_name=str(payload.get('scenario_name') or ''),
+            severity='warning',
+            metadata={
+                'approval_id': approval_id,
+                'step_path': approval.get('step_path'),
+                'decision': decision,
+                'execution_status': payload.get('status'),
+                'execution_started': payload.get('execution_started'),
+                'execution_start_error': payload.get('execution_start_error') or '',
+            },
+        )
+        return Response(payload)
+
+    @action(
+        detail=True,
+        methods=['post'],
+        url_path=r'approvals/(?P<approval_id>[^/.]+)/approve',
+    )
+    def approve(self, request, pk=None, approval_id=None):
+        return self._decide_approval(request, pk, approval_id, 'APPROVED')
+
+    @action(
+        detail=True,
+        methods=['post'],
+        url_path=r'approvals/(?P<approval_id>[^/.]+)/reject',
+    )
+    def reject(self, request, pk=None, approval_id=None):
+        return self._decide_approval(request, pk, approval_id, 'REJECTED')
 
 
 class ScheduledJobViewSet(NetopsServiceViewSet):

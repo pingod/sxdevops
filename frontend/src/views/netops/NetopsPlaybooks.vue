@@ -147,6 +147,16 @@
             <el-tag size="small" :type="executionTagType(row.status)">{{ row.status_label || row.status }}</el-tag>
           </template>
         </el-table-column>
+        <el-table-column label="审批" width="130">
+          <template #default="{ row }">
+            <span v-if="row.approval_total" class="netops-device-sub">
+              已批 {{ row.approval_total - row.approval_pending - row.approval_rejected }}/{{ row.approval_total }}
+              <template v-if="row.approval_pending"> · 待批 {{ row.approval_pending }}</template>
+              <template v-if="row.approval_rejected"> · 驳回 {{ row.approval_rejected }}</template>
+            </span>
+            <span v-else class="netops-device-sub">-</span>
+          </template>
+        </el-table-column>
         <el-table-column label="平台" width="130">
           <template #default="{ row }">{{ row.platform || '-' }}</template>
         </el-table-column>
@@ -306,6 +316,48 @@
             title="完整设备输出未保存或已超过保留期限。"
           />
 
+          <template v-if="executionDetail.item.approvals?.length">
+            <div class="netops-drawer-section-title">执行审批</div>
+            <div v-for="item in executionDetail.item.approvals" :key="item.id" class="playbook-approval-row">
+              <div class="playbook-approval-line">
+                <el-tag size="small" :type="approvalTagType(item.status)">{{ approvalStatusLabel(item.status) }}</el-tag>
+                <span class="playbook-approval-title">{{ item.title || item.step_path }}</span>
+                <span class="netops-device-sub">{{ item.step_path }} · 申请人 {{ item.requested_by_username || '-' }}</span>
+              </div>
+              <div v-if="item.message" class="playbook-approval-message">{{ item.message }}</div>
+              <div v-if="item.status !== 'PENDING' && item.decided_by_username" class="netops-device-sub">
+                审批人 {{ item.decided_by_username }}
+                <template v-if="item.decision_reason"> · 说明：{{ item.decision_reason }}</template>
+              </div>
+              <div
+                v-if="item.status === 'PENDING' && executionDetail.item.status === 'awaiting_approval'"
+                class="playbook-approval-actions"
+              >
+                <el-button v-if="isOwnRequest(item)" size="small" disabled>执行人不能自批</el-button>
+                <template v-else-if="canApprove">
+                  <el-button
+                    size="small"
+                    type="success"
+                    :loading="executionDetail.decidingId === item.id"
+                    @click="decideExecutionApproval(item, 'approve')"
+                  >
+                    批准
+                  </el-button>
+                  <el-button
+                    size="small"
+                    type="danger"
+                    plain
+                    :loading="executionDetail.decidingId === item.id"
+                    @click="decideExecutionApproval(item, 'reject')"
+                  >
+                    驳回
+                  </el-button>
+                </template>
+                <span v-else class="netops-device-sub">等待具备审批权限的账号处理</span>
+              </div>
+            </div>
+          </template>
+
           <div class="netops-drawer-section-title">设备结果</div>
           <el-empty v-if="!deviceResultEntries.length" description="没有可展示的设备结果" :image-size="70" />
           <div v-for="entry in deviceResultEntries" :key="entry.id" class="playbook-result-device">
@@ -384,6 +436,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { RefreshRight, Tickets } from '@element-plus/icons-vue'
 import {
+  approvePlaybookExecutionApproval,
   approvePlaybookVersion,
   createPlaybookVersion,
   getPlaybookExecution,
@@ -393,6 +446,7 @@ import {
   listPlaybookScenarios,
   listPlaybookVersions,
   publishPlaybookVersion,
+  rejectPlaybookExecutionApproval,
   rollbackPlaybookVersion,
   submitPlaybookVersion,
   updatePlaybookVersion,
@@ -438,9 +492,11 @@ const scenarios = reactive({ visible: false, loading: false, items: [] })
 
 const executions = reactive({ loading: false, items: [], total: 0 })
 const executionFilters = reactive({ status: '', page: 1, page_size: 10 })
-const executionDetail = reactive({ visible: false, loading: false, item: null })
+const executionDetail = reactive({ visible: false, loading: false, item: null, decidingId: '' })
 const runDialog = reactive({ visible: false, playbookId: '' })
 const executionStatusOptions = [
+  { value: 'awaiting_approval', label: '等待审批' },
+  { value: 'approval_rejected', label: '审批驳回' },
   { value: 'pending', label: '等待执行' },
   { value: 'running', label: '执行中' },
   { value: 'success', label: '成功' },
@@ -470,10 +526,25 @@ function deviceResultTagType(status) {
 
 function executionTagType(status) {
   if (status === 'success') return 'success'
-  if (status === 'partial_failure') return 'warning'
-  if (status === 'failed') return 'danger'
+  if (status === 'partial_failure' || status === 'awaiting_approval') return 'warning'
+  if (status === 'failed' || status === 'approval_rejected') return 'danger'
   if (['cancelled', 'dry_run_complete'].includes(status)) return 'info'
   return 'warning'
+}
+
+function approvalStatusLabel(status) {
+  return { PENDING: '待审批', APPROVED: '已批准', REJECTED: '已驳回' }[status] || status
+}
+
+function approvalTagType(status) {
+  if (status === 'APPROVED') return 'success'
+  if (status === 'REJECTED') return 'danger'
+  return 'warning'
+}
+
+function isOwnRequest(approval) {
+  const username = authStore.currentUser?.username || ''
+  return Boolean(username) && approval.requested_by_username === username
 }
 
 function statusCount(status) {
@@ -731,10 +802,44 @@ function onRunStarted() {
   loadExecutions()
 }
 
+async function decideExecutionApproval(approval, action) {
+  const item = executionDetail.item
+  if (!item) return
+  let reason = ''
+  if (action === 'reject') {
+    try {
+      const { value } = await ElMessageBox.prompt('填写驳回原因', '驳回执行审批', {
+        confirmButtonText: '驳回',
+        cancelButtonText: '取消',
+        inputType: 'textarea',
+        inputValidator: (value) => (String(value || '').trim() ? true : '请填写驳回原因'),
+      })
+      reason = String(value || '').trim()
+    } catch {
+      return
+    }
+  }
+  executionDetail.decidingId = approval.id
+  try {
+    const call = action === 'approve'
+      ? approvePlaybookExecutionApproval
+      : rejectPlaybookExecutionApproval
+    const payload = await call(item.id, approval.id, reason ? { reason } : {})
+    executionDetail.item = payload
+    ElMessage.success(action === 'approve' ? '已批准' : '已驳回')
+    loadExecutions()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '审批操作失败'))
+  } finally {
+    executionDetail.decidingId = ''
+  }
+}
+
 async function openExecutionDetail(row) {
   executionDetail.visible = true
   executionDetail.loading = true
   executionDetail.item = null
+  executionDetail.decidingId = ''
   try {
     executionDetail.item = await getPlaybookExecution(row.id)
   } catch (error) {
@@ -816,5 +921,34 @@ onMounted(() => {
   flex-wrap: wrap;
   color: var(--el-text-color-secondary);
   font-size: 12px;
+}
+.playbook-approval-row {
+  padding: 10px 0;
+  border-bottom: 1px dashed var(--el-border-color-lighter);
+}
+.playbook-approval-row:last-child {
+  border-bottom: none;
+}
+.playbook-approval-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.playbook-approval-title {
+  font-weight: 500;
+}
+.playbook-approval-message {
+  margin-top: 6px;
+  color: var(--el-text-color-regular);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.playbook-approval-actions {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 </style>

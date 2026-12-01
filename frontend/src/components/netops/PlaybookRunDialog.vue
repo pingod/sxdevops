@@ -108,7 +108,49 @@
           <template v-if="execution.dry_run"> · 预演</template>
         </span>
         <span class="playbook-live-dot" :class="{ active: isRunning }"></span>
-        <span class="playbook-run-meta">{{ isRunning ? '实时接收中' : '执行已结束' }}</span>
+        <span class="playbook-run-meta">{{ liveHint }}</span>
+      </div>
+      <div v-if="approvals.length" class="playbook-approval-panel">
+        <div class="playbook-approval-head">
+          <span class="playbook-approval-title">执行审批</span>
+          <span class="playbook-run-meta">
+            已批 {{ approvedCount }}/{{ approvals.length }}
+            <template v-if="pendingCount"> · 待批 {{ pendingCount }}</template>
+            <template v-if="rejectedCount"> · 已驳回 {{ rejectedCount }}</template>
+          </span>
+        </div>
+        <div v-for="item in approvals" :key="item.id" class="playbook-approval-item">
+          <div class="playbook-approval-item-main">
+            <el-tag size="small" :type="approvalTagType(item.status)">{{ approvalStatusLabel(item.status) }}</el-tag>
+            <span class="playbook-approval-item-title">{{ item.title || item.step_path }}</span>
+            <span class="playbook-run-meta">{{ item.step_path }} · 申请人 {{ item.requested_by_username || '-' }}</span>
+          </div>
+          <div v-if="item.message" class="playbook-approval-item-message">{{ item.message }}</div>
+          <div v-if="item.status !== 'PENDING' && item.decided_by_username" class="playbook-run-meta">
+            审批人 {{ item.decided_by_username }}
+            <template v-if="item.decision_reason"> · 说明：{{ item.decision_reason }}</template>
+          </div>
+          <div class="playbook-approval-item-actions">
+            <template v-if="item.status === 'PENDING' && execution.status === 'awaiting_approval'">
+              <el-button
+                v-if="wasRequestedByMe(item)"
+                size="small"
+                disabled
+              >
+                执行人不能自批
+              </el-button>
+              <template v-else-if="canApprove">
+                <el-button size="small" type="success" :loading="decidingId === item.id" @click="decideApproval(item, 'approve')">
+                  批准
+                </el-button>
+                <el-button size="small" type="danger" plain :loading="decidingId === item.id" @click="decideApproval(item, 'reject')">
+                  驳回
+                </el-button>
+              </template>
+              <span v-else class="playbook-run-meta">等待具备审批权限的账号处理</span>
+            </template>
+          </div>
+        </div>
       </div>
       <div ref="logRef" class="playbook-run-log">
         <pre v-for="(item, index) in events" :key="index" class="playbook-run-line" :class="`tone-${item.tone}`">{{ item.text }}</pre>
@@ -122,7 +164,7 @@
         <el-button type="primary" :loading="submitting" @click="submit">开始执行</el-button>
       </template>
       <template v-else>
-        <el-button v-if="isRunning" type="warning" plain :loading="cancelling" @click="cancelRun">取消执行</el-button>
+        <el-button v-if="canCancel" type="warning" plain :loading="cancelling" @click="cancelRun">取消执行</el-button>
         <el-button type="primary" @click="close">关闭</el-button>
       </template>
     </template>
@@ -131,15 +173,21 @@
 
 <script setup>
 import { computed, nextTick, reactive, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import {
+  approvePlaybookExecutionApproval,
   cancelPlaybookExecution,
   createPlaybookExecution,
   listDevices,
+  listPlaybookExecutionApprovals,
   listPlaybookScenarios,
   listPlaybookVersions,
+  rejectPlaybookExecutionApproval,
 } from '@/api/modules/netops'
 import { fetchWebSocketTicket } from '@/api/modules/rbac'
+import { useAuthStore } from '@/stores/auth'
+
+const authStore = useAuthStore()
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -170,19 +218,48 @@ const form = reactive({
 const execution = ref(null)
 const events = ref([])
 const deviceStatuses = ref({})
+const decidingId = ref('')
 const logRef = ref(null)
 let ws = null
 
 const isRunning = computed(() => ['pending', 'running'].includes(execution.value?.status))
+const canCancel = computed(() =>
+  ['pending', 'running', 'awaiting_approval'].includes(execution.value?.status),
+)
+const canApprove = computed(() => authStore.hasPermission('netops.playbook.approve'))
+const currentUsername = computed(() => authStore.currentUser?.username || '')
 const doneCount = computed(() => Object.keys(deviceStatuses.value).length)
+const approvals = computed(() => execution.value?.approvals || [])
+const pendingCount = computed(() => approvals.value.filter((item) => item.status === 'PENDING').length)
+const approvedCount = computed(() => approvals.value.filter((item) => item.status === 'APPROVED').length)
+const rejectedCount = computed(() => approvals.value.filter((item) => item.status === 'REJECTED').length)
+const liveHint = computed(() => {
+  if (isRunning.value) return '实时接收中'
+  if (execution.value?.status === 'awaiting_approval') return '等待审批，通过后自动开始'
+  return '执行已结束'
+})
 
 function statusTagType(status) {
   if (status === 'success') return 'success'
   if (status === 'partial_failure') return 'warning'
   if (status === 'dry_run_complete') return 'info'
-  if (status === 'failed') return 'danger'
+  if (status === 'failed' || status === 'approval_rejected') return 'danger'
   if (status === 'cancelled') return 'info'
   return 'warning'
+}
+
+function approvalStatusLabel(status) {
+  return { PENDING: '待审批', APPROVED: '已批准', REJECTED: '已驳回' }[status] || status
+}
+
+function approvalTagType(status) {
+  if (status === 'APPROVED') return 'success'
+  if (status === 'REJECTED') return 'danger'
+  return 'warning'
+}
+
+function wasRequestedByMe(item) {
+  return Boolean(currentUsername.value) && item.requested_by_username === currentUsername.value
 }
 
 function close() {
@@ -363,7 +440,41 @@ function handleEvent(event) {
     return
   }
   if (type === 'start') {
+    if (execution.value) {
+      execution.value = {
+        ...execution.value,
+        status: 'running',
+        status_label: statusLabel('running'),
+      }
+    }
     pushEvent(`开始执行：${event.total_devices} 台设备，并发 ${event.concurrency || 1}${event.dry_run ? '（预演）' : ''}。`, 'info')
+    return
+  }
+  if (type === 'approval_required') {
+    if (execution.value) {
+      execution.value = {
+        ...execution.value,
+        status: event.status || 'awaiting_approval',
+        status_label: event.status_label || statusLabel('awaiting_approval'),
+        approvals: event.approvals || execution.value.approvals,
+      }
+    }
+    pushEvent(`已提交审批：${(event.approvals || []).length} 项门禁待批准，通过后自动开始执行。`, 'warning')
+    return
+  }
+  if (type === 'approval_decided') {
+    if (execution.value) {
+      execution.value = {
+        ...execution.value,
+        status: event.execution_status || execution.value.status,
+        status_label: event.status_label || execution.value.status_label,
+      }
+    }
+    const verb = event.decision === 'APPROVED' ? '批准' : '驳回'
+    const suffix = event.execution_started ? '，执行已启动' : ''
+    const tone = event.decision === 'APPROVED' ? 'success' : 'warning'
+    pushEvent(`审批${verb}：${event.approval_id}${suffix}`, event.execution_start_error ? 'error' : tone)
+    refreshApprovals()
     return
   }
   if (type === 'device_start') {
@@ -441,6 +552,8 @@ function handleEvent(event) {
 
 function statusLabel(status) {
   return {
+    awaiting_approval: '等待审批',
+    approval_rejected: '审批驳回',
     success: '成功',
     partial_failure: '部分失败',
     failed: '失败',
@@ -451,12 +564,56 @@ function statusLabel(status) {
   }[status] || status
 }
 
+async function refreshApprovals() {
+  if (!execution.value?.id) return
+  try {
+    const data = await listPlaybookExecutionApprovals(execution.value.id)
+    execution.value = { ...execution.value, approvals: data?.items || [] }
+  } catch {
+    /* 审批状态刷新失败不阻断实时日志 */
+  }
+}
+
+async function decideApproval(item, action) {
+  if (!execution.value) return
+  let reason = ''
+  if (action === 'reject') {
+    try {
+      const { value } = await ElMessageBox.prompt('填写驳回原因', '驳回执行审批', {
+        confirmButtonText: '驳回',
+        cancelButtonText: '取消',
+        inputType: 'textarea',
+        inputValidator: (value) => (String(value || '').trim() ? true : '请填写驳回原因'),
+      })
+      reason = String(value || '').trim()
+    } catch {
+      return
+    }
+  }
+  decidingId.value = item.id
+  try {
+    const call = action === 'approve'
+      ? approvePlaybookExecutionApproval
+      : rejectPlaybookExecutionApproval
+    const payload = await call(execution.value.id, item.id, reason ? { reason } : {})
+    execution.value = payload
+    emit('started', payload)
+    ElMessage.success(action === 'approve' ? '已批准' : '已驳回')
+  } catch (err) {
+    ElMessage.error(err?.response?.data?.detail || '审批操作失败')
+  } finally {
+    decidingId.value = ''
+  }
+}
+
 async function cancelRun() {
   if (!execution.value) return
   cancelling.value = true
   try {
-    await cancelPlaybookExecution(execution.value.id)
+    const payload = await cancelPlaybookExecution(execution.value.id)
+    if (payload) execution.value = payload
     ElMessage.warning('取消请求已提交')
+    refreshApprovals()
   } catch (err) {
     ElMessage.error(err?.response?.data?.detail || '取消执行失败')
   } finally {
@@ -512,6 +669,52 @@ watch(
 .playbook-live-dot.active {
   background: var(--el-color-success);
   box-shadow: 0 0 0 4px var(--el-color-success-light-8);
+}
+.playbook-approval-panel {
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--el-color-warning-light-5);
+  border-radius: 12px;
+  background: var(--el-color-warning-light-9);
+}
+.playbook-approval-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.playbook-approval-title {
+  font-weight: 600;
+}
+.playbook-approval-item {
+  padding: 8px 0;
+  border-top: 1px dashed var(--el-border-color-lighter);
+}
+.playbook-approval-item:first-of-type {
+  border-top: none;
+  padding-top: 0;
+}
+.playbook-approval-item-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.playbook-approval-item-title {
+  font-weight: 500;
+}
+.playbook-approval-item-message {
+  margin: 6px 0 0;
+  color: var(--el-text-color-regular);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.playbook-approval-item-actions {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .playbook-run-log {
   height: 58vh;

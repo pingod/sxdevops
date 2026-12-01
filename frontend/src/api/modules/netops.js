@@ -265,6 +265,11 @@ export const listPlaybookExecutions = (params = {}) => request.get('/netops/auto
 export const getPlaybookExecution = (id) => request.get(`/netops/automation/playbook-executions/${id}/`)
 export const createPlaybookExecution = (data) => request.post('/netops/automation/playbook-executions/', data)
 export const cancelPlaybookExecution = (id) => request.post(`/netops/automation/playbook-executions/${id}/cancel/`)
+export const listPlaybookExecutionApprovals = (id) => request.get(`/netops/automation/playbook-executions/${id}/approvals/`)
+export const approvePlaybookExecutionApproval = (id, approvalId, data = {}) =>
+  request.post(`/netops/automation/playbook-executions/${id}/approvals/${approvalId}/approve/`, data)
+export const rejectPlaybookExecutionApproval = (id, approvalId, data = {}) =>
+  request.post(`/netops/automation/playbook-executions/${id}/approvals/${approvalId}/reject/`, data)
 
 // Wave 7：PAM JIT 临时授权
 export const listPamJitGrants = (params = {}) => request.get('/netops/pam/jit-grants/', { params })

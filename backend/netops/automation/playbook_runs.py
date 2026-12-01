@@ -31,7 +31,11 @@ MAX_EVENT_OUTPUT_CHARS = 120_000
 
 PHASES = ('pre_check', 'execute', 'post_check', 'rollback')
 OPEN_STATUSES = ('pending', 'running')
+# 等待审批的执行尚未启动，但同样允许取消并释放审批门禁。
+CANCELLABLE_STATUSES = ('pending', 'running', 'awaiting_approval')
 EXECUTION_STATUSES = (
+    'awaiting_approval',
+    'approval_rejected',
     'pending',
     'running',
     'success',
@@ -41,6 +45,8 @@ EXECUTION_STATUSES = (
     'dry_run_complete',
 )
 STATUS_LABELS = {
+    'awaiting_approval': '等待审批',
+    'approval_rejected': '审批驳回',
     'pending': '等待执行',
     'running': '执行中',
     'success': '成功',
@@ -215,19 +221,14 @@ def extract_phases(value):
 
 
 def validate_phases(value):
-    """校验阶段语法，并拒绝当前执行器不支持的审批型步骤。"""
-    from netops.engine.playbook_scenarios import (
-        extract_approval_steps,
-        validate_controlled_phases,
-    )
+    """校验阶段语法；审批型步骤由执行记录上的审批门禁接管。"""
+    from netops.engine.playbook_scenarios import validate_controlled_phases
 
     phases = extract_phases(value)
     errors = validate_controlled_phases(phases)
     if errors:
         message = errors[0].get('code') or 'INVALID_PLAYBOOK_DEFINITION'
         raise ValueError(f'Playbook 定义不合法：{message}')
-    if extract_approval_steps(phases):
-        raise ValueError('审批型 Playbook 步骤暂不支持实时执行。')
     return phases
 
 
@@ -293,6 +294,9 @@ def _decorate(row):
     value['success_count'] = int(value.get('success_count') or 0)
     value['failed_count'] = int(value.get('failed_count') or 0)
     value['partial_count'] = int(value.get('partial_count') or 0)
+    value.setdefault('approval_total', 0)
+    value.setdefault('approval_pending', 0)
+    value.setdefault('approval_rejected', 0)
     return value
 
 
@@ -323,8 +327,14 @@ def list_executions(*, user=None, page=1, page_size=20, status='', q=''):
                  LIMIT ? OFFSET ?''',
             (*params, page_size, (page - 1) * page_size),
         ).fetchall()
+        counts = _approval_counts(conn, [str(row['id']) for row in rows])
+    items = []
+    for row in rows:
+        item = _decorate(row)
+        item.update(counts.get(str(row['id']), {}))
+        items.append(item)
     return {
-        'items': [_decorate(row) for row in rows],
+        'items': items,
         'total': total,
         'page': page,
         'page_size': page_size,
@@ -332,11 +342,56 @@ def list_executions(*, user=None, page=1, page_size=20, status='', q=''):
     }
 
 
+def _approval_counts(conn, execution_ids):
+    """按页汇总审批门禁数量，避免列表接口逐行查询。"""
+    if not execution_ids:
+        return {}
+    placeholders = ','.join('?' for _ in execution_ids)
+    rows = conn.execute(
+        f'''SELECT execution_id, status, COUNT(*) AS total
+              FROM playbook_execution_approvals
+             WHERE execution_id IN ({placeholders})
+             GROUP BY execution_id, status''',
+        tuple(execution_ids),
+    ).fetchall()
+    counts = {}
+    for row in rows:
+        entry = counts.setdefault(
+            str(row['execution_id']),
+            {'approval_total': 0, 'approval_pending': 0, 'approval_rejected': 0},
+        )
+        amount = int(row['total'] or 0)
+        entry['approval_total'] += amount
+        if row['status'] == 'PENDING':
+            entry['approval_pending'] += amount
+        elif row['status'] == 'REJECTED':
+            entry['approval_rejected'] += amount
+    return counts
+
+
 def _load_execution(conn, execution_id):
     row = conn.execute(
         'SELECT * FROM playbook_executions WHERE id = ?', (str(execution_id),)
     ).fetchone()
     return dict(row) if row else None
+
+
+APPROVAL_SELECT_COLUMNS = (
+    'id, execution_id, step_path, title, message, required_role, status, '
+    'requested_by, requested_by_username, requested_by_role, decided_by, '
+    'decided_by_username, decision_reason, created_at, decided_at, updated_at'
+)
+
+
+def _load_approval_rows(conn, execution_id):
+    rows = conn.execute(
+        f'''SELECT {APPROVAL_SELECT_COLUMNS}
+              FROM playbook_execution_approvals
+             WHERE execution_id = ?
+             ORDER BY created_at, step_path''',
+        (str(execution_id),),
+    ).fetchall()
+    return [dict(row) for row in rows]
 
 
 def load_execution_record(execution_id):
@@ -347,9 +402,23 @@ def load_execution_record(execution_id):
 def get_execution(execution_id, *, user=None):
     with engine_connection() as conn:
         row = _load_execution(conn, execution_id)
+        approvals = (
+            _load_approval_rows(conn, execution_id) if row else []
+        )
     if not row:
         return None
     payload = _decorate(row)
+    payload['approvals'] = approvals
+    payload['approval_total'] = len(approvals)
+    payload['approval_pending'] = sum(
+        1 for item in approvals if item.get('status') == 'PENDING'
+    )
+    payload['approval_rejected'] = sum(
+        1 for item in approvals if item.get('status') == 'REJECTED'
+    )
+    payload['approval_approved'] = sum(
+        1 for item in approvals if item.get('status') == 'APPROVED'
+    )
     results = {}
     ciphertext = row.get('results_encrypted')
     if ciphertext:
@@ -366,8 +435,10 @@ def get_execution(execution_id, *, user=None):
 
 
 def execution_ws_snapshot(execution_id):
-    """WebSocket 连接时返回的最小状态快照。"""
-    row = load_execution_record(execution_id)
+    """WebSocket 连接时返回的最小状态快照（含审批门禁状态）。"""
+    with engine_connection() as conn:
+        row = _load_execution(conn, execution_id)
+        approvals = _load_approval_rows(conn, execution_id) if row else []
     if not row:
         return None
     return {
@@ -380,6 +451,14 @@ def execution_ws_snapshot(execution_id):
         'failed_count': int(row.get('failed_count') or 0),
         'partial_count': int(row.get('partial_count') or 0),
         'dry_run': bool(row.get('dry_run')),
+        'approval_total': len(approvals),
+        'approval_pending': sum(
+            1 for item in approvals if item.get('status') == 'PENDING'
+        ),
+        'approval_rejected': sum(
+            1 for item in approvals if item.get('status') == 'REJECTED'
+        ),
+        'approvals': approvals,
     }
 
 
@@ -396,6 +475,20 @@ def _find_scenario(scenario_id, user):
         if str(scenario.get('id')) == str(scenario_id):
             return scenario
     return None
+
+
+def _approval_service():
+    from netops.engine.services import playbook_execution_approval_service
+
+    return playbook_execution_approval_service
+
+
+def _approval_user(user):
+    """引擎审批服务读取的账号字段；补齐 id 与租户。"""
+    value = dict(user or {})
+    value['id'] = value.get('id') or ''
+    value['tenant_id'] = value.get('tenant_id') or ''
+    return value
 
 
 def _published_version(version_id, user):
@@ -457,19 +550,24 @@ def create_execution(payload, *, user):
         platform = _normalize_playbook_platform(platform)
 
     from netops.engine.core.tenant_policy import tenant_id_for_write
+    from netops.engine.playbook_scenarios import extract_approval_steps
+
+    approval_steps = extract_approval_steps(phases)
+    execution_status = 'awaiting_approval' if approval_steps else 'pending'
 
     tenant_id = tenant_id_for_write(user=user)
     execution_id = str(uuid.uuid4())
     author = str((user or {}).get('username') or 'system')
     now = _iso()
 
+    approvals = []
     with engine_connection() as conn:
         conn.execute(
             '''INSERT INTO playbook_executions
                (id, scenario_id, scenario_name, platform, device_ids, variables,
                 status, dry_run, author, concurrency, phases_json, total_devices,
                 tenant_id, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)''',
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
             (
                 execution_id,
                 scenario_id or 'custom',
@@ -477,6 +575,7 @@ def create_execution(payload, *, user):
                 platform or 'custom',
                 _json_dumps(device_ids),
                 _json_dumps(variables),
+                execution_status,
                 int(dry_run),
                 author,
                 concurrency,
@@ -487,9 +586,32 @@ def create_execution(payload, *, user):
                 now,
             ),
         )
+        if approval_steps:
+            approvals = _approval_service().create_execution_approvals(
+                conn, execution_id, phases, _approval_user(user),
+            )
         conn.commit()
 
-    start_execution(execution_id)
+    if approvals:
+        _emit(execution_id, {
+            'type': 'approval_required',
+            'status': 'awaiting_approval',
+            'status_label': STATUS_LABELS['awaiting_approval'],
+            'approvals': [
+                {
+                    'id': item['id'],
+                    'step_path': item['step_path'],
+                    'title': item['title'],
+                    'message': item['message'],
+                    'required_role': item['required_role'],
+                    'status': item['status'],
+                }
+                for item in approvals
+            ],
+            'timestamp': _iso(),
+        })
+    else:
+        start_execution(execution_id)
     return get_execution(execution_id, user=user)
 
 
@@ -515,12 +637,21 @@ def cancel_execution(execution_id, *, user=None):
         if not row:
             raise PlaybookExecutionNotFound('执行记录不存在。')
         status = str(row.get('status') or '')
-        if status not in OPEN_STATUSES:
-            raise PlaybookExecutionConflict('只有等待或执行中的记录可以取消。')
+        if status not in CANCELLABLE_STATUSES:
+            raise PlaybookExecutionConflict('只有等待审批、等待或执行中的记录可以取消。')
+        now = _iso()
         conn.execute(
             "UPDATE playbook_executions SET status = 'cancelled', updated_at = ? WHERE id = ?",
-            (_iso(), execution_id),
+            (now, execution_id),
         )
+        if status == 'awaiting_approval':
+            # 执行取消后门禁失效，未决审批统一记为驳回，避免悬挂待办。
+            conn.execute(
+                '''UPDATE playbook_execution_approvals
+                      SET status = 'REJECTED', decision_reason = ?, decided_at = ?, updated_at = ?
+                    WHERE execution_id = ? AND status = 'PENDING' ''',
+                ('执行已取消', now, now, execution_id),
+            )
         conn.commit()
     with _RUNNING_LOCK:
         record = _RUNNING.get(execution_id)
@@ -533,6 +664,60 @@ def cancel_execution(execution_id, *, user=None):
         'timestamp': _iso(),
     })
     return get_execution(execution_id, user=user)
+
+
+def list_execution_approvals(execution_id, *, user=None):
+    """执行记录上的审批门禁；权限与租户范围由引擎二次校验。"""
+    return _approval_service().list_execution_approvals(
+        str(execution_id), _approval_user(user),
+    )
+
+
+def decide_execution_approval(execution_id, approval_id, decision, *, user, reason=''):
+    """审批或驳回门禁；全部门禁通过后立即启动执行。"""
+    result = _approval_service().decide_execution_approval(
+        str(execution_id),
+        str(approval_id),
+        decision,
+        _approval_user(user),
+        str(reason or ''),
+    )
+    started = False
+    start_error = ''
+    if result.get('should_start'):
+        try:
+            start_execution(execution_id)
+            started = True
+        except ExecutionInProgress:
+            started = True
+        except Exception as exc:  # noqa: BLE001 - 启动失败要回写到执行记录
+            start_error = str(exc)
+            logger.exception(
+                'Approved Playbook execution could not start: %s', execution_id
+            )
+            try:
+                _set_status(execution_id, 'failed')
+            except Exception:  # noqa: BLE001
+                logger.exception(
+                    'Failed to mark approved Playbook execution as failed: %s',
+                    execution_id,
+                )
+    payload = get_execution(execution_id, user=user) or {}
+    approval = dict(result.get('approval') or {})
+    payload['approval'] = approval
+    payload['execution_started'] = started
+    payload['execution_start_error'] = start_error
+    _emit(execution_id, {
+        'type': 'approval_decided',
+        'approval_id': str(approval_id),
+        'decision': str(decision or '').upper(),
+        'execution_status': payload.get('status'),
+        'status_label': payload.get('status_label'),
+        'execution_started': started,
+        'execution_start_error': start_error,
+        'timestamp': _iso(),
+    })
+    return payload
 
 
 def _run_execution_guarded(execution_id, cancel_event):

@@ -154,6 +154,30 @@ class AutomationRouteTests(SimpleTestCase):
             ),
             f'/api/netops/automation/playbook-executions/{execution_id}/cancel/',
         )
+        self.assertEqual(
+            reverse(
+                'netops-playbook-execution-approvals',
+                kwargs={'pk': execution_id},
+            ),
+            f'/api/netops/automation/playbook-executions/{execution_id}/approvals/',
+        )
+        approval_id = '9a7b6c5d-1111-4222-8333-944455556666'
+        self.assertEqual(
+            reverse(
+                'netops-playbook-execution-approve',
+                kwargs={'pk': execution_id, 'approval_id': approval_id},
+            ),
+            f'/api/netops/automation/playbook-executions/{execution_id}'
+            f'/approvals/{approval_id}/approve/',
+        )
+        self.assertEqual(
+            reverse(
+                'netops-playbook-execution-reject',
+                kwargs={'pk': execution_id, 'approval_id': approval_id},
+            ),
+            f'/api/netops/automation/playbook-executions/{execution_id}'
+            f'/approvals/{approval_id}/reject/',
+        )
 
     def test_schedule_routes_are_reversible(self):
         self.assertEqual(
@@ -339,6 +363,18 @@ class AutomationPermissionTests(SimpleTestCase):
         self.assertEqual(
             self._codes(PlaybookExecutionViewSet, 'cancel', 'POST'),
             ('netops.playbook.execute',),
+        )
+        self.assertEqual(
+            self._codes(PlaybookExecutionViewSet, 'approvals', 'GET'),
+            ('netops.playbook.view',),
+        )
+        self.assertEqual(
+            self._codes(PlaybookExecutionViewSet, 'approve', 'POST'),
+            ('netops.playbook.approve',),
+        )
+        self.assertEqual(
+            self._codes(PlaybookExecutionViewSet, 'reject', 'POST'),
+            ('netops.playbook.approve',),
         )
 
     def test_schedule_permissions_separate_read_and_manage(self):
@@ -627,8 +663,47 @@ class PlaybookExecutionValidationTests(SimpleTestCase):
     def test_phases_reject_missing_or_unsupported_definitions(self):
         with self.assertRaises(ValueError):
             playbook_runs.extract_phases({'name': 'empty'})
+
+    def test_phases_accept_approval_steps(self):
+        from netops.engine.playbook_scenarios import extract_approval_steps
+
+        phases = playbook_runs.validate_phases({
+            'execute': [
+                {
+                    'type': 'approval',
+                    'title': '变更窗口确认',
+                    'message': '确认业务方已收到变更通知',
+                },
+                {'action_code': 'show_version'},
+            ],
+        })
+        steps = extract_approval_steps(phases)
+        self.assertEqual(len(steps), 1)
+        self.assertEqual(steps[0]['step_path'], 'phases.execute[0]')
+        self.assertEqual(steps[0]['title'], '变更窗口确认')
+        self.assertEqual(steps[0]['required_role'], 'Administrator')
+
+    def test_phases_reject_unknown_approval_role(self):
         with self.assertRaises(ValueError):
-            playbook_runs.validate_phases({'execute': [{'type': 'approval'}]})
+            playbook_runs.validate_phases({
+                'execute': [{
+                    'type': 'approval',
+                    'title': '窗口确认',
+                    'message': '确认',
+                    'required_role': 'Operator',
+                }],
+            })
+
+    def test_awaiting_approval_is_cancellable_and_labelled(self):
+        self.assertIn('awaiting_approval', playbook_runs.CANCELLABLE_STATUSES)
+        self.assertIn('awaiting_approval', playbook_runs.EXECUTION_STATUSES)
+        self.assertIn('approval_rejected', playbook_runs.EXECUTION_STATUSES)
+        self.assertEqual(
+            playbook_runs.STATUS_LABELS['awaiting_approval'], '等待审批'
+        )
+        self.assertEqual(
+            playbook_runs.STATUS_LABELS['approval_rejected'], '审批驳回'
+        )
 
     def test_split_phase_steps_separates_commands_actions_notifications(self):
         commands, actions, notifications = playbook_runs.split_phase_steps(
