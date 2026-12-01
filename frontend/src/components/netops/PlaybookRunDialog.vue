@@ -68,6 +68,28 @@
             </el-form-item>
           </el-col>
           <el-col :span="12">
+            <el-form-item label="变更工单">
+              <el-select
+                v-model="form.change_order_id"
+                clearable
+                filterable
+                placeholder="可选：关联实施中的配置变更单"
+                style="width: 100%"
+                @change="onChangeOrderSelected"
+              >
+                <el-option
+                  v-for="item in changeOrders"
+                  :key="item.id"
+                  :label="`${item.order_number} · ${item.title}`"
+                  :value="item.id"
+                />
+              </el-select>
+              <div v-if="selectedChangeOrderTargets.length" class="playbook-form-hint">
+                工单目标设备 {{ selectedChangeOrderTargets.length }} 台，执行设备必须与之一致。
+              </div>
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
             <el-form-item label="并发数">
               <el-input-number v-model="form.concurrency" :min="1" :max="20" style="width: 100%" />
             </el-form-item>
@@ -106,6 +128,7 @@
           · 失败 {{ execution.failed_count }}
           <template v-if="execution.partial_count"> · 检查失败 {{ execution.partial_count }}</template>
           <template v-if="execution.dry_run"> · 预演</template>
+          <template v-if="execution.change_order_number"> · 变更单 {{ execution.change_order_number }}</template>
         </span>
         <span class="playbook-live-dot" :class="{ active: isRunning }"></span>
         <span class="playbook-run-meta">{{ liveHint }}</span>
@@ -178,6 +201,8 @@ import {
   approvePlaybookExecutionApproval,
   cancelPlaybookExecution,
   createPlaybookExecution,
+  getChangeOrder,
+  listChangeOrders,
   listDevices,
   listPlaybookExecutionApprovals,
   listPlaybookScenarios,
@@ -204,12 +229,15 @@ const versions = ref([])
 const scenarios = ref([])
 const deviceOptions = ref([])
 const deviceCache = new Map()
+const changeOrders = ref([])
+const selectedChangeOrderTargets = ref([])
 
 const form = reactive({
   source: 'scenario',
   playbook_version_id: '',
   scenario_id: '',
   device_ids: [],
+  change_order_id: '',
   concurrency: 1,
   dry_run: false,
   variables: '{}',
@@ -306,6 +334,41 @@ async function searchDevices(keyword = '') {
   }
 }
 
+async function loadChangeOrders() {
+  try {
+    const data = await listChangeOrders({
+      status: 'implementing',
+      order_type: 'config_change',
+      page_size: 50,
+    })
+    changeOrders.value = data?.items || []
+  } catch {
+    /* 没有变更工单查看权限时保持空列表，绑定为可选能力 */
+    changeOrders.value = []
+  }
+}
+
+function normalizeTargetIds(value) {
+  if (!Array.isArray(value)) return []
+  return value
+    .map((item) => {
+      if (item && typeof item === 'object') return item.id || item.device_id || ''
+      return String(item || '')
+    })
+    .filter(Boolean)
+}
+
+async function onChangeOrderSelected(id) {
+  selectedChangeOrderTargets.value = []
+  if (!id) return
+  try {
+    const order = await getChangeOrder(id)
+    selectedChangeOrderTargets.value = normalizeTargetIds(order?.target_devices)
+  } catch (err) {
+    ElMessage.warning(err?.response?.data?.detail || '加载变更工单失败')
+  }
+}
+
 async function prepare() {
   loading.value = true
   error.value = ''
@@ -318,12 +381,16 @@ async function prepare() {
   form.variables = '{}'
   form.playbook_version_id = ''
   form.scenario_id = ''
+  form.change_order_id = ''
   versions.value = []
   scenarios.value = []
+  changeOrders.value = []
+  selectedChangeOrderTargets.value = []
   try {
     const [scenarioData] = await Promise.all([
       listPlaybookScenarios(),
       searchDevices(''),
+      loadChangeOrders(),
     ])
     scenarios.value = scenarioData?.items || []
     if (props.playbookId) {
@@ -390,6 +457,7 @@ async function submit() {
     }
     if (form.source === 'version') payload.playbook_version_id = form.playbook_version_id
     else payload.scenario_id = form.scenario_id
+    if (form.change_order_id) payload.change_order_id = form.change_order_id
     const result = await createPlaybookExecution(payload)
     execution.value = result
     events.value = []

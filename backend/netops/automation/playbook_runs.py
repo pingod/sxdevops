@@ -294,6 +294,8 @@ def _decorate(row):
     value['success_count'] = int(value.get('success_count') or 0)
     value['failed_count'] = int(value.get('failed_count') or 0)
     value['partial_count'] = int(value.get('partial_count') or 0)
+    value['change_order_id'] = value.get('change_order_id') or ''
+    value['change_order_number'] = value.get('change_order_number') or ''
     value.setdefault('approval_total', 0)
     value.setdefault('approval_pending', 0)
     value.setdefault('approval_rejected', 0)
@@ -313,9 +315,12 @@ def list_executions(*, user=None, page=1, page_size=20, status='', q=''):
         params.append(status_text)
     keyword = str(q or '').strip()
     if keyword:
-        where.append('(LOWER(scenario_id) LIKE ? OR LOWER(scenario_name) LIKE ? OR LOWER(author) LIKE ?)')
+        where.append(
+            '(LOWER(scenario_id) LIKE ? OR LOWER(scenario_name) LIKE ? '
+            'OR LOWER(author) LIKE ? OR LOWER(COALESCE(change_order_number, \'\')) LIKE ?)'
+        )
         like = f'%{keyword.lower()}%'
-        params.extend([like, like, like])
+        params.extend([like, like, like, like])
     clause = f"WHERE {' AND '.join(where)}" if where else ''
     with engine_connection() as conn:
         total = int(conn.execute(
@@ -451,6 +456,8 @@ def execution_ws_snapshot(execution_id):
         'failed_count': int(row.get('failed_count') or 0),
         'partial_count': int(row.get('partial_count') or 0),
         'dry_run': bool(row.get('dry_run')),
+        'change_order_id': row.get('change_order_id') or '',
+        'change_order_number': row.get('change_order_number') or '',
         'approval_total': len(approvals),
         'approval_pending': sum(
             1 for item in approvals if item.get('status') == 'PENDING'
@@ -489,6 +496,90 @@ def _approval_user(user):
     value['id'] = value.get('id') or ''
     value['tenant_id'] = value.get('tenant_id') or ''
     return value
+
+
+def _change_order_device_ids(value):
+    """变更工单目标设备支持 id 字符串或设备字典两种历史格式。"""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (TypeError, ValueError):
+            return []
+    if not isinstance(value, list):
+        return []
+    ids = []
+    for item in value:
+        if isinstance(item, dict):
+            candidate = str(item.get('id') or item.get('device_id') or '').strip()
+        else:
+            candidate = str(item or '').strip()
+        if candidate:
+            ids.append(candidate)
+    return ids
+
+
+def resolve_change_order_binding(conn, reference, device_ids, *, user, dry_run=False):
+    """校验并返回执行要绑定的配置变更工单；空引用返回 None。"""
+    from netops.engine.core.tenant_policy import tenant_id_for_write
+
+    text = str(reference or '').strip()
+    if not text:
+        return None
+    if len(text) > 128 or '\x00' in text:
+        raise ValueError('变更工单标识不合法。')
+    row = conn.execute(
+        'SELECT id, order_number, title, order_type, status, target_devices_json, tenant_id '
+        'FROM change_orders WHERE id = ? OR order_number = ?',
+        (text, text),
+    ).fetchone()
+    if not row:
+        raise ValueError('关联变更工单不存在。')
+    order = dict(row)
+    if str(order.get('order_type') or '') != 'config_change':
+        raise ValueError('只有配置变更工单可以关联 Playbook 执行。')
+    if str(order.get('status') or '') != 'implementing':
+        raise ValueError('关联变更工单必须处于实施中状态。')
+    tenant_id = tenant_id_for_write(user=user)
+    order_tenant = str(order.get('tenant_id') or '')
+    if order_tenant and tenant_id and order_tenant != tenant_id:
+        raise PermissionError('关联变更工单不属于当前租户。')
+    targets = _change_order_device_ids(order.get('target_devices_json'))
+    if targets and set(targets) != set(device_ids):
+        raise ValueError('Playbook 目标设备必须与变更工单目标设备一致。')
+    if not dry_run:
+        existing = conn.execute(
+            """SELECT id FROM playbook_executions
+                WHERE change_order_id = ?
+                  AND COALESCE(dry_run, 0) = 0
+                  AND status NOT IN ('cancelled', 'approval_rejected')
+                LIMIT 1""",
+            (str(order['id']),),
+        ).fetchone()
+        if existing:
+            raise ValueError('该变更工单已关联过 Playbook 执行，请重新提交变更单。')
+    return {
+        'id': str(order['id']),
+        'order_number': str(order.get('order_number') or ''),
+        'title': str(order.get('title') or ''),
+    }
+
+
+def _change_order_binding_error(row):
+    """执行启动前复核工单仍在实施中；返回错误文案或空字符串。"""
+    reference = str(row.get('change_order_id') or '').strip()
+    if not reference:
+        return ''
+    try:
+        with engine_connection() as conn:
+            order = conn.execute(
+                'SELECT status FROM change_orders WHERE id = ?', (reference,)
+            ).fetchone()
+    except Exception:  # noqa: BLE001 - 查询失败按不可执行处理
+        logger.warning('Playbook change order revalidation failed', exc_info=True)
+        return '关联变更工单校验失败，执行已终止。'
+    if not order or str(order['status'] or '') != 'implementing':
+        return '关联变更工单已不在实施中状态，执行已终止。'
+    return ''
 
 
 def _published_version(version_id, user):
@@ -560,14 +651,21 @@ def create_execution(payload, *, user):
     author = str((user or {}).get('username') or 'system')
     now = _iso()
 
+    change_reference = str(
+        data.get('change_order_id') or data.get('change_order_number') or ''
+    ).strip()
+
     approvals = []
     with engine_connection() as conn:
+        binding = resolve_change_order_binding(
+            conn, change_reference, device_ids, user=user, dry_run=dry_run,
+        ) if change_reference else None
         conn.execute(
             '''INSERT INTO playbook_executions
                (id, scenario_id, scenario_name, platform, device_ids, variables,
                 status, dry_run, author, concurrency, phases_json, total_devices,
-                tenant_id, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                tenant_id, change_order_id, change_order_number, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
             (
                 execution_id,
                 scenario_id or 'custom',
@@ -582,6 +680,8 @@ def create_execution(payload, *, user):
                 _json_dumps(phases),
                 len(device_ids),
                 tenant_id,
+                (binding or {}).get('id'),
+                (binding or {}).get('order_number'),
                 now,
                 now,
             ),
@@ -1323,6 +1423,22 @@ def _run_execution(execution_id, cancel_event):
         logger.warning('Playbook execution disappeared before start: %s', execution_id)
         return
     if str(row.get('status') or '') != 'pending':
+        return
+    binding_error = _change_order_binding_error(row)
+    if binding_error:
+        _set_status(execution_id, 'failed')
+        _emit(execution_id, {
+            'type': 'notice',
+            'level': 'warning',
+            'message': binding_error,
+            'timestamp': _iso(),
+        })
+        _emit(execution_id, {
+            'type': 'complete',
+            'status': 'failed',
+            'summary': {'total': 0, 'success': 0, 'failed': 0, 'partial': 0},
+            'timestamp': _iso(),
+        })
         return
     _set_status(execution_id, 'running')
 

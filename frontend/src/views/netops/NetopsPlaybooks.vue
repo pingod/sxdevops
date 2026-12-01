@@ -299,6 +299,9 @@
               </el-tag>
             </el-descriptions-item>
             <el-descriptions-item label="平台">{{ executionDetail.item.platform || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="变更工单">
+              {{ executionDetail.item.change_order_number || '-' }}
+            </el-descriptions-item>
             <el-descriptions-item label="执行人">{{ executionDetail.item.author || '-' }}</el-descriptions-item>
             <el-descriptions-item label="设备数">{{ executionDetail.item.total_devices }}</el-descriptions-item>
             <el-descriptions-item label="成功">{{ executionDetail.item.success_count }}</el-descriptions-item>

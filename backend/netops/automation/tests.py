@@ -725,6 +725,20 @@ class PlaybookExecutionValidationTests(SimpleTestCase):
         self.assertTrue(playbook_runs._needs_config_mode(['interface Vlan100']))
         self.assertFalse(playbook_runs._needs_config_mode([]))
 
+    def test_change_order_target_devices_accept_legacy_shapes(self):
+        self.assertEqual(
+            playbook_runs._change_order_device_ids('["d1", "d2"]'),
+            ['d1', 'd2'],
+        )
+        self.assertEqual(
+            playbook_runs._change_order_device_ids([
+                {'id': 'd1'}, {'device_id': 'd2'}, {'hostname': 'ignored'},
+            ]),
+            ['d1', 'd2'],
+        )
+        self.assertEqual(playbook_runs._change_order_device_ids('{bad json}'), [])
+        self.assertEqual(playbook_runs._change_order_device_ids(None), [])
+
 
 class ScheduledJobPayloadTests(SimpleTestCase):
     """定时作业入参校验：纯函数，不访问 nexora 数据库。"""

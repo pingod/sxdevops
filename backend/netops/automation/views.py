@@ -661,7 +661,11 @@ class PlaybookExecutionViewSet(NetopsServiceViewSet):
             ),
             summary=f"{len(payload.get('device_ids') or [])} 台设备"
                     + ('（预演）' if payload.get('dry_run') else '')
-                    + (f"，待审批 {payload.get('approval_pending') or 0} 项" if awaiting else ''),
+                    + (f"，待审批 {payload.get('approval_pending') or 0} 项" if awaiting else '')
+                    + (
+                        f"，变更单 {payload.get('change_order_number')}"
+                        if payload.get('change_order_number') else ''
+                    ),
             resource_type='netops_playbook_execution',
             resource_id=str(payload.get('id') or ''),
             resource_name=str(payload.get('scenario_name') or ''),
@@ -672,6 +676,8 @@ class PlaybookExecutionViewSet(NetopsServiceViewSet):
                 'device_count': len(payload.get('device_ids') or []),
                 'dry_run': payload.get('dry_run'),
                 'approval_count': payload.get('approval_total') or 0,
+                'change_order_id': payload.get('change_order_id') or '',
+                'change_order_number': payload.get('change_order_number') or '',
             },
         )
         return Response(payload, status=status.HTTP_201_CREATED)
