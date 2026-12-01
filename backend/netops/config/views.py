@@ -14,7 +14,7 @@ from netops.core.db import engine_connection
 from netops.core.views import NetopsAPIView, NetopsServiceViewSet, translate_engine_exception
 
 from . import service
-from .runner import new_run_id, start_backup_thread
+from .runner import cancel_backup_run, enqueue_backup_run, new_run_id
 
 POLICY_FIELDS = (
     'name', 'description', 'enabled', 'cron_expr', 'timezone', 'priority',
@@ -122,6 +122,7 @@ class ConfigBackupRunViewSet(NetopsServiceViewSet):
     rbac_permissions = {
         'list': 'netops.config.view',
         'retrieve': 'netops.config.view',
+        'cancel': 'netops.config.backup',
     }
 
     def list(self, request):
@@ -138,6 +139,23 @@ class ConfigBackupRunViewSet(NetopsServiceViewSet):
         if not run:
             raise NotFound('备份运行记录不存在。')
         return Response(run)
+
+    @action(detail=True, methods=['post'])
+    def cancel(self, request, pk=None):
+        try:
+            with engine_connection() as conn:
+                result = cancel_backup_run(conn, pk, actor=request.user.username)
+        except Exception as exc:  # noqa: BLE001 - 统一映射为 DRF 异常
+            raise translate_engine_exception(exc) from exc
+        mirror_event(
+            request,
+            action='netops.config.backup.cancel',
+            title=f'取消配置备份 {pk}',
+            resource_type='netops.config.run',
+            resource_id=pk,
+            metadata={'status': result.get('status')},
+        )
+        return Response(result)
 
 
 class ConfigBackupPolicyViewSet(NetopsServiceViewSet):
@@ -278,7 +296,7 @@ class ConfigBackupPolicyViewSet(NetopsServiceViewSet):
         if not policy:
             raise NotFound('备份策略不存在。')
         run_id = new_run_id()
-        start_backup_thread(run_id, policy_id=pk, author=request.user.username)
+        enqueue_backup_run(run_id, policy_id=pk, author=request.user.username)
         mirror_event(
             request,
             action='netops.config.backup.run',
@@ -289,7 +307,7 @@ class ConfigBackupPolicyViewSet(NetopsServiceViewSet):
             metadata={'run_id': run_id},
         )
         return Response(
-            {'status': 'started', 'run_id': run_id, 'policy_id': pk},
+            {'status': 'queued', 'run_id': run_id, 'policy_id': pk},
             status=status.HTTP_202_ACCEPTED,
         )
 
@@ -310,7 +328,7 @@ class ConfigRunNowView(NetopsAPIView):
             if not policy:
                 raise NotFound('备份策略不存在。')
         run_id = new_run_id()
-        start_backup_thread(run_id, policy_id=policy_id, author=request.user.username)
+        enqueue_backup_run(run_id, policy_id=policy_id, author=request.user.username)
         mirror_event(
             request,
             action='netops.config.backup.run_now',
@@ -320,6 +338,6 @@ class ConfigRunNowView(NetopsAPIView):
             metadata={'policy_id': policy_id or ''},
         )
         return Response(
-            {'status': 'started', 'run_id': run_id, 'policy_id': policy_id or ''},
+            {'status': 'queued', 'run_id': run_id, 'policy_id': policy_id or ''},
             status=status.HTTP_202_ACCEPTED,
         )

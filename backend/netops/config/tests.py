@@ -15,6 +15,7 @@ from netops.config import (
     diff_service,
     drift_notifications,
     drift_service,
+    runner,
     search_service,
     template_service,
     textfsm_service,
@@ -811,6 +812,165 @@ class TextfsmServiceTests(SimpleTestCase):
     def test_auto_generate_requires_sample(self):
         with self.assertRaisesRegex(ValueError, '样本输出'):
             textfsm_service.auto_generate(' ')
+
+
+class _ConnCtx:
+    def __init__(self, conn):
+        self.conn = conn
+
+    def __enter__(self):
+        return self.conn
+
+    def __exit__(self, *exc_info):
+        return False
+
+
+class _QueueCursor:
+    def __init__(self, result=None):
+        self._result = result
+
+    def fetchone(self):
+        if isinstance(self._result, list):
+            return self._result[0] if self._result else None
+        return self._result
+
+    def fetchall(self):
+        if isinstance(self._result, list):
+            return list(self._result)
+        return []
+
+
+class _QueueConn:
+    """按调用顺序返回预置结果，记录 SQL 与提交次数。"""
+
+    def __init__(self, *results):
+        self._results = list(results)
+        self.statements = []
+        self.commits = 0
+
+    def execute(self, sql, params=()):
+        self.statements.append((' '.join(str(sql).split()), params))
+        result = self._results.pop(0) if self._results else None
+        return _QueueCursor(result)
+
+    def commit(self):
+        self.commits += 1
+
+
+class BackupQueueTests(SimpleTestCase):
+    def _patch_conn(self, conn):
+        return mock.patch.object(runner, 'engine_connection', lambda: _ConnCtx(conn))
+
+    def test_enqueue_writes_queued_run(self):
+        conn = _QueueConn()
+        with self._patch_conn(conn):
+            result = runner.enqueue_backup_run('run-1', policy_id='policy-1', author='alice')
+
+        self.assertEqual(result['status'], 'queued')
+        sql, params = conn.statements[0]
+        self.assertIn("'queued'", sql)
+        self.assertIn('queued_at', sql)
+        self.assertEqual(params[:4], ('run-1', 'manual', 'alice', 'policy-1'))
+        self.assertTrue(params[4])
+        self.assertEqual(conn.commits, 1)
+
+    def test_cancel_queued_run_marks_cancelled(self):
+        conn = _QueueConn({'status': 'queued'})
+        result = runner.cancel_backup_run(conn, 'run-1', actor='alice')
+
+        self.assertEqual(result['status'], 'cancelled')
+        sql, params = conn.statements[1]
+        self.assertIn("status = 'cancelled'", sql)
+        self.assertEqual(params[1], 'alice')
+        self.assertEqual(conn.commits, 1)
+
+    def test_cancel_running_run_registers_request(self):
+        conn = _QueueConn({'status': 'running'})
+        result = runner.cancel_backup_run(conn, 'run-1', actor='bob')
+
+        self.assertEqual(result['status'], 'cancelling')
+        sql, _params = conn.statements[1]
+        self.assertIn('cancel_requested = 1', sql)
+
+    def test_cancel_finished_run_rejected(self):
+        conn = _QueueConn({'status': 'completed'})
+        with self.assertRaisesRegex(ValueError, '无法取消'):
+            runner.cancel_backup_run(conn, 'run-1', actor='alice')
+
+    def test_claim_run_uses_skip_locked_and_commits(self):
+        conn = _QueueConn({
+            'id': 'run-1', 'policy_id': 'policy-1',
+            'author': 'alice', 'trigger': 'manual',
+        })
+        row = runner.claim_next_run(conn, current_worker='worker-a')
+
+        self.assertEqual(row['id'], 'run-1')
+        sql, params = conn.statements[0]
+        self.assertIn('FOR UPDATE SKIP LOCKED', sql)
+        self.assertEqual(params[2], 'worker-a')
+        self.assertEqual(conn.commits, 1)
+
+    def test_recover_stale_runs_marks_queue_and_run_timeouts(self):
+        now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+        conn = _QueueConn([
+            {
+                'id': 'queued-old', 'status': 'queued',
+                'queued_at': '2026-12-01T10:00:00+00:00',
+                'started_at': '', 'heartbeat_at': '', 'worker_id': '',
+            },
+            {
+                'id': 'running-old', 'status': 'running',
+                'queued_at': '2026-12-01T03:00:00+00:00',
+                'started_at': '2026-12-01T03:00:00+00:00',
+                'heartbeat_at': '2026-12-01T04:00:00+00:00', 'worker_id': 'worker-a',
+            },
+            {
+                'id': 'running-fresh', 'status': 'running',
+                'queued_at': '2026-12-01T11:50:00+00:00',
+                'started_at': '2026-12-01T11:50:00+00:00',
+                'heartbeat_at': '2026-12-01T11:55:00+00:00', 'worker_id': 'worker-a',
+            },
+            {
+                'id': 'own-running', 'status': 'running',
+                'queued_at': '2026-12-01T01:00:00+00:00',
+                'started_at': '2026-12-01T01:00:00+00:00',
+                'heartbeat_at': '2026-12-01T01:00:00+00:00', 'worker_id': 'worker-current',
+            },
+        ])
+        recovered = runner.recover_stale_runs(
+            conn, now=now, current_worker='worker-current',
+        )
+
+        self.assertEqual(recovered, 2)
+        updates = [params for sql, params in conn.statements if 'SET status' in sql]
+        self.assertEqual(len(updates), 2)
+        self.assertIn('排队超时', updates[0][1])
+        self.assertIn('执行超时', updates[1][1])
+
+    def test_recover_orphaned_runs_marks_other_workers_failed(self):
+        conn = _QueueConn([{'id': 'run-old'}])
+        recovered = runner.recover_orphaned_runs(conn, current_worker='worker-new')
+
+        self.assertEqual(recovered, 1)
+        sql, params = conn.statements[1]
+        self.assertIn('SET status', sql)
+        self.assertIn('worker 重启', params[1])
+
+    def test_finalize_turns_completed_cancelled_request_into_cancelled(self):
+        conn = _QueueConn({'status': 'completed', 'cancel_requested': 1})
+        runner.finalize_run(conn, 'run-1')
+
+        sql, params = conn.statements[1]
+        self.assertIn("status = 'cancelled'", sql)
+        self.assertEqual(params[0], 'run-1')
+
+    def test_finalize_marks_unfinished_run_failed(self):
+        conn = _QueueConn({'status': 'running', 'cancel_requested': 0})
+        runner.finalize_run(conn, 'run-1')
+
+        sql, params = conn.statements[1]
+        self.assertIn("status = 'failed'", sql)
+        self.assertIn('引擎未写入最终状态', params[1])
 
 
 class EngineExceptionMappingTests(SimpleTestCase):

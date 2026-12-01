@@ -378,7 +378,19 @@ def _create_backup_run(
                (id, trigger, author, status, started_at, total_devices,
                 success_count, failed_count, skipped_count, policy_id,
                 policy_snapshot, created_at)
-               VALUES (?, ?, ?, 'running', ?, ?, 0, 0, ?, ?, ?, ?)''',
+               VALUES (?, ?, ?, 'running', ?, ?, 0, 0, ?, ?, ?, ?)
+               ON CONFLICT (id) DO UPDATE SET
+                 trigger = excluded.trigger,
+                 author = excluded.author,
+                 status = 'running',
+                 started_at = excluded.started_at,
+                 total_devices = excluded.total_devices,
+                 success_count = 0,
+                 failed_count = 0,
+                 skipped_count = excluded.skipped_count,
+                 policy_id = excluded.policy_id,
+                 policy_snapshot = excluded.policy_snapshot
+            ''',
             (run_id, trigger, author, now, len(devices),
              len(devices) - len(eligible_ids), policy_id, policy_snapshot, now),
         )

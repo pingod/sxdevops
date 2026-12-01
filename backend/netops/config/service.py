@@ -14,7 +14,9 @@ SNAPSHOT_LIST_SQL = '''
 RUN_LIST_SQL = '''
     SELECT r.id, r.trigger, r.author, r.status, r.started_at, r.finished_at,
            r.total_devices, r.success_count, r.failed_count, r.skipped_count,
-           r.error_message, r.policy_id, r.policy_snapshot
+           r.error_message, r.policy_id, r.policy_snapshot, r.queued_at,
+           r.worker_id, r.cancel_requested, r.cancel_requested_by,
+           r.cancel_requested_at
     FROM config_backup_runs r
 '''
 
@@ -140,7 +142,9 @@ def list_runs(conn, params, limit, offset):
         tuple(values),
     ).fetchone()['c']
     rows = conn.execute(
-        RUN_LIST_SQL + where_sql + ' ORDER BY r.started_at DESC LIMIT ? OFFSET ?',
+        RUN_LIST_SQL + where_sql
+        + " ORDER BY COALESCE(NULLIF(r.started_at, ''), r.queued_at, r.created_at) DESC"
+        + ' LIMIT ? OFFSET ?',
         tuple([*values, limit, offset]),
     ).fetchall()
     return [_row_dict(row) for row in rows], int(total or 0)

@@ -57,6 +57,7 @@ export const downloadSnapshot = (id) => request.get(`/netops/snapshots/${id}/dow
 
 export const listBackupRuns = (params = {}) => request.get('/netops/backup-runs/', { params })
 export const getBackupRun = (id) => request.get(`/netops/backup-runs/${id}/`)
+export const cancelBackupRun = (id) => request.post(`/netops/backup-runs/${id}/cancel/`)
 export const runBackupNow = (policyId = '') => request.post('/netops/run-now/', policyId ? { policy_id: policyId } : {})
 
 export const listBackupPolicies = (params = {}) => request.get('/netops/backup-policies/', { params })

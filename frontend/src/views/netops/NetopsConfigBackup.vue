@@ -100,10 +100,12 @@
           <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
             <div class="workbench-toolbar-left">
               <el-select v-model="runFilters.status" clearable placeholder="状态" style="width: 130px" @change="reloadRuns">
+                <el-option label="排队中" value="queued" />
                 <el-option label="运行中" value="running" />
                 <el-option label="成功" value="completed" />
                 <el-option label="部分失败" value="partial" />
                 <el-option label="失败" value="failed" />
+                <el-option label="已取消" value="cancelled" />
               </el-select>
               <el-button @click="reloadRuns">查询</el-button>
             </div>
@@ -123,9 +125,18 @@
             </el-table-column>
             <el-table-column prop="started_at" label="开始时间" width="190" />
             <el-table-column prop="finished_at" label="结束时间" width="190" />
-            <el-table-column label="操作" width="100" fixed="right">
+            <el-table-column label="操作" width="150" fixed="right">
               <template #default="{ row }">
                 <el-button link type="primary" size="small" @click="openRun(row)">详情</el-button>
+                <el-button
+                  v-if="canBackup && ['queued', 'running'].includes(row.status)"
+                  link
+                  type="danger"
+                  size="small"
+                  @click="cancelRun(row)"
+                >
+                  取消
+                </el-button>
               </template>
             </el-table-column>
             <template #empty>
@@ -174,6 +185,7 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { DocumentCopy, RefreshRight, VideoPlay } from '@element-plus/icons-vue'
 import {
+  cancelBackupRun,
   deleteSnapshot,
   downloadSnapshot,
   getBackupRun,
@@ -224,15 +236,22 @@ const latestRunClass = computed(() => {
 })
 
 const RUN_STATUS = {
+  queued: '排队中',
   running: '运行中',
   completed: '成功',
   partial: '部分失败',
   failed: '失败',
+  cancelled: '已取消',
   skipped: '已跳过',
 }
 
 const runStatusLabel = (status) => RUN_STATUS[status] || status || '-'
-const runTag = (status) => (status === 'completed' ? 'success' : status === 'failed' ? 'danger' : 'warning')
+const runTag = (status) => {
+  if (status === 'completed') return 'success'
+  if (status === 'failed') return 'danger'
+  if (status === 'cancelled') return 'info'
+  return 'warning'
+}
 
 function formatSize(size) {
   const value = Number(size || 0)
@@ -302,13 +321,24 @@ async function runNow() {
   running.value = true
   try {
     const data = await runBackupNow()
-    ElMessage.success(`备份已提交：${data?.run_id || ''}`)
+    ElMessage.success(`备份已进入队列：${data?.run_id || ''}`)
     setTimeout(() => {
       loadRuns()
-    }, 8000)
+    }, 1500)
   } finally {
     running.value = false
   }
+}
+
+async function cancelRun(row) {
+  await ElMessageBox.confirm(
+    `确认取消备份「${row.id}」？排队中的记录立即取消，运行中的记录会在当前执行结束后停止。`,
+    '取消备份',
+    { type: 'warning' },
+  )
+  const result = await cancelBackupRun(row.id)
+  ElMessage.success(result?.status === 'cancelling' ? '已登记取消请求' : '备份已取消')
+  await loadRuns()
 }
 
 async function openContent(row) {

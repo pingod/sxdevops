@@ -350,7 +350,7 @@ async function remove(row) {
 async function runPolicy(row) {
   await ElMessageBox.confirm(`立即按策略「${row.name}」执行一次备份？`, '执行备份', { type: 'warning' })
   const data = await runBackupPolicy(row.id)
-  ElMessage.success(`备份已提交：${data?.run_id || ''}`)
+  ElMessage.success(`备份已进入队列：${data?.run_id || ''}`)
 }
 
 async function openPreview(row) {
