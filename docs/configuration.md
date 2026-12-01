@@ -70,6 +70,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `NETOPS_IMPORT_RUN_TIMEOUT` | 设备后台导入执行超时秒数，默认 `3600`；超过时限的 `running` 任务标记为失败，设备写入状态需人工核对 |
 | `NETOPS_INSPECTION_MASTER_CRON` | `netops_scheduler` 检查巡检计划是否到期的 cron，默认 `* * * * *`（每分钟）；计划自身仍按各自 `cron_expr` 或一次性 `scheduled_at` 触发 |
 | `NETOPS_CAPACITY_SNAPSHOT_CRON` | `netops_scheduler` 生成容量规划快照的 cron，默认 `17 2 * * *`（每天 02:17）；同一日期只保留一条自动快照 |
+| `NETOPS_INCIDENT_SYNC_CRON` | `netops_scheduler` 按页面聚合规则同步故障事件的 cron，默认 `* * * * *`（每分钟）；同步同时按规则投递新开/恢复通知，自动通知总开关关闭时不投递 |
 | `NETOPS_CREDENTIAL_ENCRYPTION_KEY` | 网络设备与配置凭据的 PBKDF2 主密钥，与 `CMDB_PASSWORD_ENCRYPTION_KEY` 相互独立。保存任何网络凭据前配置并单独备份；留空时加密/解密直接报错，不会退化为明文 |
 | `NETOPS_STORAGE_ROOT` | 配置快照存储目录，默认 `backend/netops/data/storage`；Compose 挂载 `netops_data` 卷 |
 | `NETOPS_CHANGE_ATTACHMENT_ROOT` | 变更工单附件目录，默认 `backend/netops/data/change_order_attachments`；Compose 挂载 `netops_data` 卷，单文件上限 10 MB |
