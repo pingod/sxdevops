@@ -464,6 +464,34 @@ class SlaExportTests(SimpleTestCase):
         text = sla_export.render(report, 'csv').decode('utf-8-sig')
         self.assertIn("'=SUM(1,1)", text)
 
+    def test_export_fetches_rows_in_pages(self):
+        class Cursor:
+            def __init__(self, rows):
+                self.rows = rows
+
+            def fetchall(self):
+                return self.rows
+
+        class Connection:
+            def __init__(self):
+                self.calls = []
+
+            def execute(self, sql, params=()):
+                self.calls.append(list(params))
+                size, offset = params[-2], params[-1]
+                count = max(0, min(size, 2500 - offset))
+                return Cursor([
+                    {'id': f'r-{offset + index}'} for index in range(count)
+                ])
+
+        connection = Connection()
+        rows = services._fetch_sla_export_rows(
+            connection, ' FROM t WHERE 1 = 1', [], 2500, 2500, 1000,
+        )
+        self.assertEqual(len(rows), 2500)
+        self.assertEqual([call[-2] for call in connection.calls], [1000, 1000, 500])
+        self.assertEqual([call[-1] for call in connection.calls], [0, 1000, 2000])
+
     def test_truncated_report_is_marked(self):
         report = self._report()
         report['truncated'] = True
@@ -471,4 +499,4 @@ class SlaExportTests(SimpleTestCase):
         self.assertIn('仅导出前', csv_text)
         html_text = sla_export.render(report, 'html').decode('utf-8')
         self.assertIn('仅导出前', html_text)
-        self.assertEqual(sla_export.MAX_EXPORT_ROWS, 5000)
+        self.assertEqual(sla_export.MAX_EXPORT_ROWS, 50000)

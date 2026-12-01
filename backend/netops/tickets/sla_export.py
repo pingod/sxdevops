@@ -1,7 +1,7 @@
 """SLA 违约报表导出：CSV / HTML / JSON。
 
 导出与服务层使用同一份筛选结果；CSV 带 UTF-8 BOM，HTML 为单文件内联样式，
-JSON 保留完整结构。单次最多导出 5000 条，超出时在文件内标注截断。
+JSON 保留完整结构。明细按页读取，单次最多导出 50000 条，超出时在文件内标注截断。
 """
 from __future__ import annotations
 
@@ -16,7 +16,8 @@ FORMAT_META = {
     'html': ('text/html; charset=utf-8', 'html'),
     'json': ('application/json; charset=utf-8', 'json'),
 }
-MAX_EXPORT_ROWS = 5000
+MAX_EXPORT_ROWS = 50000
+EXPORT_PAGE_SIZE = 1000
 SOURCE_LABELS = {'incident': '故障工单', 'service_request': '服务申请'}
 KIND_LABELS = {'response': '响应', 'restore': '恢复', 'fulfillment': '履约'}
 STATUS_LABELS = {

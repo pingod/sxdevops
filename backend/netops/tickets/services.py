@@ -785,8 +785,29 @@ def list_sla_breaches(user, *, page=1, page_size=20, source_type='', kind='',
     }
 
 
+def _fetch_sla_export_rows(conn, base, sql_params, total, limit, page_size):
+    """按页读取导出明细，避免单条大 LIMIT 一次性加载全部结果。"""
+    rows = []
+    target = max(0, min(int(total or 0), int(limit or 0)))
+    offset = 0
+    while len(rows) < target:
+        batch_size = min(page_size, target - len(rows))
+        batch = conn.execute(
+            f'{SLA_BREACH_SELECT}{base} '
+            'ORDER BY clock.deadline_at DESC, clock.id LIMIT ? OFFSET ?',
+            tuple(sql_params) + (batch_size, offset),
+        ).fetchall()
+        if not batch:
+            break
+        rows.extend(batch)
+        offset += len(batch)
+        if len(batch) < batch_size:
+            break
+    return rows
+
+
 def export_sla_breaches(user, params):
-    """按当前筛选导出 SLA 违约报表（CSV/HTML/JSON，最多 5000 条）。"""
+    """按当前筛选导出 SLA 违约报表（CSV/HTML/JSON，按页读取，最多 50000 条）。"""
     from . import sla_export
 
     data = params if isinstance(params, dict) else {}
@@ -804,11 +825,10 @@ def export_sla_breaches(user, params):
         total = conn.execute(
             f'SELECT COUNT(*) AS total {base}', tuple(sql_params),
         ).fetchone()['total']
-        rows = conn.execute(
-            f'{SLA_BREACH_SELECT}{base} '
-            'ORDER BY clock.deadline_at DESC, clock.id LIMIT ?',
-            tuple(sql_params) + (sla_export.MAX_EXPORT_ROWS,),
-        ).fetchall()
+        rows = _fetch_sla_export_rows(
+            conn, base, sql_params, total,
+            sla_export.MAX_EXPORT_ROWS, sla_export.EXPORT_PAGE_SIZE,
+        )
         groups = _sla_breach_groups(conn, base, sql_params)
     items = [_sla_breach_item(row) for row in rows]
     report = {

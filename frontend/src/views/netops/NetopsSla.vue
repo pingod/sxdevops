@@ -148,7 +148,7 @@
             </div>
             <div class="workbench-toolbar-right">
               <el-dropdown trigger="click" @command="exportBreaches">
-                <el-button :loading="exporting">
+                <el-button :loading="exporting" title="按当前筛选导出，单次最多 50000 条">
                   导出报表
                 </el-button>
                 <template #dropdown>
