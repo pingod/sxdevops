@@ -167,10 +167,11 @@
             <span class="netops-device-sub">{{ row.key_prefix || '（根目录）' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="140" fixed="right">
+        <el-table-column label="操作" width="200" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openUsageDialog(row)">编辑</el-button>
             <el-button link type="primary" size="small" :loading="usages.testingPurpose === row.purpose" @click="testUsage(row)">测试</el-button>
+            <el-button link type="primary" size="small" @click="openAuditDialog(row)">盘点</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -338,6 +339,53 @@
         <el-button @click="usageDialog.visible = false">取消</el-button>
         <el-button :loading="usageDialog.testing" @click="testUsageDraft">测试</el-button>
         <el-button type="primary" :loading="usageDialog.saving" @click="saveUsage">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="auditDialog.visible" :title="`历史对象盘点 · ${auditDialog.label || auditDialog.purpose}`" width="860px" destroy-on-close>
+      <div class="section-toolbar">
+        <div class="toolbar-head">
+          <span class="toolbar-desc">只读核查当前路由：对象列表与业务表引用对账，列出孤儿、缺失、仍指向旧路由以及体积或 SHA-256 不一致的记录。</span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-switch v-model="auditDialog.verifySha256" active-text="复核 SHA-256" @change="runAudit" />
+          <el-button type="primary" :loading="auditDialog.loading" @click="runAudit">重新盘点</el-button>
+        </div>
+      </div>
+      <div v-if="auditDialog.result" class="audit-summary">
+        <el-tag type="info">{{ auditDialog.result.route?.provider_name || '-' }} · {{ auditDialog.result.route?.bucket || '无 Bucket' }} · {{ auditDialog.result.route?.key_prefix || '根目录' }}</el-tag>
+        <el-tag type="success">匹配 {{ auditDialog.result.summary?.matched || 0 }}</el-tag>
+        <el-tag :type="auditDialog.result.summary?.orphan ? 'warning' : 'info'">孤儿 {{ auditDialog.result.summary?.orphan || 0 }}</el-tag>
+        <el-tag :type="auditDialog.result.summary?.missing ? 'danger' : 'info'">缺失 {{ auditDialog.result.summary?.missing || 0 }}</el-tag>
+        <el-tag :type="auditDialog.result.summary?.stale_route ? 'warning' : 'info'">旧路由 {{ auditDialog.result.summary?.stale_route || 0 }}</el-tag>
+        <el-tag :type="auditDialog.result.summary?.size_mismatch ? 'danger' : 'info'">体积 {{ auditDialog.result.summary?.size_mismatch || 0 }}</el-tag>
+        <el-tag v-if="auditDialog.result.verify_sha256" :type="auditDialog.result.summary?.sha256_mismatch ? 'danger' : 'info'">
+          摘要 {{ auditDialog.result.summary?.sha256_mismatch || 0 }}
+        </el-tag>
+        <el-tag type="info">对象 {{ auditDialog.result.summary?.objects || 0 }} / 引用 {{ auditDialog.result.summary?.references || 0 }}</el-tag>
+      </div>
+      <el-alert
+        v-if="auditDialog.result?.objects_truncated || auditDialog.result?.references_truncated"
+        type="warning"
+        :closable="false"
+        show-icon
+        title="对象或引用超过单次盘点上限，结果只覆盖已读取部分；请缩小前缀后重试。"
+      />
+      <el-table v-loading="auditDialog.loading" :data="auditDialog.result?.issues || []" size="small" empty-text="未发现异常，对象与引用一致">
+        <el-table-column label="类型" width="120">
+          <template #default="{ row }">
+            <el-tag size="small" :type="auditKindType(row.kind)">{{ auditKindLabel(row.kind) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="对象键" min-width="320" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.object_key }}</template>
+        </el-table-column>
+        <el-table-column label="说明" min-width="260" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.detail || '-' }}</template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="auditDialog.visible = false">关闭</el-button>
       </template>
     </el-dialog>
 
@@ -550,6 +598,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Coin, RefreshRight } from '@element-plus/icons-vue'
 import {
+  auditStorageUsage,
   bulkUpdateStorageUsages,
   createStorageMigration,
   createStorageProvider,
@@ -635,6 +684,14 @@ const usageDialog = reactive({
   providerId: '',
   bucketOverride: '',
   keyPrefix: '',
+})
+const auditDialog = reactive({
+  visible: false,
+  loading: false,
+  purpose: '',
+  label: '',
+  verifySha256: false,
+  result: null,
 })
 const bulkUsageDialog = reactive({
   visible: false,
@@ -797,6 +854,49 @@ async function testUsage(row) {
     // 错误提示由请求层统一处理
   } finally {
     usages.testingPurpose = ''
+  }
+}
+
+const AUDIT_KIND_META = {
+  orphan: { label: '孤儿对象', type: 'warning' },
+  missing: { label: '缺失对象', type: 'danger' },
+  stale_route: { label: '旧路由引用', type: 'warning' },
+  size_mismatch: { label: '体积不一致', type: 'danger' },
+  sha256_mismatch: { label: '摘要不一致', type: 'danger' },
+  read_error: { label: '读取失败', type: 'danger' },
+}
+
+function auditKindLabel(kind) {
+  return AUDIT_KIND_META[kind]?.label || kind || '-'
+}
+
+function auditKindType(kind) {
+  return AUDIT_KIND_META[kind]?.type || 'info'
+}
+
+async function openAuditDialog(row) {
+  Object.assign(auditDialog, {
+    visible: true,
+    loading: false,
+    purpose: row.purpose,
+    label: row.label || row.purpose,
+    verifySha256: false,
+    result: null,
+  })
+  await runAudit()
+}
+
+async function runAudit() {
+  if (!auditDialog.purpose) return
+  auditDialog.loading = true
+  try {
+    auditDialog.result = await auditStorageUsage(auditDialog.purpose, {
+      verify_sha256: auditDialog.verifySha256,
+    })
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    auditDialog.loading = false
   }
 }
 
@@ -1296,6 +1396,13 @@ onBeforeUnmount(() => {
   font-family: var(--el-font-family-mono, monospace);
   font-size: 12px;
   word-break: break-all;
+}
+
+.audit-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 4px 0 12px;
 }
 
 .netops-storage-folders {

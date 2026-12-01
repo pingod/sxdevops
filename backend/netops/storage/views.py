@@ -10,7 +10,7 @@ from rest_framework.response import Response
 from netops.core.audit import mirror_event
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
-from . import migrations, services
+from . import audit, migrations, services
 
 
 class StorageUnavailableAPI(APIException):
@@ -105,6 +105,7 @@ class StorageUsageViewSet(NetopsServiceViewSet):
         'partial_update': 'netops.storage.manage',
         'test': 'netops.storage.manage',
         'bulk': 'netops.storage.manage',
+        'audit': 'netops.storage.manage',
     }
 
     def list(self, request):
@@ -140,6 +141,30 @@ class StorageUsageViewSet(NetopsServiceViewSet):
     @action(detail=True, methods=['post'])
     def test(self, request, pk=None):
         return Response(_run(services.test_usage, pk, request.data or {}))
+
+    @action(detail=True, methods=['post'])
+    def audit(self, request, pk=None):
+        payload = _run(audit.audit_usage, pk, request.data or {})
+        summary = payload.get('summary') or {}
+        mirror_event(
+            request=request,
+            action='storage.usage.audit',
+            title='存储用途历史对象盘点',
+            summary=(
+                f"{(payload.get('label') or pk)}：对象 {summary.get('objects') or 0} 个，"
+                f"异常 {summary.get('issue_count') or 0} 项"
+            ),
+            resource_type='netops_storage_usage',
+            metadata={
+                'purpose': payload.get('purpose') or pk,
+                'objects': summary.get('objects') or 0,
+                'issue_count': summary.get('issue_count') or 0,
+                'orphan': summary.get('orphan') or 0,
+                'missing': summary.get('missing') or 0,
+                'stale_route': summary.get('stale_route') or 0,
+            },
+        )
+        return Response(payload)
 
 
 class StorageProviderViewSet(NetopsServiceViewSet):

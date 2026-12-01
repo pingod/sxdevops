@@ -562,3 +562,178 @@ class StorageMigrationCopyTests(SimpleTestCase):
             StorageMigrationViewSet.rbac_permissions['create'],
             'netops.storage.manage',
         )
+
+
+class StorageUsageAuditTests(SimpleTestCase):
+    class Binding:
+        def __init__(self, purpose, key_prefix='configs'):
+            self.purpose = purpose
+            self.provider_mode = 'profile'
+            self.provider_id = 'sp-local'
+            self.bucket_override = None
+            self.key_prefix = key_prefix
+
+    class Module:
+        USAGE_PURPOSES = ('config_backup', 'pam_recording')
+        BUILTIN_PROVIDER_ID = 'environment'
+
+        def __init__(self, root):
+            from netops.engine.services import storage_service
+
+            self.StorageError = storage_service.StorageError
+            self.LocalStorageBackend = storage_service.LocalStorageBackend
+            self.StorageService = storage_service.StorageService
+            self.profile = SimpleNamespace(
+                id='sp-local', source='database', backend='local',
+                endpoint_url=root, bucket='local', name='local-store',
+            )
+            self.bindings = {
+                'config_backup': StorageUsageAuditTests.Binding('config_backup'),
+                'pam_recording': StorageUsageAuditTests.Binding(
+                    'pam_recording', key_prefix='pam',
+                ),
+            }
+
+        def normalize_relative_prefix(self, value):
+            from netops.engine.services import storage_service
+
+            return storage_service.normalize_relative_prefix(value)
+
+        def get_storage_provider_config(self, provider_id):
+            return self.profile
+
+        def effective_storage_provider(self):
+            return self.profile
+
+        def resolve_storage_usage(self, purpose):
+            return self.bindings[purpose], self.profile
+
+    class Connection:
+        def __init__(self, rows):
+            self.rows = rows
+            self.sql = ''
+
+        def execute(self, sql, params):
+            self.sql = sql
+            return SimpleNamespace(fetchall=lambda: self.rows)
+
+    def _rows(self, sha256):
+        return [
+            {'id': 'snap-a', 'object_key': 'configs/a.cfg', 'object_size': 5,
+             'object_sha256': sha256, 'storage_bucket': 'local',
+             'storage_config_id': 'sp-local'},
+            {'id': 'snap-c', 'object_key': 'configs/c.cfg', 'object_size': 10,
+             'object_sha256': '', 'storage_bucket': 'local',
+             'storage_config_id': 'sp-local'},
+            {'id': 'snap-gone', 'object_key': 'configs/gone.cfg', 'object_size': 5,
+             'object_sha256': '', 'storage_bucket': 'local',
+             'storage_config_id': 'sp-local'},
+            {'id': 'snap-old', 'object_key': 'old/d.cfg', 'object_size': 5,
+             'object_sha256': '', 'storage_bucket': 'local',
+             'storage_config_id': 'sp-old'},
+        ]
+
+    def _prepare(self, root):
+        Path(root, 'configs').mkdir()
+        Path(root, 'configs', 'a.cfg').write_text('alpha', encoding='utf-8')
+        Path(root, 'configs', 'b.cfg').write_text('beta', encoding='utf-8')
+        Path(root, 'configs', 'c.cfg').write_text('gama', encoding='utf-8')
+        Path(root, 'configs', 'readme.txt').write_text('note', encoding='utf-8')
+
+    def _audit(self, root, rows, payload=None):
+        from netops.storage import audit
+
+        module = self.Module(root)
+        connection = self.Connection(rows)
+        context = mock.MagicMock()
+        context.__enter__.return_value = connection
+        context.__exit__.return_value = False
+        with mock.patch.object(services, '_storage', return_value=module), \
+                mock.patch.object(audit, 'engine_connection', return_value=context):
+            result = audit.audit_usage('config_backup', {
+                'provider_mode': 'profile',
+                'provider_id': 'sp-local',
+                **(payload or {}),
+            })
+        return result, connection
+
+    def test_audit_classifies_objects_and_references(self):
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as root:
+            self._prepare(root)
+            sha_a = hashlib.sha256(b'alpha').hexdigest()
+            result, connection = self._audit(root, self._rows(sha_a))
+        summary = result['summary']
+        self.assertEqual(result['purpose'], 'config_backup')
+        self.assertEqual(result['route']['bucket'], 'local')
+        self.assertEqual(result['route']['key_prefix'], 'configs')
+        self.assertEqual(summary['objects'], 4)
+        self.assertEqual(summary['references'], 4)
+        self.assertEqual(summary['matched'], 2)
+        self.assertEqual(summary['orphan'], 1)
+        self.assertEqual(summary['ignored'], 1)
+        self.assertEqual(summary['size_mismatch'], 1)
+        self.assertEqual(summary['missing'], 1)
+        self.assertEqual(summary['stale_route'], 1)
+        self.assertEqual(summary['issue_count'], 4)
+        kinds = sorted(issue['kind'] for issue in result['issues'])
+        self.assertEqual(
+            kinds, ['missing', 'orphan', 'size_mismatch', 'stale_route'],
+        )
+        self.assertIn('config_snapshots', connection.sql)
+        self.assertFalse(result['objects_truncated'])
+        self.assertFalse(result['references_truncated'])
+        self.assertFalse(result['verify_sha256'])
+
+    def test_audit_verifies_sha256_when_requested(self):
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as root:
+            self._prepare(root)
+            result, _connection = self._audit(
+                root,
+                self._rows(hashlib.sha256(b'not-alpha').hexdigest()),
+                {'verify_sha256': True},
+            )
+        self.assertTrue(result['verify_sha256'])
+        self.assertEqual(result['summary']['sha256_mismatch'], 1)
+        kinds = [issue['kind'] for issue in result['issues']]
+        self.assertIn('sha256_mismatch', kinds)
+
+        with tempfile.TemporaryDirectory() as root:
+            self._prepare(root)
+            result, _connection = self._audit(
+                root,
+                self._rows(hashlib.sha256(b'alpha').hexdigest()),
+                {'verify_sha256': True},
+            )
+        self.assertEqual(result['summary']['sha256_mismatch'], 0)
+
+    def test_audit_truncates_listing_and_references(self):
+        from netops.storage import audit
+
+        rows = self._rows('')
+        with tempfile.TemporaryDirectory() as root:
+            self._prepare(root)
+            with mock.patch.object(audit, 'MAX_AUDIT_OBJECTS', 2), \
+                    mock.patch.object(audit, 'MAX_AUDIT_REFERENCES', 2):
+                result, _connection = self._audit(root, rows)
+        self.assertTrue(result['objects_truncated'])
+        self.assertTrue(result['references_truncated'])
+        self.assertEqual(result['summary']['objects'], 2)
+        self.assertEqual(result['summary']['references'], 2)
+
+    def test_audit_rejects_unknown_purpose(self):
+        from netops.storage import audit
+
+        module = self.Module('/tmp')
+        with mock.patch.object(services, '_storage', return_value=module):
+            with self.assertRaisesMessage(LookupError, '不支持的存储用途'):
+                audit.audit_usage('unknown', {})
+
+    def test_audit_permission_mapping(self):
+        self.assertEqual(
+            StorageUsageViewSet.rbac_permissions['audit'],
+            'netops.storage.manage',
+        )
