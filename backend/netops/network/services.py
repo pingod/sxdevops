@@ -53,6 +53,7 @@ ODF_FRAME_UPDATE_FIELDS = (
     'name', 'site_id', 'frame_code', 'vendor', 'model', 'floor', 'room', 'row',
     'rack_id', 'connector_type', 'fiber_mode', 'status', 'remarks',
 )
+ODF_TRAY_FIELDS = ('label', 'fiber_mode', 'connector_type', 'status', 'remarks')
 ODF_PORT_FIELDS = (
     'tray_no', 'port_no', 'status', 'fiber_type', 'connector_type',
     'a_device_id', 'a_device_name', 'a_interface_name', 'a_rack_name',

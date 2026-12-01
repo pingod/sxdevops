@@ -519,3 +519,91 @@ class AuditContextTests(SimpleTestCase):
         context = services.audit_context(self.User())
         self.assertEqual(context['actor_id'], 'tester001')
         self.assertEqual(context['source'], 'sxdevops')
+
+class _TrayCursor:
+    def __init__(self, row):
+        self._row = row
+
+    def fetchone(self):
+        return self._row
+
+
+class _TrayConn:
+    def __init__(self, row=None):
+        self.row = row
+        self.sql = ''
+
+    def execute(self, sql, params=()):
+        self.sql = ' '.join(sql.split())
+        return _TrayCursor(self.row)
+
+
+class OdfTrayOpsTests(SimpleTestCase):
+    def test_route_is_reversible(self):
+        url = reverse(
+            'netops-cmdb-odf-trays',
+            kwargs={'pk': 'frame-1', 'tray_id': 'tray-1'},
+        )
+        self.assertEqual(url, '/api/netops/cmdb-odf/frame-1/trays/tray-1/')
+
+    def test_action_requires_cmdb_manage(self):
+        from netops.network.views import OdfViewSet
+
+        self.assertEqual(
+            OdfViewSet.rbac_permissions['trays'], 'netops.cmdb.manage',
+        )
+
+    def test_payload_filters_unknown_fields_and_trims(self):
+        from netops.network import odf_ops
+
+        payload = odf_ops._payload({
+            'label': '  1 盘 ', 'status': 'active', 'ignored': 'x',
+        })
+        self.assertEqual(payload, {'label': '1 盘', 'status': 'active'})
+
+    def test_payload_rejects_invalid_values(self):
+        from netops.network import odf_ops
+
+        with self.assertRaisesMessage(ValueError, '没有可更新'):
+            odf_ops._payload({})
+        with self.assertRaisesMessage(ValueError, 'fiber_mode'):
+            odf_ops._payload({'fiber_mode': 'OS1'})
+        with self.assertRaisesMessage(ValueError, 'connector_type'):
+            odf_ops._payload({'connector_type': 'RJ45'})
+        with self.assertRaisesMessage(ValueError, 'status'):
+            odf_ops._payload({'status': 'unknown'})
+        with self.assertRaisesMessage(ValueError, '80'):
+            odf_ops._payload({'label': 'x' * 81})
+        with self.assertRaisesMessage(ValueError, '500'):
+            odf_ops._payload({'remarks': 'x' * 501})
+
+    def test_tray_must_exist_and_belong_to_frame(self):
+        from netops.network import odf_ops
+
+        with self.assertRaises(LookupError):
+            odf_ops.update_tray(_TrayConn(None), 'frame-1', 'tray-1', {'label': 'x'})
+        with self.assertRaises(LookupError):
+            odf_ops.update_tray(
+                _TrayConn({'id': 'tray-1', 'frame_id': 'frame-2'}),
+                'frame-1', 'tray-1', {'label': 'x'},
+            )
+
+    def test_update_delegates_to_engine_with_clean_payload(self):
+        from unittest.mock import patch
+
+        from netops.network import odf_ops
+
+        conn = _TrayConn({'id': 'tray-1', 'frame_id': 'frame-1'})
+        with patch(
+            'netops.engine.services.odf_service.update_odf_tray',
+            return_value={'id': 'tray-1', 'label': 'A 盘'},
+        ) as update:
+            result = odf_ops.update_tray(
+                conn, 'frame-1', 'tray-1',
+                {'label': ' A 盘 ', 'fiber_mode': 'OM4', 'remarks': ''},
+            )
+        update.assert_called_once_with(
+            conn, 'tray-1', label='A 盘', fiber_mode='OM4', remarks='',
+        )
+        self.assertEqual(result['label'], 'A 盘')
+        self.assertIn('FROM odf_trays WHERE id = ?', conn.sql)

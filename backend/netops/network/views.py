@@ -14,6 +14,7 @@ from netops.core.views import NetopsConflict, NetopsServiceViewSet, translate_en
 
 from . import cmdb_mapping_service
 from . import locator_ops_service
+from . import odf_ops
 from . import rack_ops_service
 from . import reconciliation_ops_service
 from . import services as helpers
@@ -603,6 +604,7 @@ class OdfViewSet(NetopsServiceViewSet):
         'partial_update': 'netops.cmdb.manage',
         'destroy': 'netops.cmdb.manage',
         'ports': 'netops.cmdb.manage',
+        'trays': 'netops.cmdb.manage',
     }
 
     def list(self, request):
@@ -668,6 +670,29 @@ class OdfViewSet(NetopsServiceViewSet):
                 'odf_service', 'lookup_device_interfaces', conn, device_id,
             )
         return Response({'items': items, 'total': len(items)})
+
+    @action(
+        detail=True, methods=['put', 'patch'],
+        url_path=r'trays/(?P<tray_id>[^/]+)',
+    )
+    def trays(self, request, pk=None, tray_id=None):
+        payload = helpers.payload_fields(request.data, helpers.ODF_TRAY_FIELDS)
+        with engine_connection() as conn:
+            item = _run(odf_ops.update_tray, conn, pk, tray_id, payload)
+        mirror_event(
+            request,
+            action='netops.cmdb.odf.tray.update',
+            title='更新 ODF 熔配盘',
+            summary=f"{pk} 托盘 {item.get('tray_code') or tray_id}",
+            resource_type='odf_tray',
+            resource_id=str(item.get('id') or tray_id),
+            resource_name=str(item.get('label') or item.get('tray_code') or ''),
+            metadata={
+                'fiber_mode': item.get('fiber_mode'),
+                'status': item.get('status'),
+            },
+        )
+        return Response(item)
 
     @action(detail=True, methods=['post'])
     def ports(self, request, pk=None):

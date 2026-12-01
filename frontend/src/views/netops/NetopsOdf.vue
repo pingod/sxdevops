@@ -181,10 +181,20 @@
             <el-table-column prop="label" label="标签" min-width="140" />
             <el-table-column prop="fiber_mode" label="光纤" width="90" />
             <el-table-column prop="connector_type" label="接口" width="110" />
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="trayStatusTag(row.status)">{{ trayStatusLabel(row.status) }}</el-tag>
+              </template>
+            </el-table-column>
             <el-table-column label="占用 / 预留 / 故障" width="170">
               <template #default="{ row }">{{ row.occupied_count || 0 }} / {{ row.reserved_count || 0 }} / {{ row.fault_count || 0 }}</template>
             </el-table-column>
             <el-table-column prop="idle_count" label="空闲" width="80" />
+            <el-table-column v-if="canManage" label="操作" width="90" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click.stop="openTrayDialog(row)">编辑</el-button>
+              </template>
+            </el-table-column>
             <template #empty><el-empty description="暂无托盘" :image-size="70" /></template>
           </el-table>
         </template>
@@ -298,6 +308,41 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="trayDialog.visible" :title="`熔配盘 · ${trayDialog.form.tray_code || ''}`" width="520px">
+      <el-form label-width="100px">
+        <el-form-item label="标签">
+          <el-input v-model="trayDialog.form.label" maxlength="80" placeholder="如 A 区 1 盘" />
+        </el-form-item>
+        <el-form-item label="光纤模式">
+          <el-select v-model="trayDialog.form.fiber_mode" style="width: 100%">
+            <el-option label="OS2" value="OS2" />
+            <el-option label="OM4" value="OM4" />
+            <el-option label="OM3" value="OM3" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="接口类型">
+          <el-select v-model="trayDialog.form.connector_type" style="width: 100%">
+            <el-option v-for="item in CONNECTOR_TYPES" :key="item" :label="item" :value="item" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="状态">
+          <el-select v-model="trayDialog.form.status" style="width: 100%">
+            <el-option label="在用" value="active" />
+            <el-option label="规划" value="planned" />
+            <el-option label="维护" value="maintenance" />
+            <el-option label="退役" value="retired" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="trayDialog.form.remarks" type="textarea" :rows="2" maxlength="500" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="trayDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="trayDialog.saving" @click="saveTray">保存</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="traceDialog.visible" title="ODF 链路追踪" width="960px">
       <div class="trace-toolbar">
         <el-input
@@ -309,6 +354,7 @@
         />
         <el-button type="primary" :loading="traceDialog.loading" @click="runTrace">追踪</el-button>
       </div>
+      <div v-if="traceDialog.items.length" ref="traceGraphRef" class="trace-graph" />
       <el-table v-loading="traceDialog.loading" :data="traceDialog.items" size="small" stripe max-height="460">
         <el-table-column label="配线架 / 端子" min-width="170">
           <template #default="{ row }">
@@ -346,9 +392,10 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Cpu, RefreshRight, Search } from '@element-plus/icons-vue'
+import echarts from '@/lib/echarts'
 import {
   createOdfFrame,
   deleteOdfFrame,
@@ -360,6 +407,7 @@ import {
   listOdfFrames,
   traceOdfLinks,
   updateOdfFrame,
+  updateOdfTray,
   upsertOdfPort,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
@@ -388,6 +436,29 @@ const bindDialog = reactive({
   form: {},
 })
 const traceDialog = reactive({ visible: false, loading: false, keyword: '', items: [] })
+const trayDialog = reactive({ visible: false, saving: false, tray: null, form: {} })
+const traceGraphRef = ref(null)
+let traceChart = null
+
+const CONNECTOR_TYPES = ['LC/UPC', 'LC/APC', 'SC/UPC', 'SC/APC', 'MPO-12', 'MPO-24', 'FC/UPC']
+
+function trayStatusLabel(status) {
+  return {
+    active: '在用',
+    planned: '规划',
+    maintenance: '维护',
+    retired: '退役',
+  }[status] || status || '-'
+}
+
+function trayStatusTag(status) {
+  return {
+    active: 'success',
+    planned: 'info',
+    maintenance: 'warning',
+    retired: 'info',
+  }[status] || 'info'
+}
 
 function errorMessage(error, fallback) {
   return error?.response?.data?.detail || fallback
@@ -551,7 +622,13 @@ async function runTrace() {
   try {
     const data = await traceOdfLinks({ q: keyword, limit: 200 })
     traceDialog.items = data?.items || []
-    if (!traceDialog.items.length) ElMessage.info('未找到匹配的端子链路')
+    if (!traceDialog.items.length) {
+      ElMessage.info('未找到匹配的端子链路')
+      disconnectTraceGraph()
+    } else {
+      await nextTick()
+      renderTraceGraph()
+    }
   } catch (error) {
     ElMessage.error(errorMessage(error, '链路追踪失败'))
   } finally {
@@ -654,6 +731,114 @@ async function openDetail(row) {
   }
 }
 
+function openTrayDialog(tray) {
+  trayDialog.tray = tray
+  trayDialog.form = {
+    tray_code: tray?.tray_code || '',
+    label: tray?.label || '',
+    fiber_mode: tray?.fiber_mode || 'OS2',
+    connector_type: tray?.connector_type || 'LC/UPC',
+    status: tray?.status || 'active',
+    remarks: tray?.remarks || '',
+  }
+  trayDialog.visible = true
+}
+
+async function saveTray() {
+  const frameId = detail.frame?.id
+  const trayId = trayDialog.tray?.id
+  if (!frameId || !trayId) return
+  trayDialog.saving = true
+  try {
+    await updateOdfTray(frameId, trayId, {
+      label: trayDialog.form.label,
+      fiber_mode: trayDialog.form.fiber_mode,
+      connector_type: trayDialog.form.connector_type,
+      status: trayDialog.form.status,
+      remarks: trayDialog.form.remarks,
+    })
+    ElMessage.success('熔配盘已更新')
+    trayDialog.visible = false
+    await openDetail({ id: frameId })
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '更新熔配盘失败'))
+  } finally {
+    trayDialog.saving = false
+  }
+}
+
+function buildTraceGraph(items) {
+  const nodes = new Map()
+  const links = []
+  const addNode = (id, name, category, detail = '') => {
+    if (!nodes.has(id)) nodes.set(id, { id, name: name || '-', category, detail })
+    return id
+  }
+  ;(items || []).forEach((row) => {
+    const portId = `port:${row.id || row.port_code}`
+    addNode(portId, row.port_code || '端子', 1, `${row.frame_name || ''} ${row.cable_tag || ''}`.trim())
+    const aName = [row.a_device_name, row.a_interface_name].filter(Boolean).join(' · ')
+    if (aName || row.a_rack_name) {
+      const aId = `a:${row.a_device_id || aName}`
+      addNode(aId, aName || row.a_rack_name, 0, row.a_rack_name || '')
+      links.push({
+        source: aId,
+        target: portId,
+        label: { show: Boolean(row.cable_tag), formatter: row.cable_tag || '' },
+      })
+    }
+    const zName = row.z_endpoint_type === 'odf'
+      ? (row.z_odf_port_code || row.z_peer_label)
+      : [row.z_device_name, row.z_interface_name].filter(Boolean).join(' · ') || row.z_peer_label
+    if (zName) {
+      const zId = `z:${row.z_device_id || row.z_odf_frame_id || zName}:${row.z_interface_name || ''}`
+      addNode(zId, zName, row.z_endpoint_type === 'odf' ? 1 : 2, row.circuit_id || '')
+      links.push({
+        source: portId,
+        target: zId,
+        label: { show: Boolean(row.cable_tag), formatter: row.cable_tag || '' },
+      })
+    }
+  })
+  return { nodes: [...nodes.values()], links }
+}
+
+function renderTraceGraph() {
+  if (!traceGraphRef.value) return
+  if (!traceChart) traceChart = echarts.init(traceGraphRef.value)
+  const graph = buildTraceGraph(traceDialog.items)
+  traceChart.setOption({
+    tooltip: {
+      formatter: (params) => {
+        if (params.dataType !== 'node') return ''
+        return `${params.data.name}${params.data.detail ? `<br/>${params.data.detail}` : ''}`
+      },
+    },
+    legend: { data: ['设备', 'ODF', '对端'], bottom: 0 },
+    series: [{
+      type: 'graph',
+      layout: 'force',
+      roam: true,
+      draggable: true,
+      categories: [{ name: '设备' }, { name: 'ODF' }, { name: '对端' }],
+      data: graph.nodes,
+      links: graph.links,
+      label: { show: true, position: 'right', fontSize: 11 },
+      edgeSymbol: ['none', 'arrow'],
+      edgeSymbolSize: 8,
+      force: { repulsion: 240, edgeLength: [90, 170] },
+      lineStyle: { color: 'source', curveness: 0.08, width: 1.2 },
+      emphasis: { focus: 'adjacency', lineStyle: { width: 2 } },
+    }],
+  }, true)
+  traceChart.resize()
+}
+
+function disconnectTraceGraph() {
+  traceChart?.dispose()
+  traceChart = null
+}
+
 async function removeFrame(row) {
   try {
     await ElMessageBox.confirm(`确认删除 ODF「${row.name}」？`, '删除 ODF', { type: 'warning' })
@@ -691,6 +876,10 @@ async function removeFrame(row) {
 onMounted(async () => {
   await Promise.all([loadSites(), loadAll()])
 })
+
+onBeforeUnmount(() => {
+  disconnectTraceGraph()
+})
 </script>
 
 <style scoped>
@@ -717,6 +906,12 @@ onMounted(async () => {
 
 .netops-drawer-title {
   margin: 20px 0 12px;
+}
+
+.trace-graph {
+  width: 100%;
+  height: 260px;
+  margin-bottom: 12px;
 }
 
 .netops-port-grid {

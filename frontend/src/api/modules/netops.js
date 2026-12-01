@@ -383,6 +383,7 @@ export const traceOdfLinks = (params = {}) => request.get('/netops/cmdb-odf/trac
 export const listOdfBindableDevices = (params = {}) => request.get('/netops/cmdb-odf/bindable-devices/', { params })
 export const listOdfDeviceInterfaces = (params = {}) => request.get('/netops/cmdb-odf/device-interfaces/', { params })
 export const upsertOdfPort = (id, data) => request.post(`/netops/cmdb-odf/${id}/ports/`, data)
+export const updateOdfTray = (frameId, trayId, data) => request.put(`/netops/cmdb-odf/${frameId}/trays/${trayId}/`, data)
 
 // Wave 5：作业中心
 export const listAutomationJobs = (params = {}) => request.get('/netops/automation/jobs/', { params })
