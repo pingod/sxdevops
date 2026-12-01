@@ -45,6 +45,12 @@
 
       <el-tabs v-model="activeTab" @tab-change="onTabChange">
         <el-tab-pane label="服务目录" name="catalog">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-checkbox v-model="includeInactive" @change="loadCatalog">显示停用目录</el-checkbox>
+              <span class="netops-catalog-hint">停用后不再允许新申请，历史申请不受影响。</span>
+            </div>
+          </div>
           <el-table v-loading="loading.catalog" :data="catalog" stripe>
             <el-table-column label="服务" min-width="240">
               <template #default="{ row }">
@@ -56,6 +62,11 @@
             </el-table-column>
             <el-table-column label="版本" width="80">
               <template #default="{ row }">v{{ row.current_version }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.active ? 'success' : 'info'">{{ row.active ? '启用' : '停用' }}</el-tag>
+              </template>
             </el-table-column>
             <el-table-column label="审批" width="100">
               <template #default="{ row }">
@@ -71,10 +82,14 @@
             <el-table-column label="申请字段" width="100">
               <template #default="{ row }">{{ (row.request_schema?.fields || []).length }} 项</template>
             </el-table-column>
-            <el-table-column label="操作" width="180" fixed="right">
+            <el-table-column label="操作" width="260" fixed="right">
               <template #default="{ row }">
-                <el-button link type="primary" size="small" @click="openRequestDialog(row)">申请</el-button>
+                <el-button v-if="row.active" link type="primary" size="small" @click="openRequestDialog(row)">申请</el-button>
                 <el-button v-if="canManage" link type="primary" size="small" @click="openPublishDialog(row)">发布版本</el-button>
+                <el-button v-if="canManage" link :type="row.active ? 'warning' : 'success'" size="small" @click="toggleCatalogItem(row)">
+                  {{ row.active ? '停用' : '启用' }}
+                </el-button>
+                <el-button v-if="canManage" link type="danger" size="small" @click="removeCatalogItem(row)">删除</el-button>
               </template>
             </el-table-column>
             <template #empty><el-empty description="暂无服务目录项" :image-size="80" /></template>
@@ -309,11 +324,14 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { Files, RefreshRight } from '@element-plus/icons-vue'
 import {
+  activateServiceCatalogItem,
   createServiceCatalogItem,
   createServiceRequest,
+  deactivateServiceCatalogItem,
+  deleteServiceCatalogItem,
   getServiceRequest,
   getTicketSummary,
   listServiceCatalog,
@@ -367,6 +385,7 @@ const activeTab = ref('catalog')
 const loading = reactive({ catalog: false, requests: false })
 const summary = reactive({ service_request: 0 })
 const catalog = ref([])
+const includeInactive = ref(false)
 const groups = ref([])
 const slaPolicies = ref([])
 const requestFilters = reactive({ search: '', status: '', my_todo: false, page: 1, page_size: 20 })
@@ -449,12 +468,56 @@ async function loadSummary() {
 async function loadCatalog() {
   loading.catalog = true
   try {
-    const data = await listServiceCatalog()
+    const data = await listServiceCatalog(includeInactive.value ? { include_inactive: 1 } : {})
     catalog.value = data?.items || []
   } catch (error) {
     ElMessage.error(errorMessage(error, '加载服务目录失败'))
   } finally {
     loading.catalog = false
+  }
+}
+
+async function toggleCatalogItem(row) {
+  try {
+    await ElMessageBox.confirm(
+      row.active
+        ? `停用「${row.name}」后不再允许新申请，历史申请不受影响。`
+        : `启用「${row.name}」后重新允许提交申请。`,
+      row.active ? '停用服务目录' : '启用服务目录',
+      { type: 'warning' },
+    )
+  } catch (error) {
+    return
+  }
+  try {
+    if (row.active) {
+      await deactivateServiceCatalogItem(row.id)
+    } else {
+      await activateServiceCatalogItem(row.id)
+    }
+    ElMessage.success(row.active ? '服务目录已停用' : '服务目录已启用')
+    await loadCatalog()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, row.active ? '停用失败' : '启用失败'))
+  }
+}
+
+async function removeCatalogItem(row) {
+  try {
+    await ElMessageBox.confirm(
+      `删除「${row.name}」后不可恢复；已发布版本或已有历史申请的服务目录只能停用。`,
+      '删除服务目录',
+      { type: 'warning' },
+    )
+  } catch (error) {
+    return
+  }
+  try {
+    await deleteServiceCatalogItem(row.id)
+    ElMessage.success('服务目录已删除')
+    await loadCatalog()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '删除失败'))
   }
 }
 
@@ -700,6 +763,10 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.netops-catalog-hint {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
 .netops-ticket-actions {
   display: flex;
   flex-wrap: wrap;

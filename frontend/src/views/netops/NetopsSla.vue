@@ -119,6 +119,95 @@
             <template #empty><el-empty description="暂无 SLA 策略" :image-size="80" /></template>
           </el-table>
         </el-tab-pane>
+
+        <el-tab-pane label="违约报表" name="breaches">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-select v-model="breachFilters.source_type" clearable placeholder="来源类型" style="width: 130px" @change="resetBreaches">
+                <el-option label="故障工单" value="incident" />
+                <el-option label="服务申请" value="service_request" />
+              </el-select>
+              <el-select v-model="breachFilters.kind" clearable placeholder="时钟类型" style="width: 120px" @change="resetBreaches">
+                <el-option label="响应" value="response" />
+                <el-option label="恢复" value="restore" />
+                <el-option label="履约" value="fulfillment" />
+              </el-select>
+              <el-select v-model="breachFilters.status" clearable placeholder="状态" style="width: 120px" @change="resetBreaches">
+                <el-option v-for="item in slaClockStatuses" :key="item.value" :label="item.label" :value="item.value" />
+              </el-select>
+              <el-date-picker
+                v-model="breachFilters.range"
+                type="daterange"
+                value-format="YYYY-MM-DD"
+                start-placeholder="截止起"
+                end-placeholder="截止止"
+                style="width: 240px"
+                @change="resetBreaches"
+              />
+              <el-button type="primary" :loading="breaches.loading" @click="loadBreaches">查询</el-button>
+            </div>
+            <div class="workbench-toolbar-right">
+              <span class="netops-form-hint">违约通知</span>
+              <el-switch
+                v-model="notification.enabled"
+                :disabled="!canManage || notification.saving"
+                :loading="notification.saving"
+                @change="saveNotificationSettings"
+              />
+            </div>
+          </div>
+          <div class="sla-breach-summary">
+            <span>违约 <strong>{{ breaches.summary.breached || 0 }}</strong></span>
+            <span>计时中 <strong>{{ breaches.summary.running || 0 }}</strong></span>
+            <span>已暂停 <strong>{{ breaches.summary.paused || 0 }}</strong></span>
+            <span>已达标 <strong>{{ breaches.summary.met || 0 }}</strong></span>
+          </div>
+          <el-table v-loading="breaches.loading" :data="breaches.items" stripe>
+            <el-table-column label="工单" min-width="260">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.source_title || '-' }}</span>
+                  <span class="netops-device-sub">{{ row.source_number || row.id }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="来源 / 时钟" width="150">
+              <template #default="{ row }">
+                <span>{{ sourceTypeLabel(row.source_type) }}</span>
+                <span class="netops-device-sub">{{ clockKindLabel(row.kind) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="clockStatusTagType(row.status)">{{ clockStatusLabel(row.status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="策略 / 优先级" width="150">
+              <template #default="{ row }">{{ row.policy_id || '-' }} · {{ row.priority || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="截止时间" min-width="160">
+              <template #default="{ row }">{{ formatTime(row.deadline_at) }}</template>
+            </el-table-column>
+            <el-table-column label="完成时间" min-width="160">
+              <template #default="{ row }">{{ formatTime(row.completed_at) }}</template>
+            </el-table-column>
+            <el-table-column label="预警时间" min-width="160">
+              <template #default="{ row }">{{ formatTime(row.warning_sent_at) }}</template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无 SLA 违约记录" :image-size="80" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination
+              v-model:current-page="breachFilters.page"
+              v-model:page-size="breachFilters.page_size"
+              :total="breaches.total"
+              :page-sizes="[10, 20, 50]"
+              layout="total, sizes, prev, pager, next"
+              @current-change="loadBreaches"
+              @size-change="resetBreaches"
+            />
+          </div>
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -194,8 +283,11 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { RefreshRight, Timer } from '@element-plus/icons-vue'
 import {
+  getTicketSlaNotificationSettings,
+  listTicketSlaBreaches,
   listTicketSlaPolicies,
   listTicketWorkCalendars,
+  saveTicketSlaNotificationSettings,
   saveTicketSlaPolicy,
   saveTicketWorkCalendar,
 } from '@/api/modules/netops'
@@ -222,6 +314,23 @@ const policies = ref([])
 
 const calendarDialog = reactive({ visible: false, saving: false, form: {} })
 const policyDialog = reactive({ visible: false, saving: false, form: {} })
+const slaClockStatuses = [
+  { value: 'breached', label: '已违约' },
+  { value: 'running', label: '计时中' },
+  { value: 'paused', label: '已暂停' },
+  { value: 'met', label: '已达标' },
+  { value: 'stopped', label: '已停止' },
+]
+const breachFilters = reactive({
+  source_type: '',
+  kind: '',
+  status: 'breached',
+  range: [],
+  page: 1,
+  page_size: 20,
+})
+const breaches = reactive({ loading: false, items: [], total: 0, summary: {} })
+const notification = reactive({ enabled: true, saving: false })
 
 const latestPolicies = computed(() => {
   const byId = new Map()
@@ -287,6 +396,72 @@ function scheduleToText(schedule) {
 function errorMessage(error, fallback) {
   return error?.response?.data?.detail || fallback
 }
+function formatTime(value) {
+  if (!value) return '-'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return String(value)
+  return date.toLocaleString('zh-CN', { hour12: false })
+}
+function clockKindLabel(value) {
+  return { response: '响应时钟', restore: '恢复时钟', fulfillment: '履约时钟' }[value] || value || '-'
+}
+function clockStatusLabel(value) {
+  return slaClockStatuses.find((item) => item.value === value)?.label || value || '-'
+}
+function clockStatusTagType(value) {
+  if (value === 'breached') return 'danger'
+  if (value === 'met') return 'success'
+  if (value === 'running') return 'primary'
+  return 'info'
+}
+
+async function loadBreaches() {
+  breaches.loading = true
+  try {
+    const [from, to] = breachFilters.range || []
+    const data = await listTicketSlaBreaches({
+      source_type: breachFilters.source_type || undefined,
+      kind: breachFilters.kind || undefined,
+      status: breachFilters.status || undefined,
+      from: from || undefined,
+      to: to || undefined,
+      page: breachFilters.page,
+      page_size: breachFilters.page_size,
+    })
+    breaches.items = Array.isArray(data?.items) ? data.items : []
+    breaches.total = Number(data?.total || 0)
+    breaches.summary = data?.summary || {}
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载 SLA 违约报表失败'))
+  } finally {
+    breaches.loading = false
+  }
+}
+function resetBreaches() {
+  breachFilters.page = 1
+  loadBreaches()
+}
+async function loadNotificationSettings() {
+  try {
+    const data = await getTicketSlaNotificationSettings()
+    notification.enabled = Boolean(data?.enabled)
+  } catch (error) {
+    // 读取失败时保留默认开启
+  }
+}
+async function saveNotificationSettings(value) {
+  notification.saving = true
+  try {
+    const data = await saveTicketSlaNotificationSettings({ enabled: Boolean(value) })
+    notification.enabled = Boolean(data?.enabled)
+    ElMessage.success(notification.enabled ? 'SLA 违约通知已开启' : 'SLA 违约通知已关闭')
+  } catch (error) {
+    notification.enabled = !value
+    ElMessage.error(errorMessage(error, '保存通知开关失败'))
+  } finally {
+    notification.saving = false
+  }
+}
 
 async function loadAll() {
   loading.value = true
@@ -297,6 +472,7 @@ async function loadAll() {
     ])
     calendars.value = calendarData?.items || []
     policies.value = policyData?.items || []
+    await Promise.all([loadBreaches(), loadNotificationSettings()])
   } catch (error) {
     ElMessage.error(errorMessage(error, '加载 SLA 配置失败'))
   } finally {
@@ -413,6 +589,21 @@ onMounted(loadAll)
 </script>
 
 <style scoped>
+.sla-breach-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  padding: 8px 2px 12px;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+
+.sla-breach-summary strong {
+  color: var(--el-text-color-primary);
+  font-size: 15px;
+  margin-left: 4px;
+}
+
 .netops-form-hint {
   margin-left: 10px;
   color: var(--el-text-color-secondary);

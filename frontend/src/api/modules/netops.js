@@ -452,12 +452,16 @@ export const updateTicketAssignmentGroup = (id, data) => request.put(`/netops/ti
 export const deleteTicketAssignmentGroup = (id) => request.delete(`/netops/ticket-assignment-groups/${id}/`)
 export const listTicketGroupMembers = (id) => request.get(`/netops/ticket-assignment-groups/${id}/members/`)
 export const addTicketGroupMember = (id, data) => request.post(`/netops/ticket-assignment-groups/${id}/members/`, data)
+export const searchTicketUsers = (params = {}) => request.get('/netops/ticket-assignment-groups/users/', { params })
 export const removeTicketGroupMember = (id, userId) => request.delete(`/netops/ticket-assignment-groups/${id}/members/${userId}/`)
 
 export const listServiceCatalog = (params = {}) => request.get('/netops/service-catalog/', { params })
 export const getServiceCatalogItem = (id) => request.get(`/netops/service-catalog/${id}/`)
 export const createServiceCatalogItem = (data) => request.post('/netops/service-catalog/', data)
 export const publishServiceCatalogVersion = (id, data) => request.post(`/netops/service-catalog/${id}/versions/`, data)
+export const deactivateServiceCatalogItem = (id) => request.post(`/netops/service-catalog/${id}/deactivate/`)
+export const activateServiceCatalogItem = (id) => request.post(`/netops/service-catalog/${id}/activate/`)
+export const deleteServiceCatalogItem = (id) => request.delete(`/netops/service-catalog/${id}/`)
 
 export const listServiceRequests = (params = {}) => request.get('/netops/service-requests/', { params })
 export const getServiceRequest = (id) => request.get(`/netops/service-requests/${id}/`)
@@ -469,6 +473,9 @@ export const listTicketWorkCalendars = () => request.get('/netops/ticket-sla/wor
 export const saveTicketWorkCalendar = (data) => request.post('/netops/ticket-sla/work-calendars/', data)
 export const listTicketSlaPolicies = () => request.get('/netops/ticket-sla/policies/')
 export const saveTicketSlaPolicy = (data) => request.post('/netops/ticket-sla/policies/', data)
+export const listTicketSlaBreaches = (params = {}) => request.get('/netops/ticket-sla/breaches/', { params })
+export const getTicketSlaNotificationSettings = () => request.get('/netops/ticket-sla/notification-settings/')
+export const saveTicketSlaNotificationSettings = (data) => request.post('/netops/ticket-sla/notification-settings/', data)
 
 // ── Wave 7 PAM 会话审计与访问申请 ──
 export const listPamSessions = (params = {}) => request.get('/netops/pam/sessions/', { params })

@@ -101,6 +101,26 @@ class TicketRouteTests(SimpleTestCase):
             reverse('netops-ticket-sla-policies'),
             '/api/netops/ticket-sla/policies/',
         )
+        self.assertEqual(
+            reverse('netops-ticket-group-users'),
+            '/api/netops/ticket-assignment-groups/users/',
+        )
+        self.assertEqual(
+            reverse('netops-service-catalog-deactivate', kwargs={'pk': 'c1'}),
+            '/api/netops/service-catalog/c1/deactivate/',
+        )
+        self.assertEqual(
+            reverse('netops-service-catalog-activate', kwargs={'pk': 'c1'}),
+            '/api/netops/service-catalog/c1/activate/',
+        )
+        self.assertEqual(
+            reverse('netops-ticket-sla-breaches'),
+            '/api/netops/ticket-sla/breaches/',
+        )
+        self.assertEqual(
+            reverse('netops-ticket-sla-notification-settings'),
+            '/api/netops/ticket-sla/notification-settings/',
+        )
 
 
 class TicketFeatureTests(SimpleTestCase):
@@ -182,6 +202,10 @@ class TicketPermissionTests(SimpleTestCase):
             ('netops.ticket.manage',),
         )
         self.assertEqual(
+            self._codes(AssignmentGroupViewSet, 'users', 'GET'),
+            ('netops.ticket.manage',),
+        )
+        self.assertEqual(
             self._codes(AssignmentGroupViewSet, 'destroy', 'DELETE'),
             ('netops.ticket.manage',),
         )
@@ -193,6 +217,14 @@ class TicketPermissionTests(SimpleTestCase):
         )
         self.assertEqual(
             self._codes(ServiceCatalogViewSet, 'versions', 'POST'),
+            ('netops.service.manage',),
+        )
+        self.assertEqual(
+            self._codes(ServiceCatalogViewSet, 'deactivate', 'POST'),
+            ('netops.service.manage',),
+        )
+        self.assertEqual(
+            self._codes(ServiceCatalogViewSet, 'destroy', 'DELETE'),
             ('netops.service.manage',),
         )
 
@@ -239,6 +271,18 @@ class TicketPermissionTests(SimpleTestCase):
         )
         self.assertEqual(
             self._codes(SlaConfigViewSet, 'policies', 'POST'),
+            ('netops.sla.manage',),
+        )
+        self.assertEqual(
+            self._codes(SlaConfigViewSet, 'breaches', 'GET'),
+            ('netops.sla.view',),
+        )
+        self.assertEqual(
+            self._codes(SlaConfigViewSet, 'notification_settings', 'GET'),
+            ('netops.sla.view',),
+        )
+        self.assertEqual(
+            self._codes(SlaConfigViewSet, 'notification_settings', 'POST'),
             ('netops.sla.manage',),
         )
 
@@ -314,6 +358,21 @@ class TicketPayloadTests(SimpleTestCase):
     def test_member_addition_requires_user_id(self):
         with self.assertRaisesMessage(ValueError, '请选择成员'):
             services.add_assignment_group_member('g1', {}, '')
+        with self.assertRaisesMessage(ValueError, '请选择成员'):
+            services.resolve_netops_user_id('')
+
+    def test_sla_breach_filters_are_validated(self):
+        with self.assertRaisesMessage(ValueError, 'SLA 来源类型无效'):
+            services.list_sla_breaches({}, source_type='weird')
+        with self.assertRaisesMessage(ValueError, 'SLA 时钟类型无效'):
+            services.list_sla_breaches({}, kind='weird')
+        with self.assertRaisesMessage(ValueError, 'SLA 状态无效'):
+            services.list_sla_breaches({}, status='weird')
+
+    def test_notification_setting_defaults_to_enabled(self):
+        self.assertTrue(services._as_bool(None, True))
+        self.assertTrue(services._as_bool('enabled', False))
+        self.assertFalse(services._as_bool('off', True))
 
     def test_link_change_order_requires_number(self):
         with self.assertRaisesMessage(ValueError, '请填写变更单编号'):

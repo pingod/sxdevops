@@ -314,8 +314,24 @@
     <el-dialog v-model="membersDialog.visible" :title="`责任组成员 · ${membersDialog.group?.name || ''}`" width="560px">
       <div class="workbench-toolbar release-filter-bar">
         <div class="workbench-toolbar-left">
-          <el-input v-model="membersDialog.userId" placeholder="用户 ID，如 sx-zhangsan" style="width: 240px" />
-          <el-button type="primary" :loading="membersDialog.saving" @click="addMember">添加成员</el-button>
+          <el-select
+            v-model="membersDialog.userId"
+            filterable
+            remote
+            clearable
+            :remote-method="searchUsers"
+            :loading="membersDialog.searching"
+            placeholder="搜索用户名或姓名"
+            style="width: 260px"
+          >
+            <el-option
+              v-for="user in membersDialog.userOptions"
+              :key="user.id"
+              :label="user.display_name && user.display_name !== user.username ? `${user.username} · ${user.display_name}` : user.username"
+              :value="user.user_id"
+            />
+          </el-select>
+          <el-button type="primary" :loading="membersDialog.saving" :disabled="!membersDialog.userId" @click="addMember">添加成员</el-button>
         </div>
       </div>
       <el-table v-loading="membersDialog.loading" :data="membersDialog.items" size="small" stripe>
@@ -359,6 +375,7 @@ import {
   performIncidentTicketAction,
   performServiceRequestAction,
   removeTicketGroupMember,
+  searchTicketUsers,
   updateTicketAssignmentGroup,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
@@ -425,7 +442,16 @@ const detail = reactive({ visible: false, loading: false, kind: '', ticket: null
 const actionDialog = reactive({ visible: false, saving: false, action: '', source: '', form: {} })
 const incidentDialog = reactive({ visible: false, saving: false, incidentId: '' })
 const groupDialog = reactive({ visible: false, saving: false, form: { id: '', name: '', description: '' } })
-const membersDialog = reactive({ visible: false, loading: false, saving: false, group: null, items: [], userId: '' })
+const membersDialog = reactive({
+  visible: false,
+  loading: false,
+  saving: false,
+  searching: false,
+  group: null,
+  items: [],
+  userId: '',
+  userOptions: [],
+})
 
 const detailTitle = computed(() => {
   if (!detail.ticket) return '工单详情'
@@ -738,8 +764,20 @@ async function removeGroup(row) {
 async function openMembers(row) {
   membersDialog.group = row
   membersDialog.userId = ''
+  membersDialog.userOptions = []
   membersDialog.visible = true
-  await loadMembers()
+  await Promise.all([loadMembers(), searchUsers('')])
+}
+async function searchUsers(keyword) {
+  membersDialog.searching = true
+  try {
+    const data = await searchTicketUsers({ q: String(keyword || '').trim() })
+    membersDialog.userOptions = Array.isArray(data?.items) ? data.items : []
+  } catch (error) {
+    membersDialog.userOptions = []
+  } finally {
+    membersDialog.searching = false
+  }
 }
 async function loadMembers() {
   if (!membersDialog.group) return
@@ -754,9 +792,9 @@ async function loadMembers() {
   }
 }
 async function addMember() {
-  const userId = membersDialog.userId.trim()
+  const userId = String(membersDialog.userId || '').trim()
   if (!userId) {
-    ElMessage.warning('请填写用户 ID')
+    ElMessage.warning('请选择成员')
     return
   }
   membersDialog.saving = true

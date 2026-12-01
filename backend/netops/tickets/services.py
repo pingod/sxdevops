@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import uuid
 from datetime import date, timedelta
 
 from netops.core.db import engine_connection
@@ -79,6 +80,12 @@ def _as_bool(value, default=False):
     if isinstance(value, (int, float)):
         return bool(value)
     return str(value).strip().lower() in {'1', 'true', 'yes', 'on', 'enabled'}
+
+
+def _tenant(user):
+    from netops.engine.core.tenant_policy import tenant_id_for_write
+
+    return tenant_id_for_write(user=user)
 
 
 def _service():
@@ -268,10 +275,59 @@ def list_assignment_group_members(group_id, user):
     return {'items': items, 'total': len(items)}
 
 
-def add_assignment_group_member(group_id, user, user_id):
-    user_id = str(user_id or '').strip()
-    if not user_id:
+def resolve_netops_user_id(user_id):
+    """把 Django 用户主键、用户名或 sx- 前缀 ID 解析为 nexora 用户 ID。"""
+    raw = str(user_id or '').strip()
+    if not raw:
         raise ValueError('请选择成员')
+    from django.contrib.auth import get_user_model
+
+    model = get_user_model()
+    django_user = None
+    if raw.isdigit():
+        django_user = model.objects.filter(pk=int(raw)).first()
+    if django_user is None:
+        username = raw[3:] if raw.startswith('sx-') else raw
+        django_user = model.objects.filter(username=username).first()
+    if django_user is not None:
+        from netops.core.users import sync_netops_user
+
+        return sync_netops_user(django_user)
+    return raw
+
+
+def list_ticket_users(keyword='', limit=50):
+    """从 Django 用户表列出可加入责任组的成员。"""
+    from django.contrib.auth import get_user_model
+    from django.db.models import Q
+
+    from netops.core.users import netops_user_id
+
+    model = get_user_model()
+    queryset = model.objects.filter(is_active=True)
+    keyword = str(keyword or '').strip()
+    if keyword:
+        queryset = queryset.filter(
+            Q(username__icontains=keyword)
+            | Q(first_name__icontains=keyword)
+            | Q(last_name__icontains=keyword)
+            | Q(email__icontains=keyword)
+        )
+    items = []
+    for user in queryset.order_by('username')[: max(1, min(int(limit or 50), 100))]:
+        display_name = (user.get_full_name() or '').strip() or user.username
+        items.append({
+            'id': str(user.pk),
+            'user_id': netops_user_id(user.get_username()),
+            'username': user.get_username(),
+            'display_name': display_name,
+            'email': user.email or '',
+        })
+    return {'items': items, 'total': len(items)}
+
+
+def add_assignment_group_member(group_id, user, user_id):
+    user_id = resolve_netops_user_id(user_id)
     with engine_connection() as conn:
         try:
             result = _incidents().add_assignment_group_member(conn, group_id, user, user_id)
@@ -299,10 +355,70 @@ def remove_assignment_group_member(group_id, user, user_id):
 
 def list_service_catalog(user, *, include_inactive=False):
     with engine_connection() as conn:
+        if include_inactive:
+            # 引擎只允许 Administrator 查看停用项；管理页由 Django 权限控制，
+            # 这里逐项读取以保留停用目录的版本信息。
+            rows = conn.execute(
+                '''SELECT id FROM service_catalog_items
+                    WHERE tenant_id = ? ORDER BY name, item_key''',
+                (_tenant(user),),
+            ).fetchall()
+            items = [
+                _service().get_service_catalog_item(
+                    conn, str(row['id']), user, include_inactive=True,
+                )
+                for row in rows
+            ]
+            return {'items': items, 'total': len(items)}
         items = _service().list_service_catalog(
-            conn, user, include_inactive=bool(include_inactive)
+            conn, user, include_inactive=False
         )
     return {'items': items, 'total': len(items)}
+
+
+def set_catalog_item_active(item_id, user, active):
+    with engine_connection() as conn:
+        row = conn.execute(
+            '''SELECT id FROM service_catalog_items
+                WHERE id = ? AND tenant_id = ?''',
+            (item_id, _tenant(user)),
+        ).fetchone()
+        if not row:
+            raise LookupError('服务目录项不存在')
+        conn.execute(
+            'UPDATE service_catalog_items SET active = ?, updated_at = now() WHERE id = ?',
+            (bool(active), item_id),
+        )
+        conn.commit()
+        return _service().get_service_catalog_item(
+            conn, item_id, user, include_inactive=True,
+        )
+
+
+def delete_catalog_item(item_id, user):
+    with engine_connection() as conn:
+        row = conn.execute(
+            '''SELECT id FROM service_catalog_items
+                WHERE id = ? AND tenant_id = ?''',
+            (item_id, _tenant(user)),
+        ).fetchone()
+        if not row:
+            raise LookupError('服务目录项不存在')
+        versions = conn.execute(
+            'SELECT COUNT(*) AS total FROM service_catalog_versions WHERE catalog_item_id = ?',
+            (item_id,),
+        ).fetchone()['total']
+        if versions:
+            raise ValueError('已发布过版本的服务目录不能删除，请改为停用')
+        requests = conn.execute(
+            'SELECT COUNT(*) AS total FROM service_requests WHERE catalog_item_id = ?',
+            (item_id,),
+        ).fetchone()['total']
+        if requests:
+            raise ValueError('已有历史服务申请，不能删除；请改为停用')
+        conn.execute('DELETE FROM service_catalog_items WHERE id = ?', (item_id,))
+        conn.commit()
+    return {'id': item_id, 'deleted': True}
 
 
 def get_catalog_item(item_id, user, *, include_inactive=True):
@@ -491,6 +607,199 @@ def list_sla_policies(user):
     with engine_connection() as conn:
         items = _service().list_sla_policies(conn, user)
     return {'items': items, 'total': len(items)}
+
+
+SLA_CLOCK_STATUSES = ('running', 'paused', 'met', 'breached', 'stopped')
+
+
+def _iso_value(value):
+    if value is None:
+        return ''
+    if hasattr(value, 'isoformat'):
+        return value.isoformat()
+    return str(value)
+
+
+def get_sla_notification_settings():
+    with engine_connection() as conn:
+        row = conn.execute(
+            "SELECT enabled, updated_by, updated_at "
+            "FROM netops_sla_notification_settings WHERE id = 'default'"
+        ).fetchone()
+    if not row:
+        return {'enabled': True, 'updated_by': '', 'updated_at': ''}
+    return {
+        'enabled': bool(row['enabled']),
+        'updated_by': str(row['updated_by'] or ''),
+        'updated_at': _iso_value(row['updated_at']),
+    }
+
+
+def update_sla_notification_settings(user, data):
+    enabled = _as_bool((data or {}).get('enabled'), True)
+    username = str(user.get('username') or '')
+    with engine_connection() as conn:
+        conn.execute(
+            '''INSERT INTO netops_sla_notification_settings
+                   (id, enabled, updated_by, updated_at)
+               VALUES ('default', ?, ?, now())
+               ON CONFLICT (id) DO UPDATE
+                   SET enabled = EXCLUDED.enabled,
+                       updated_by = EXCLUDED.updated_by,
+                       updated_at = now()''',
+            (enabled, username),
+        )
+        conn.commit()
+    return get_sla_notification_settings()
+
+
+def list_sla_breaches(user, *, page=1, page_size=20, source_type='', kind='',
+                      status='breached', from_date='', to_date=''):
+    source_type = str(source_type or '').strip()
+    kind = str(kind or '').strip()
+    status = str(status or '').strip()
+    if source_type and source_type not in SLA_SOURCE_TYPES:
+        raise ValueError('SLA 来源类型无效')
+    if kind and kind not in {'response', 'restore', 'fulfillment'}:
+        raise ValueError('SLA 时钟类型无效')
+    if status and status not in SLA_CLOCK_STATUSES:
+        raise ValueError('SLA 状态无效')
+    page = _int_value(page, 1, minimum=1)
+    page_size = _int_value(page_size, 20, minimum=1, maximum=200)
+    clauses = ['clock.tenant_id = ?']
+    params = [_tenant(user)]
+    if source_type:
+        clauses.append('clock.source_type = ?')
+        params.append(source_type)
+    if kind:
+        clauses.append('clock.kind = ?')
+        params.append(kind)
+    if status:
+        clauses.append('clock.status = ?')
+        params.append(status)
+    if from_date:
+        clauses.append('clock.deadline_at >= ?::date')
+        params.append(_date_value(from_date, date.today()).isoformat())
+    if to_date:
+        clauses.append('clock.deadline_at < (?::date + INTERVAL \'1 day\')')
+        params.append(_date_value(to_date, date.today()).isoformat())
+    where = ' AND '.join(clauses)
+    base = f'''
+        FROM ticket_sla_clocks clock
+        JOIN ticket_sla_policy_versions policy ON policy.id = clock.policy_version_id
+        LEFT JOIN incident_tickets incident ON incident.id = clock.incident_ticket_id
+        LEFT JOIN service_requests request ON request.id = clock.service_request_id
+       WHERE {where}
+    '''
+    with engine_connection() as conn:
+        total = conn.execute(
+            f'SELECT COUNT(*) AS total {base}', tuple(params),
+        ).fetchone()['total']
+        rows = conn.execute(
+            f'''
+            SELECT clock.id, clock.source_type, clock.kind, clock.status,
+                   clock.started_at, clock.deadline_at, clock.completed_at,
+                   clock.warning_sent_at, clock.updated_at,
+                   policy.policy_id, policy.priority, policy.version AS policy_version,
+                   COALESCE(incident.ticket_number, request.request_number) AS source_number,
+                   COALESCE(incident.title, request.title) AS source_title,
+                   COALESCE(incident.status, request.status) AS source_status
+            {base}
+            ORDER BY clock.deadline_at DESC, clock.id
+            LIMIT ? OFFSET ?
+            ''',
+            tuple(params) + (page_size, (page - 1) * page_size),
+        ).fetchall()
+        summary_rows = conn.execute(
+            '''SELECT status, COUNT(*) AS total
+                 FROM ticket_sla_clocks
+                WHERE tenant_id = ?
+                GROUP BY status''',
+            (_tenant(user),),
+        ).fetchall()
+    summary = {clock_status: 0 for clock_status in SLA_CLOCK_STATUSES}
+    for row in summary_rows:
+        summary[str(row['status'])] = int(row['total'] or 0)
+    items = []
+    for row in rows:
+        item = dict(row)
+        for field in ('started_at', 'deadline_at', 'completed_at',
+                      'warning_sent_at', 'updated_at'):
+            item[field] = _iso_value(item.get(field))
+        items.append(item)
+    return {
+        'items': items,
+        'total': int(total or 0),
+        'page': page,
+        'page_size': page_size,
+        'summary': summary,
+    }
+
+
+def run_sla_sweep(limit=100):
+    """评估 SLA 时钟并投递违约通知；通知开关关闭时只更新状态。"""
+    from netops.engine.services import notification_service, service_request_service
+
+    settings_payload = get_sla_notification_settings()
+    worker_id = ''
+    with engine_connection() as conn:
+        evaluated = service_request_service.evaluate_due_sla_clocks(
+            conn, limit=max(1, min(int(limit or 100), 500)),
+        )
+        conn.commit()
+        if not settings_payload.get('enabled'):
+            return {
+                'enabled': False, 'evaluated': evaluated,
+                'claimed': 0, 'sent': 0, 'failed': 0, 'suppressed': 0,
+            }
+        if not notification_service.automatic_notifications_enabled():
+            return {
+                'enabled': True, 'evaluated': evaluated,
+                'claimed': 0, 'sent': 0, 'failed': 0, 'suppressed': 0,
+            }
+        worker_id = str(uuid.uuid4())
+        rows = service_request_service.claim_ticket_notifications(
+            conn, limit=max(1, min(int(limit or 100), 100)), worker_id=worker_id,
+        )
+        conn.commit()
+    counts = {
+        'enabled': True, 'evaluated': evaluated, 'claimed': len(rows),
+        'sent': 0, 'failed': 0, 'suppressed': 0,
+    }
+    for row in rows:
+        payload = service_request_service.ticket_notification_delivery_payload(row)
+        with engine_connection() as conn:
+            try:
+                results = notification_service.dispatch_to_user_ids(
+                    payload, [str(row['recipient_user_id'])], str(row['tenant_id']),
+                    raise_on_error=True,
+                )
+                failures = [item for item in results if not item.get('success', False)]
+                if not results or failures:
+                    error = str(failures[0].get('error') or 'delivery_unavailable') if failures else 'delivery_unavailable'
+                    service_request_service.finish_ticket_notification(
+                        conn, delivery_id=row['id'], worker_id=worker_id,
+                        success=False, error_code=error,
+                    )
+                    counts['failed'] += 1
+                else:
+                    service_request_service.finish_ticket_notification(
+                        conn, delivery_id=row['id'], worker_id=worker_id, success=True,
+                    )
+                    counts['sent'] += 1
+                conn.commit()
+            except Exception as exc:  # noqa: BLE001 - 单条投递失败不影响其余
+                conn.rollback()
+                counts['failed'] += 1
+                try:
+                    service_request_service.finish_ticket_notification(
+                        conn, delivery_id=row['id'], worker_id=worker_id,
+                        success=False, error_code=type(exc).__name__,
+                    )
+                    conn.commit()
+                except Exception:  # noqa: BLE001
+                    conn.rollback()
+    return counts
 
 
 def create_or_version_sla_policy(user, data):

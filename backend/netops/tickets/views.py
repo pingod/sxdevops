@@ -180,6 +180,7 @@ class AssignmentGroupViewSet(NetopsServiceViewSet):
         'partial_update': 'netops.ticket.manage',
         'destroy': 'netops.ticket.manage',
         'member_detail': 'netops.ticket.manage',
+        'users': 'netops.ticket.manage',
     }
 
     def list(self, request):
@@ -237,6 +238,15 @@ class AssignmentGroupViewSet(NetopsServiceViewSet):
         )
         return Response(payload)
 
+    @action(detail=False, methods=['get'], url_path='users')
+    def users(self, request):
+        payload = _run(
+            services.list_ticket_users,
+            request.query_params.get('q') or request.query_params.get('search') or '',
+            limit=request.query_params.get('limit') or 50,
+        )
+        return Response(payload)
+
     @action(detail=True, methods=['get', 'post'], url_path='members')
     def members(self, request, pk=None):
         if request.method == 'GET':
@@ -290,6 +300,9 @@ class ServiceCatalogViewSet(NetopsServiceViewSet):
         'retrieve': 'netops.service.view',
         'create': 'netops.service.manage',
         'versions': 'netops.service.manage',
+        'deactivate': 'netops.service.manage',
+        'activate': 'netops.service.manage',
+        'destroy': 'netops.service.manage',
     }
 
     def list(self, request):
@@ -342,6 +355,49 @@ class ServiceCatalogViewSet(NetopsServiceViewSet):
             resource_name=_summary_text(payload, 'name'),
         )
         return Response(payload, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'], url_path='deactivate')
+    def deactivate(self, request, pk=None):
+        payload = _run(
+            services.set_catalog_item_active, pk, self.netops_user(), False,
+        )
+        mirror_event(
+            request=request,
+            action='service.catalog.deactivate',
+            title=f'停用服务目录项 {_summary_text(payload, "name") or pk}',
+            resource_type='netops_service_catalog',
+            resource_id=pk,
+            resource_name=_summary_text(payload, 'name'),
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['post'], url_path='activate')
+    def activate(self, request, pk=None):
+        payload = _run(
+            services.set_catalog_item_active, pk, self.netops_user(), True,
+        )
+        mirror_event(
+            request=request,
+            action='service.catalog.activate',
+            title=f'启用服务目录项 {_summary_text(payload, "name") or pk}',
+            resource_type='netops_service_catalog',
+            resource_id=pk,
+            resource_name=_summary_text(payload, 'name'),
+        )
+        return Response(payload)
+
+    def destroy(self, request, pk=None):
+        payload = _run(
+            services.delete_catalog_item, pk, self.netops_user(),
+        )
+        mirror_event(
+            request=request,
+            action='service.catalog.delete',
+            title=f'删除服务目录项 {pk}',
+            resource_type='netops_service_catalog',
+            resource_id=pk,
+        )
+        return Response(payload)
 
 
 class ServiceRequestViewSet(NetopsServiceViewSet):
@@ -461,12 +517,14 @@ class SlaConfigViewSet(NetopsServiceViewSet):
     rbac_permissions = {
         'work_calendars': 'netops.sla.view',
         'policies': 'netops.sla.view',
+        'breaches': 'netops.sla.view',
+        'notification_settings': 'netops.sla.view',
     }
 
     def get_permissions(self):
         action_name = getattr(self, 'action', None)
         method = getattr(self.request, 'method', 'GET')
-        if action_name in {'work_calendars', 'policies'} and method == 'POST':
+        if action_name in {'work_calendars', 'policies', 'notification_settings'} and method == 'POST':
             return [IsAuthenticated(), build_rbac_permission('netops.sla.manage')()]
         return super().get_permissions()
 
@@ -510,3 +568,37 @@ class SlaConfigViewSet(NetopsServiceViewSet):
             resource_name=_summary_text(payload, 'name'),
         )
         return Response(payload, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=['get'], url_path='breaches')
+    def breaches(self, request):
+        page, page_size = _paged(request, default_size=20)
+        payload = _run(
+            services.list_sla_breaches,
+            self.netops_user(),
+            page=page,
+            page_size=page_size,
+            source_type=request.query_params.get('source_type') or '',
+            kind=request.query_params.get('kind') or '',
+            status=request.query_params.get('status', 'breached'),
+            from_date=request.query_params.get('from') or '',
+            to_date=request.query_params.get('to') or '',
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['get', 'post'], url_path='notification-settings')
+    def notification_settings(self, request):
+        if request.method == 'GET':
+            return Response(_run(services.get_sla_notification_settings))
+        payload = _run(
+            services.update_sla_notification_settings,
+            self.netops_user(),
+            request.data or {},
+        )
+        mirror_event(
+            request=request,
+            action='sla.notification_settings.save',
+            title=f"SLA 违约通知{'开启' if payload.get('enabled') else '关闭'}",
+            resource_type='netops_sla_settings',
+            resource_id='default',
+        )
+        return Response(payload)

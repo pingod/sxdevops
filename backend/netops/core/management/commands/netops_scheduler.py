@@ -76,6 +76,21 @@ class Command(BaseCommand):
             misfire_grace_time=3600,
         )
 
+    def _register_sla_sweep(self, scheduler):
+        """每分钟评估 SLA 时钟，并按通知开关投递违约/临期通知。"""
+        from netops.tickets.sla import sweep
+
+        scheduler.add_job(
+            sweep,
+            'interval',
+            minutes=1,
+            id='netops_sla_sweep',
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=120,
+        )
+
     def _register_rotation_sweep(self, scheduler):
         """每分钟检查一次凭据轮换计划，命中 schedule_hour/minute 时执行扫描。"""
         from netops.inventory.rotation import run_scheduled_rotation
@@ -99,6 +114,7 @@ class Command(BaseCommand):
         self._register_inspection_master(scheduler)
         self._register_rotation_sweep(scheduler)
         self._register_capacity_snapshot(scheduler)
+        self._register_sla_sweep(scheduler)
         job_count = len(scheduler.get_jobs())
         self.stdout.write(f'netops scheduler 同步完成，任务数: {job_count}')
         if once:
