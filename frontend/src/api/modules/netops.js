@@ -591,6 +591,7 @@ export const testStorageProvider = (data) => request.post('/netops/storage/provi
 export const testSavedStorageProvider = (id) => request.post(`/netops/storage/providers/${id}/test/`)
 export const listStorageUsages = () => request.get('/netops/storage/usages/')
 export const updateStorageUsage = (purpose, data) => request.put(`/netops/storage/usages/${purpose}/`, data)
+export const bulkUpdateStorageUsages = (data) => request.post('/netops/storage/usages/bulk/', data)
 export const testStorageUsage = (purpose, data) => request.post(`/netops/storage/usages/${purpose}/test/`, data)
 export const uploadStorageObject = (formData) => request.post('/netops/storage/upload/', formData, { headers: { 'Content-Type': 'multipart/form-data' } })
 export const deleteStorageObject = (data) => request.post('/netops/storage/objects/delete/', data)

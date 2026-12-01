@@ -717,6 +717,141 @@ def save_usage(purpose, data):
         raise StorageUnavailable('存储用途配置不可用') from exc
 
 
+def _flag(value, default=False):
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {'1', 'true', 'yes', 'on'}
+
+
+def _bulk_entries(module, data):
+    data = data if isinstance(data, dict) else {}
+    common = {
+        'provider_mode': data.get('provider_mode'),
+        'provider_id': data.get('provider_id'),
+        'bucket_override': data.get('bucket_override'),
+        'key_prefix': data.get('key_prefix'),
+    }
+    raw_items = data.get('items')
+    entries = []
+    if raw_items is not None:
+        if not isinstance(raw_items, list) or not raw_items:
+            raise ValueError('items 必须是非空数组')
+        for entry in raw_items:
+            if not isinstance(entry, dict):
+                raise ValueError('items 的每一项必须是对象')
+            purpose = entry.get('purpose')
+            entries.append(_usage_values(module, purpose, {**common, **entry}))
+    else:
+        purposes = data.get('purposes')
+        if not isinstance(purposes, list) or not purposes:
+            raise ValueError('purposes 必须是非空数组')
+        for purpose in purposes:
+            entries.append(_usage_values(module, purpose, common))
+    if len(entries) > 10:
+        raise ValueError('单次最多切换 10 个用途')
+    seen = set()
+    for purpose, _values in entries:
+        if purpose in seen:
+            raise ValueError(f'用途重复：{purpose}')
+        seen.add(purpose)
+    return entries
+
+
+def bulk_save_usages(data, user=None):
+    """批量切换用途路由；可选在切换后按用途创建对象迁移任务。"""
+    from . import migrations
+
+    module = _storage()
+    data = data if isinstance(data, dict) else {}
+    entries = _bulk_entries(module, data)
+    with_migration = _flag(data.get('migrate'))
+    overwrite = _flag(data.get('overwrite'))
+    verify = _flag(data.get('verify'), True)
+
+    previous = {}
+    if with_migration:
+        for purpose, _values in entries:
+            try:
+                binding, profile = module.resolve_storage_usage(purpose)
+                old_id = profile.id or (
+                    BUILTIN_PROVIDER_ID if profile.source == 'environment' else ''
+                )
+                previous[purpose] = {
+                    'provider_id': old_id,
+                    'bucket': binding.bucket_override or profile.bucket,
+                    'key_prefix': binding.key_prefix,
+                }
+            except Exception:  # noqa: BLE001 - 旧路由不可解析时不阻断切换
+                previous[purpose] = None
+
+    with engine_connection() as conn:
+        try:
+            for purpose, values in entries:
+                result = conn.execute(
+                    """UPDATE storage_usage_bindings
+                          SET provider_mode = ?, provider_id = ?, bucket_override = ?,
+                              key_prefix = ?, updated_at = ?
+                        WHERE purpose = ?""",
+                    (
+                        values['provider_mode'], values['provider_id'],
+                        values['bucket_override'], values['key_prefix'],
+                        _now_iso(), purpose,
+                    ),
+                )
+                if result.rowcount == 0:
+                    raise LookupError(f'存储用途不存在：{purpose}')
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+    items = []
+    created = 0
+    for purpose, values in entries:
+        item = {
+            'purpose': purpose,
+            'usage': _usage_item(module, purpose),
+            'migration': None,
+            'error': '',
+        }
+        if with_migration:
+            try:
+                new_profile = _usage_profile(
+                    module, values['provider_mode'], values['provider_id'],
+                )
+                old = previous.get(purpose)
+                new_id = new_profile.id or (
+                    BUILTIN_PROVIDER_ID if new_profile.source == 'environment' else ''
+                )
+                if not old:
+                    item['skipped_reason'] = '旧路由不可解析，未创建迁移任务'
+                elif not old['provider_id'] or not new_id or old['provider_id'] == new_id:
+                    item['skipped_reason'] = '新旧 Provider 相同，无需迁移'
+                else:
+                    item['migration'] = migrations.create_migration(user, {
+                        'name': f"用途迁移 · {USAGE_LABELS.get(purpose, purpose)}",
+                        'source_provider_id': old['provider_id'],
+                        'target_provider_id': new_id,
+                        'source_bucket': old['bucket'],
+                        'target_bucket': values['bucket_override'] or new_profile.bucket,
+                        'prefix': old['key_prefix'],
+                        'target_prefix': values['key_prefix'],
+                        'overwrite': overwrite,
+                        'verify': verify,
+                    })
+                    created += 1
+            except Exception as exc:  # noqa: BLE001 - 切换成功但迁移任务创建失败
+                item['error'] = str(exc) or '创建迁移任务失败'
+        items.append(item)
+    return {
+        'items': items,
+        'updated': len(entries),
+        'migrations_created': created,
+    }
+
+
 def test_usage(purpose, data):
     module = _storage()
     purpose, values = _usage_values(module, purpose, data)

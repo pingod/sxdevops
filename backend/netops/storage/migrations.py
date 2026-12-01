@@ -59,6 +59,13 @@ def _prefix(value):
     return normalized
 
 
+def _bucket(value):
+    text = str(value or '').strip()
+    if text and not services.PROVIDER_BUCKET_RE.fullmatch(text):
+        raise ValueError('Bucket 名称不合法')
+    return text
+
+
 def _item(row):
     item = dict(row)
     for field in ('overwrite', 'verify'):
@@ -124,6 +131,8 @@ def create_migration(user, data):
     target = services._profile(target_id)
     prefix = _prefix(data.get('prefix'))
     target_prefix = _prefix(data.get('target_prefix')) if data.get('target_prefix') else prefix
+    source_bucket = _bucket(data.get('source_bucket'))
+    target_bucket = _bucket(data.get('target_bucket'))
     name = str(data.get('name') or '').strip() or f'{source.name} → {target.name}'
     if len(name) > _NAME_MAX:
         raise ValueError(f'任务名称不能超过 {_NAME_MAX} 个字符')
@@ -131,13 +140,14 @@ def create_migration(user, data):
     with engine_connection() as conn:
         conn.execute(
             '''INSERT INTO netops_storage_migrations
-               (id, name, source_provider_id, source_provider_name,
-                target_provider_id, target_provider_name, prefix, target_prefix,
+               (id, name, source_provider_id, source_provider_name, source_bucket,
+                target_provider_id, target_provider_name, target_bucket, prefix, target_prefix,
                 overwrite, verify, status, created_by, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, now(), now())''',
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, now(), now())''',
             (
-                migration_id, name, source_id, source.name, target_id, target.name,
-                prefix, target_prefix, _bool(data.get('overwrite')),
+                migration_id, name, source_id, source.name, source_bucket,
+                target_id, target.name, target_bucket, prefix, target_prefix,
+                _bool(data.get('overwrite')),
                 _bool(data.get('verify'), True),
                 str(getattr(user, 'username', '') or ''),
             ),
@@ -251,8 +261,12 @@ def _run_migration(migration_id):
     try:
         source = services._profile(row['source_provider_id'])
         target = services._profile(row['target_provider_id'])
-        source_service = services._service(source)
-        target_service = services._service(target)
+        source_service = services._service(
+            source, bucket=row.get('source_bucket') or None,
+        )
+        target_service = services._service(
+            target, bucket=row.get('target_bucket') or None,
+        )
         keys = _source_keys(source, source_service, row['prefix'] or '')
         _update(migration_id, status='running', started_at=_now_iso(),
                 total_objects=len(keys), error='')

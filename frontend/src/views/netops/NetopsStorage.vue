@@ -141,6 +141,7 @@
         </div>
         <div class="workbench-card-actions">
           <el-button :loading="usages.loading" @click="loadUsages">刷新</el-button>
+          <el-button type="primary" @click="openBulkUsageDialog">批量切换</el-button>
         </div>
       </div>
       <el-table v-loading="usages.loading" :data="usages.items" size="small" empty-text="没有可用的用途绑定">
@@ -340,6 +341,52 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="bulkUsageDialog.visible" title="批量切换用途路由" width="600px">
+      <el-form label-width="120px">
+        <el-form-item label="用途" required>
+          <el-checkbox-group v-model="bulkUsageDialog.purposes">
+            <el-checkbox v-for="item in usages.items" :key="item.purpose" :value="item.purpose">
+              {{ item.label || item.purpose }}
+            </el-checkbox>
+          </el-checkbox-group>
+        </el-form-item>
+        <el-form-item label="路由模式">
+          <el-radio-group v-model="bulkUsageDialog.providerMode">
+            <el-radio value="default">跟随默认 Provider</el-radio>
+            <el-radio value="environment">环境变量 Provider</el-radio>
+            <el-radio value="profile">指定 Provider</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="bulkUsageDialog.providerMode === 'profile'" label="Provider" required>
+          <el-select v-model="bulkUsageDialog.providerId" style="width: 100%" placeholder="选择数据库 Provider">
+            <el-option v-for="item in databaseProviders" :key="item.id" :label="item.name" :value="item.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="Bucket 覆盖">
+          <el-input v-model="bulkUsageDialog.bucketOverride" maxlength="255" placeholder="可选；留空使用 Provider 的 Bucket" />
+        </el-form-item>
+        <el-form-item label="对象前缀">
+          <el-input v-model="bulkUsageDialog.keyPrefix" maxlength="512" placeholder="可选，如 configs/prod" />
+        </el-form-item>
+        <el-form-item label="切换后迁移">
+          <el-switch v-model="bulkUsageDialog.migrate" />
+          <span class="netops-form-hint">按用途从旧 Provider 与旧前缀迁移到新路由，单次最多 1000 个对象。</span>
+        </el-form-item>
+        <template v-if="bulkUsageDialog.migrate">
+          <el-form-item label="覆盖同名对象">
+            <el-switch v-model="bulkUsageDialog.overwrite" />
+          </el-form-item>
+          <el-form-item label="校验 SHA-256">
+            <el-switch v-model="bulkUsageDialog.verify" />
+          </el-form-item>
+        </template>
+      </el-form>
+      <template #footer>
+        <el-button @click="bulkUsageDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="bulkUsageDialog.saving" @click="saveBulkUsage">切换</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="providerDialog.visible" :title="providerDialog.id ? '编辑存储 Provider' : '新建存储 Provider'" width="620px">
       <el-form label-width="120px">
         <el-form-item label="名称" required>
@@ -503,6 +550,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Coin, RefreshRight } from '@element-plus/icons-vue'
 import {
+  bulkUpdateStorageUsages,
   createStorageMigration,
   createStorageProvider,
   deleteStorageObject,
@@ -587,6 +635,18 @@ const usageDialog = reactive({
   providerId: '',
   bucketOverride: '',
   keyPrefix: '',
+})
+const bulkUsageDialog = reactive({
+  visible: false,
+  saving: false,
+  purposes: [],
+  providerMode: 'default',
+  providerId: '',
+  bucketOverride: '',
+  keyPrefix: '',
+  migrate: true,
+  overwrite: false,
+  verify: true,
 })
 const databaseProviders = computed(() => providers.items.filter((item) => item.source !== 'environment'))
 const uploadRef = ref(null)
@@ -756,6 +816,67 @@ async function saveUsage() {
     // 错误提示由请求层统一处理
   } finally {
     usageDialog.saving = false
+  }
+}
+
+function openBulkUsageDialog() {
+  Object.assign(bulkUsageDialog, {
+    visible: true,
+    saving: false,
+    purposes: usages.items.map((item) => item.purpose),
+    providerMode: 'default',
+    providerId: '',
+    bucketOverride: '',
+    keyPrefix: '',
+    migrate: true,
+    overwrite: false,
+    verify: true,
+  })
+  loadProviders()
+}
+
+async function saveBulkUsage() {
+  if (!bulkUsageDialog.purposes.length) {
+    ElMessage.warning('请选择要切换的用途')
+    return
+  }
+  if (bulkUsageDialog.providerMode === 'profile' && !bulkUsageDialog.providerId) {
+    ElMessage.warning('请选择 Provider')
+    return
+  }
+  bulkUsageDialog.saving = true
+  try {
+    const payload = await bulkUpdateStorageUsages({
+      purposes: bulkUsageDialog.purposes,
+      provider_mode: bulkUsageDialog.providerMode,
+      provider_id: bulkUsageDialog.providerMode === 'profile'
+        ? bulkUsageDialog.providerId
+        : undefined,
+      bucket_override: bulkUsageDialog.bucketOverride.trim() || undefined,
+      key_prefix: bulkUsageDialog.keyPrefix.trim(),
+      migrate: bulkUsageDialog.migrate,
+      overwrite: bulkUsageDialog.overwrite,
+      verify: bulkUsageDialog.verify,
+    })
+    bulkUsageDialog.visible = false
+    ElMessage.success(
+      `已切换 ${payload?.updated || 0} 个用途，创建 ${payload?.migrations_created || 0} 个迁移任务`,
+    )
+    const errors = (payload?.items || []).filter((item) => item.error)
+    if (errors.length) {
+      ElMessageBox.alert(
+        errors.map((item) => `${item.purpose}：${item.error}`).join('\n'),
+        '部分用途未能创建迁移任务',
+        { type: 'warning', confirmButtonText: '知道了' },
+      )
+    }
+    await loadUsages()
+    await loadStatus()
+    if (payload?.migrations_created) await loadMigrations()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    bulkUsageDialog.saving = false
   }
 }
 
@@ -1190,6 +1311,12 @@ onBeforeUnmount(() => {
 
 .netops-storage-more {
   margin-top: 8px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.netops-form-hint {
+  margin-left: 10px;
   color: var(--el-text-color-secondary);
   font-size: 12px;
 }

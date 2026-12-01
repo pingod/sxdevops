@@ -2,6 +2,8 @@
 import os
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 from django.apps import apps as django_apps
 from django.test import SimpleTestCase, override_settings
@@ -303,6 +305,152 @@ class StorageUsageTests(SimpleTestCase):
             StorageUsageViewSet.rbac_permissions['test'],
             'netops.storage.manage',
         )
+
+
+class StorageUsageBulkTests(SimpleTestCase):
+    class Profile:
+        def __init__(self, profile_id, source='database', bucket='default-bucket'):
+            self.id = profile_id
+            self.source = source
+            self.bucket = bucket
+            self.name = profile_id
+            self.endpoint_url = ''
+
+    class Binding:
+        def __init__(self, purpose, mode='profile', provider_id='sp-old',
+                     bucket_override='', key_prefix='configs'):
+            self.purpose = purpose
+            self.provider_mode = mode
+            self.provider_id = provider_id
+            self.bucket_override = bucket_override
+            self.key_prefix = key_prefix
+
+    class Module:
+        USAGE_PURPOSES = ('config_backup', 'pam_recording')
+
+        def __init__(self):
+            self.profiles = {
+                'sp-old': StorageUsageBulkTests.Profile('sp-old', bucket='old-bucket'),
+                'sp-new': StorageUsageBulkTests.Profile('sp-new', bucket='new-default'),
+            }
+            self.bindings = {
+                'config_backup': StorageUsageBulkTests.Binding('config_backup'),
+                'pam_recording': StorageUsageBulkTests.Binding(
+                    'pam_recording', key_prefix='pam',
+                ),
+            }
+
+        def get_storage_provider_config(self, provider_id):
+            return self.profiles[provider_id]
+
+        def resolve_storage_usage(self, purpose):
+            binding = self.bindings[purpose]
+            return binding, self.profiles[binding.provider_id]
+
+        def normalize_relative_prefix(self, value):
+            text = str(value or '').strip().strip('/')
+            if '..' in text:
+                raise ValueError('不安全前缀')
+            return text
+
+    class Connection:
+        def __init__(self, module):
+            self.module = module
+            self.committed = False
+            self.rolled_back = False
+
+        def execute(self, sql, params):
+            mode, provider_id, bucket, prefix, _now, purpose = params
+            binding = self.module.bindings[purpose]
+            binding.provider_mode = mode
+            binding.provider_id = provider_id
+            binding.bucket_override = bucket
+            binding.key_prefix = prefix
+            return SimpleNamespace(rowcount=1)
+
+        def commit(self):
+            self.committed = True
+
+        def rollback(self):
+            self.rolled_back = True
+
+    def _run_bulk(self, payload):
+        module = self.Module()
+        connection = self.Connection(module)
+        context = mock.MagicMock()
+        context.__enter__.return_value = connection
+        context.__exit__.return_value = False
+        with mock.patch.object(services, '_storage', return_value=module), \
+                mock.patch.object(services, 'engine_connection', return_value=context), \
+                mock.patch.object(
+                    storage_migrations, 'create_migration',
+                    return_value={'id': 'smig-1'},
+                ) as create:
+            payload = services.bulk_save_usages(payload, SimpleNamespace(username='tester'))
+        return module, connection, create, payload
+
+    def test_bulk_payload_is_validated_before_writing(self):
+        with self.assertRaisesMessage(ValueError, 'purposes 必须是非空数组'):
+            services.bulk_save_usages({})
+        with self.assertRaisesMessage(ValueError, '用途重复'):
+            services.bulk_save_usages(
+                {'purposes': ['config_backup', 'config_backup'],
+                 'provider_mode': 'default'},
+            )
+        with self.assertRaisesMessage(ValueError, 'provider_mode'):
+            services.bulk_save_usages(
+                {'purposes': ['config_backup'], 'provider_mode': 'somewhere'},
+            )
+
+    def test_bulk_switch_creates_migration_with_buckets_and_prefixes(self):
+        module, connection, create, payload = self._run_bulk({
+            'purposes': ['config_backup'],
+            'provider_mode': 'profile',
+            'provider_id': 'sp-new',
+            'bucket_override': 'new-bucket',
+            'key_prefix': 'new/configs',
+            'migrate': True,
+            'overwrite': True,
+        })
+        self.assertTrue(connection.committed)
+        self.assertEqual(payload['updated'], 1)
+        self.assertEqual(payload['migrations_created'], 1)
+        self.assertEqual(payload['items'][0]['migration']['id'], 'smig-1')
+        binding = module.bindings['config_backup']
+        self.assertEqual(binding.provider_id, 'sp-new')
+        self.assertEqual(binding.key_prefix, 'new/configs')
+        create.assert_called_once()
+        args = create.call_args.args[1]
+        self.assertEqual(args['source_provider_id'], 'sp-old')
+        self.assertEqual(args['target_provider_id'], 'sp-new')
+        self.assertEqual(args['source_bucket'], 'old-bucket')
+        self.assertEqual(args['target_bucket'], 'new-bucket')
+        self.assertEqual(args['prefix'], 'configs')
+        self.assertEqual(args['target_prefix'], 'new/configs')
+        self.assertTrue(args['overwrite'])
+
+    def test_bulk_switch_skips_migration_for_same_provider(self):
+        _module, _connection, create, payload = self._run_bulk({
+            'purposes': ['config_backup'],
+            'provider_mode': 'profile',
+            'provider_id': 'sp-old',
+            'migrate': True,
+        })
+        self.assertEqual(payload['migrations_created'], 0)
+        self.assertIn('相同', payload['items'][0]['skipped_reason'])
+        create.assert_not_called()
+
+    def test_bulk_permission_mapping(self):
+        self.assertEqual(
+            StorageUsageViewSet.rbac_permissions['bulk'],
+            'netops.storage.manage',
+        )
+
+    def test_migration_bucket_is_validated(self):
+        self.assertEqual(storage_migrations._bucket(''), '')
+        self.assertEqual(storage_migrations._bucket('backup-01'), 'backup-01')
+        with self.assertRaisesMessage(ValueError, 'Bucket 名称不合法'):
+            storage_migrations._bucket('a')
 
 
 class StorageLocalListingTests(SimpleTestCase):

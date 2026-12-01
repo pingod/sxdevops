@@ -104,10 +104,32 @@ class StorageUsageViewSet(NetopsServiceViewSet):
         'update': 'netops.storage.manage',
         'partial_update': 'netops.storage.manage',
         'test': 'netops.storage.manage',
+        'bulk': 'netops.storage.manage',
     }
 
     def list(self, request):
         return Response(_run(services.list_usages))
+
+    @action(detail=False, methods=['post'], url_path='bulk')
+    def bulk(self, request):
+        payload = _run(
+            services.bulk_save_usages, request.data or {}, request.user,
+        )
+        mirror_event(
+            request=request,
+            action='storage.usage.bulk_switch',
+            title='批量切换存储用途路由',
+            summary=(
+                f"更新 {payload.get('updated') or 0} 个用途，"
+                f"创建 {payload.get('migrations_created') or 0} 个迁移任务"
+            ),
+            resource_type='netops_storage_usage',
+            metadata={
+                'purposes': [item.get('purpose') for item in payload.get('items') or []],
+                'migrations_created': payload.get('migrations_created') or 0,
+            },
+        )
+        return Response(payload)
 
     def update(self, request, pk=None):
         return Response(_run(services.save_usage, pk, request.data or {}))
