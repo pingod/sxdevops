@@ -63,6 +63,9 @@
 - [x] **故障事件处理流** — 已完成（本提交）：告警归并投影同步、事件列表/详情/汇总、`open→acknowledged/investigating→resolved` 显式状态机、指派与终态保护、关联告警时间线与故障工单建单；新增 `netops.incident.view/manage` 与 `/netops/incidents` 页面。
   范围：incident 创建、分派、处理与关闭；与告警/工单关联。
   验收：状态机与权限测试通过。
+- [x] **全局通知渠道** — 已完成（本提交）：飞书、钉钉、企业微信 Webhook 渠道读取/保存/清除，接口只返回脱敏预览与 `has_secret`，Secret 永不回传；启用前必须有 Webhook，留空保留原值，可显式清除 Secret；`/netops/alert-config` 新增「通知渠道」页签；写操作要求 `netops.monitoring.manage`。
+  范围：`global_notification_channels` 的三种平台配置与告警配置页签。
+  验收：脱敏与启用校验测试通过；前端构建通过。
 
 ## P3 · CMDB、IPAM 与对账
 
