@@ -14,7 +14,7 @@ os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 from netops.monitoring import (
     alert_config_service, alert_service, capacity_history_service, capacity_service,
     collector_compile_service, incident_service, notification_channels, services,
-    snmp_service, topology_overrides, topology_service,
+    snmp_service, telemetry_publish_service, topology_overrides, topology_service,
 )
 from netops.core import notification_settings
 from netops.monitoring.urls import router
@@ -1106,3 +1106,114 @@ class CollectorCompileTests(SimpleTestCase):
         snapshot = collector_compile_service.get_target_snapshot(conn, 'collector-1')
         self.assertEqual(snapshot['config_version'], 1)
         self.assertEqual(snapshot['targets'], [])
+
+
+class _PublishConn:
+    def __init__(self, rows):
+        self.rows = list(rows)
+        self.statements = []
+
+    def execute(self, sql, params=()):
+        text = ' '.join(sql.split())
+        self.statements.append((text, params))
+        if 'FROM telemetry_config_jobs' in text:
+            limit = int(params[-1])
+            return _CompileCursor([dict(item) for item in self.rows][:limit])
+        return _CompileCursor([])
+
+
+class TelemetryPublishTests(SimpleTestCase):
+    def _job(self, job_id, state='QUEUED', collector_id='collector-1'):
+        return {
+            'id': job_id, 'collector_id': collector_id,
+            'device_config_id': 'config-1', 'subscription_id': None,
+            'action': 'PUBLISH', 'desired_version': 3, 'state': state,
+            'attempt': 0, 'error_code': '', 'created_at': '2026-12-01T00:00:00Z',
+            'updated_at': '2026-12-01T00:00:00Z',
+            'collector_name': 'collector', 'collector_code': 'c1',
+        }
+
+    def test_list_jobs_filters_and_serializes(self):
+        conn = _PublishConn([self._job('job-1'), self._job('job-2', state='SUCCEEDED')])
+        payload = telemetry_publish_service.list_publish_jobs(
+            conn, collector_id='collector-1', state='queued', limit=10,
+        )
+        self.assertEqual(payload['total'], 2)
+        self.assertEqual(payload['items'][0]['collector_name'], 'collector')
+        sql, params = conn.statements[0]
+        self.assertIn('j.collector_id = ?', sql)
+        self.assertIn('j.state = ?', sql)
+        self.assertEqual(params, ('tenant-default', 'collector-1', 'QUEUED', 10))
+
+    def test_list_jobs_rejects_unknown_state(self):
+        with self.assertRaisesMessage(ValueError, '不支持的任务状态'):
+            telemetry_publish_service.list_publish_jobs(
+                _PublishConn([]), state='MAGIC',
+            )
+
+    def test_publish_pending_isolates_failures(self):
+        conn = _PublishConn([
+            self._job('job-ok'),
+            self._job('job-bad', state='FAILED'),
+            self._job('job-done', state='SUCCEEDED'),
+        ])
+        calls = []
+
+        def fake_process(job_id):
+            calls.append(job_id)
+            if job_id == 'job-bad':
+                raise RuntimeError('receiver write failed')
+
+        with patch(
+            'netops.engine.services.telemetry_config_service.process_publish_job',
+            side_effect=fake_process,
+        ):
+            payload = telemetry_publish_service.publish_pending(conn)
+        self.assertEqual(calls, ['job-ok', 'job-bad'])
+        self.assertEqual(payload['processed'], 2)
+        self.assertEqual(payload['succeeded'], 1)
+        self.assertEqual(payload['failed'], 1)
+        self.assertEqual(payload['items'][1]['error'], 'receiver write failed')
+
+    def test_receiver_preview_omits_source_addresses(self):
+        with patch(
+            'netops.engine.services.telemetry_config_service._receiver_config',
+            return_value={
+                'collector_id': 'collector-1', 'version': 4,
+                'limits': {'series': 100}, 'accept_insecure': False,
+                'sources': [{
+                    'source_id': 'src-1', 'source_name': 'sw1',
+                    'allowed_source_ips': ['10.0.0.1'],
+                    'certificate_ids': ['sha256:abc'],
+                    'subscriptions': [{'id': 'sub-1'}],
+                }],
+            },
+        ):
+            payload = telemetry_publish_service.receiver_config_preview(
+                _PublishConn([]), 'collector-1',
+            )
+        self.assertEqual(payload['source_count'], 1)
+        self.assertEqual(payload['sources'][0]['subscription_count'], 1)
+        self.assertNotIn('allowed_source_ips', json.dumps(payload))
+
+    def test_published_receiver_status_reads_runtime_file(self):
+        with tempfile.TemporaryDirectory() as root:
+            target = Path(root) / 'runtime' / 'telemetry'
+            target.mkdir(parents=True)
+            (target / 'receiver.json').write_text(
+                json.dumps({'version': 7, 'sources': [{'id': 'a'}, {'id': 'b'}]}),
+                encoding='utf-8',
+            )
+            with override_settings(NETOPS_MONITORING_ARTIFACT_ROOT=root):
+                status = telemetry_publish_service.published_receiver_status()
+        self.assertTrue(status['exists'])
+        self.assertEqual(status['version'], 7)
+        self.assertEqual(status['source_count'], 2)
+        self.assertEqual(len(status['sha256']), 64)
+
+    def test_published_receiver_status_missing_file(self):
+        with tempfile.TemporaryDirectory() as root, \
+                override_settings(NETOPS_MONITORING_ARTIFACT_ROOT=root):
+            status = telemetry_publish_service.published_receiver_status()
+        self.assertFalse(status['exists'])
+        self.assertEqual(status['size'], 0)

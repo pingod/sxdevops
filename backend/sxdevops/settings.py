@@ -586,6 +586,8 @@ NETOPS_MONITORING_ARTIFACT_ROOT = os.getenv(
 NETOPS_SNMP_EXPORTER_RELOAD_URL = os.getenv(
     'NETOPS_SNMP_EXPORTER_RELOAD_URL', '',
 ).strip()
+# 引擎的 Telemetry 发布器读取 MONITORING_ARTIFACT_ROOT；与编译产物目录保持一致。
+os.environ.setdefault('MONITORING_ARTIFACT_ROOT', NETOPS_MONITORING_ARTIFACT_ROOT)
 _netops_librenms_hosts = os.getenv('NETOPS_LIBRENMS_ALLOWED_HOSTS', '').strip()
 if _netops_librenms_hosts:
     os.environ.setdefault('LIBRENMS_ALLOWED_HOSTS', _netops_librenms_hosts)

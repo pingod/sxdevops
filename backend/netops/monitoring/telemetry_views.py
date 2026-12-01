@@ -10,7 +10,7 @@ from netops.core.audit import mirror_event
 from netops.core.db import engine_connection
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
-from . import collector_compile_service, snmp_service
+from . import collector_compile_service, snmp_service, telemetry_publish_service
 
 
 def _run(function, *args, **kwargs):
@@ -399,6 +399,87 @@ class TelemetryViewSet(NetopsServiceViewSet):
             resource_name=result.get('name', ''),
         )
         return Response(result)
+
+    # ----- Telemetry 接收器发布 -----
+
+    @action(detail=False, methods=['get'], url_path='publish-jobs')
+    def publish_jobs(self, request):
+        with engine_connection() as conn:
+            payload = _run(
+                telemetry_publish_service.list_publish_jobs, conn,
+                request.query_params.get('collector_id') or None,
+                request.query_params.get('state') or None,
+                request.query_params.get('limit') or None,
+            )
+        return Response(payload)
+
+    @action(detail=False, methods=['get'], url_path='receiver-status')
+    def receiver_status(self, request):
+        payload = _run(telemetry_publish_service.published_receiver_status)
+        return Response(payload)
+
+    @action(detail=False, methods=['post'], url_path='publish-jobs/drain')
+    def drain_publish_jobs(self, request):
+        _require_manage(request)
+        data = request.data if isinstance(request.data, dict) else {}
+        with engine_connection() as conn:
+            payload = _run(
+                telemetry_publish_service.publish_pending, conn,
+                data.get('collector_id') or None,
+                data.get('limit') or None,
+            )
+        mirror_event(
+            request,
+            action='netops.telemetry.publish.drain',
+            title=f'执行 Telemetry 配置发布（{payload.get("processed", 0)} 个任务）',
+            resource_type='netops.telemetry.publish_job',
+            resource_id=str(data.get('collector_id') or 'all'),
+            metadata={
+                'succeeded': payload.get('succeeded', 0),
+                'failed': payload.get('failed', 0),
+            },
+        )
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'collectors/(?P<collector_id>[^/]+)/publish',
+    )
+    def collector_publish(self, request, collector_id=None):
+        _require_manage(request)
+        with engine_connection() as conn:
+            payload = _run(
+                telemetry_publish_service.publish_pending, conn,
+                collector_id, request.data.get('limit') if isinstance(request.data, dict) else None,
+            )
+            status = _run(telemetry_publish_service.published_receiver_status)
+        mirror_event(
+            request,
+            action='netops.telemetry.collector.publish',
+            title=f'发布 Telemetry 采集器配置（{payload.get("processed", 0)} 个任务）',
+            resource_type='netops.telemetry.collector',
+            resource_id=collector_id,
+            metadata={
+                'succeeded': payload.get('succeeded', 0),
+                'failed': payload.get('failed', 0),
+            },
+        )
+        return Response({**payload, 'receiver': status})
+
+    @action(
+        detail=False, methods=['get'],
+        url_path=r'collectors/(?P<collector_id>[^/]+)/receiver-config',
+    )
+    def collector_receiver_config(self, request, collector_id=None):
+        with engine_connection() as conn:
+            payload = _run(
+                telemetry_publish_service.receiver_config_preview, conn,
+                collector_id,
+            )
+            payload['receiver'] = _run(
+                telemetry_publish_service.published_receiver_status,
+            )
+        return Response(payload)
 
     # ----- 采集配置编译与下发 -----
 

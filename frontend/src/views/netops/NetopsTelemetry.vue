@@ -32,7 +32,7 @@
       <div class="section-toolbar">
         <div class="toolbar-head">
           <span class="toolbar-title">Telemetry 配置</span>
-          <span class="toolbar-desc">展示订阅、模板、采集器与协议档案的当前状态；首期只读，不向设备下发配置。</span>
+          <span class="toolbar-desc">设备配置与订阅变更会生成发布任务；发布后写入采集器接收器配置，并回写订阅运行态。</span>
         </div>
         <div class="workbench-card-actions">
           <el-button :loading="loading" @click="loadAll">
@@ -47,6 +47,7 @@
             <el-icon><Plus /></el-icon>
             新增采集器
           </el-button>
+          <el-button @click="openPublishDrawer">发布任务</el-button>
         </div>
       </div>
 
@@ -187,8 +188,9 @@
                 <el-button link type="primary" size="small" @click.stop="openCapacity(row)">查看</el-button>
               </template>
             </el-table-column>
-            <el-table-column v-if="canManage" label="操作" width="140" fixed="right">
+            <el-table-column v-if="canManage" label="操作" width="190" fixed="right">
               <template #default="{ row }">
+                <el-button link type="primary" size="small" @click.stop="publishCollector(row)">发布</el-button>
                 <el-button link type="primary" size="small" @click.stop="openCollectorDialog(row)">编辑</el-button>
                 <el-button
                   link
@@ -379,6 +381,47 @@
         <el-button type="primary" :loading="collectorSaving" @click="saveCollector">保存</el-button>
       </template>
     </el-dialog>
+    <el-drawer v-model="publishDrawerVisible" title="Telemetry 发布任务" size="72%">
+      <div class="netops-detail-toolbar">
+        <el-button :loading="publishLoading" @click="loadPublishJobs">刷新</el-button>
+        <el-button v-if="canManage" type="primary" :loading="publishing" @click="drainPublishJobs">
+          执行待发布
+        </el-button>
+        <span class="netops-device-sub">设备配置与订阅变更进入队列，由 worker 定时执行，也可在此手动触发。</span>
+      </div>
+      <el-descriptions :column="4" border size="small" style="margin-bottom: 12px">
+        <el-descriptions-item label="接收器文件">
+          <el-tag size="small" :type="receiverStatus.exists ? 'success' : 'info'">
+            {{ receiverStatus.exists ? '已生成' : '未生成' }}
+          </el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item label="配置版本">{{ receiverStatus.version || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="来源数">{{ receiverStatus.source_count ?? '-' }}</el-descriptions-item>
+        <el-descriptions-item label="更新时间">{{ formatTime(receiverStatus.modified_at) }}</el-descriptions-item>
+      </el-descriptions>
+      <el-table v-loading="publishLoading" :data="publishJobs" stripe max-height="420">
+        <el-table-column label="创建时间" width="170">
+          <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+        </el-table-column>
+        <el-table-column label="采集器" min-width="150">
+          <template #default="{ row }">{{ row.collector_name || row.collector_id }}</template>
+        </el-table-column>
+        <el-table-column prop="action" label="动作" width="100" />
+        <el-table-column label="目标版本" width="90">
+          <template #default="{ row }">v{{ row.desired_version }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="110">
+          <template #default="{ row }">
+            <el-tag size="small" :type="publishStateType(row.state)">{{ row.state }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="attempt" label="尝试" width="70" />
+        <el-table-column prop="error_code" label="错误码" min-width="140" />
+        <template #empty>
+          <el-empty description="暂无发布任务" :image-size="70" />
+        </template>
+      </el-table>
+    </el-drawer>
   </div>
 </template>
 
@@ -388,6 +431,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { DataLine, Plus, RefreshRight } from '@element-plus/icons-vue'
 import {
   createTelemetryCollector,
+  drainTelemetryPublishJobs,
   createTelemetrySubscription,
   createTelemetryTemplate,
   deleteTelemetryCollector,
@@ -395,12 +439,15 @@ import {
   disableTelemetrySubscription,
   enableTelemetrySubscription,
   getTelemetryCollectorCapacity,
+  getTelemetryReceiverStatus,
   getTelemetrySubscription,
   listDevices,
   listTelemetryCollectors,
+  listTelemetryPublishJobs,
   listTelemetryProfiles,
   listTelemetrySubscriptions,
   listTelemetryTemplates,
+  publishTelemetryCollector,
   publishTelemetryTemplate,
   updateTelemetryCollector,
   updateTelemetryTemplate,
@@ -418,6 +465,12 @@ const subscriptionPage = ref(1)
 const templates = ref([])
 const collectors = ref([])
 const profiles = ref([])
+
+const publishDrawerVisible = ref(false)
+const publishLoading = ref(false)
+const publishing = ref(false)
+const publishJobs = ref([])
+const receiverStatus = ref({})
 
 const detailVisible = ref(false)
 const detailLoading = ref(false)
@@ -802,6 +855,71 @@ async function removeCollector(row) {
     await loadAll()
   } catch (error) {
     ElMessage.error(errorText(error, '删除采集器失败'))
+  }
+}
+
+function publishStateType(state) {
+  return {
+    QUEUED: 'warning',
+    RUNNING: 'info',
+    SUCCEEDED: 'success',
+    FAILED: 'danger',
+    CANCELLED: 'info',
+  }[state] || 'info'
+}
+
+function openPublishDrawer() {
+  publishDrawerVisible.value = true
+  loadPublishJobs()
+}
+
+async function loadPublishJobs() {
+  publishLoading.value = true
+  try {
+    const [jobs, status] = await Promise.all([
+      listTelemetryPublishJobs({ limit: 50 }),
+      getTelemetryReceiverStatus(),
+    ])
+    publishJobs.value = jobs?.items || []
+    receiverStatus.value = status || {}
+  } catch (error) {
+    ElMessage.error(errorText(error, '读取发布任务失败'))
+  } finally {
+    publishLoading.value = false
+  }
+}
+
+function publishResultText(data) {
+  return `已处理 ${data?.processed ?? 0} 个任务（成功 ${data?.succeeded ?? 0} / 失败 ${data?.failed ?? 0}）`
+}
+
+async function drainPublishJobs() {
+  publishing.value = true
+  try {
+    const data = await drainTelemetryPublishJobs({ limit: 20 })
+    ElMessage.success(publishResultText(data))
+    await loadPublishJobs()
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, '执行发布任务失败'))
+  } finally {
+    publishing.value = false
+  }
+}
+
+async function publishCollector(row) {
+  try {
+    await ElMessageBox.confirm(`发布采集器 ${row.name} 的 Telemetry 配置？`, '发布配置', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    const data = await publishTelemetryCollector(row.id)
+    ElMessage.success(publishResultText(data))
+    await loadAll()
+    if (publishDrawerVisible.value) await loadPublishJobs()
+  } catch (error) {
+    ElMessage.error(errorText(error, '发布采集器配置失败'))
   }
 }
 
