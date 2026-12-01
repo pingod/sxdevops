@@ -33,7 +33,7 @@ class NetworkRouteTests(SimpleTestCase):
         prefixes = {prefix for prefix, _viewset, _basename in router.registry}
         self.assertEqual(prefixes, {
             'cmdb-sites', 'cmdb-racks', 'cmdb-vrfs', 'cmdb-vlans',
-            'cmdb-device-types', 'cmdb-rack-devices', 'cmdb-odf',
+            'cmdb-device-types', 'cmdb-rack-types', 'cmdb-rack-devices', 'cmdb-odf',
             'cmdb-vlan-business-bindings',
             'cmdb-mappings',
             'rack-data-quality',

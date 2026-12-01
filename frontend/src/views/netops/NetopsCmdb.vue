@@ -402,6 +402,49 @@
             <el-pagination v-model:current-page="deviceTypeFilters.page" v-model:page-size="deviceTypeFilters.page_size" :total="deviceTypeTotal" :page-sizes="[20, 50, 100]" layout="total, sizes, prev, pager, next" @current-change="loadDeviceTypes" @size-change="loadDeviceTypes" />
           </div>
         </el-tab-pane>
+
+        <el-tab-pane label="机架类型" name="rackTypes">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-input v-model="rackTypeFilters.q" clearable placeholder="搜索名称 / 厂商 / 型号" style="width: 240px" @keyup.enter="loadRackTypes" />
+              <el-button type="primary" @click="loadRackTypes">查询</el-button>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button v-if="canManage" type="primary" @click="openRackTypeDialog()">新建机架类型</el-button>
+            </div>
+          </div>
+          <el-table v-loading="loading.rackTypes" :data="rackTypes" stripe>
+            <el-table-column label="名称" min-width="200">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.name }}</span>
+                  <span class="netops-device-sub">{{ [row.vendor, row.model].filter(Boolean).join(' ') || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="total_u" label="U 数" width="80" />
+            <el-table-column label="尺寸" width="150">
+              <template #default="{ row }">{{ row.width_mm || 0 }} × {{ row.depth_mm || 0 }} mm</template>
+            </el-table-column>
+            <el-table-column label="承重 / 功率" width="170">
+              <template #default="{ row }">{{ row.max_weight_kg || 0 }} kg / {{ row.power_capacity_watts || 0 }} W</template>
+            </el-table-column>
+            <el-table-column label="挂载策略" width="120">
+              <template #default="{ row }">{{ mountPolicyLabel(row.mount_policy) }}</template>
+            </el-table-column>
+            <el-table-column prop="description" label="描述" min-width="180" show-overflow-tooltip />
+            <el-table-column label="操作" width="150" fixed="right">
+              <template #default="{ row }">
+                <el-button v-if="canManage" link type="primary" size="small" @click="openRackTypeDialog(row)">编辑</el-button>
+                <el-button v-if="canManage" link type="danger" size="small" @click="removeRackType(row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无机架类型" :image-size="80" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination v-model:current-page="rackTypeFilters.page" v-model:page-size="rackTypeFilters.page_size" :total="rackTypeTotal" :page-sizes="[20, 50, 100]" layout="total, sizes, prev, pager, next" @current-change="loadRackTypes" @size-change="loadRackTypes" />
+          </div>
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -431,6 +474,11 @@
         <el-form-item label="所属站点">
           <el-select v-model="rackDialog.form.site_id" filterable style="width: 100%">
             <el-option v-for="item in sites" :key="item.id" :label="item.site_name" :value="item.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="机架类型">
+          <el-select v-model="rackDialog.form.rack_type_id" clearable filterable placeholder="可选，按类型预填尺寸" style="width: 100%" @change="onRackTypeChange">
+            <el-option v-for="item in rackTypes" :key="item.id" :label="`${item.name}${item.total_u ? ` · ${item.total_u}U` : ''}`" :value="item.id" />
           </el-select>
         </el-form-item>
         <el-form-item label="机架编码"><el-input v-model="rackDialog.form.rack_code" placeholder="留空自动生成" /></el-form-item>
@@ -836,6 +884,31 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="rackTypeDialog.visible" :title="rackTypeDialog.id ? '编辑机架类型' : '新建机架类型'" width="560px">
+      <el-form label-width="100px">
+        <el-form-item label="名称"><el-input v-model="rackTypeDialog.form.name" placeholder="例如 标准 42U 服务器机柜" /></el-form-item>
+        <el-form-item label="厂商"><el-input v-model="rackTypeDialog.form.vendor" /></el-form-item>
+        <el-form-item label="型号"><el-input v-model="rackTypeDialog.form.model" /></el-form-item>
+        <el-form-item label="U 数"><el-input-number v-model="rackTypeDialog.form.total_u" :min="1" :max="100" /></el-form-item>
+        <el-form-item label="宽度 (mm)"><el-input-number v-model="rackTypeDialog.form.width_mm" :min="100" :max="2000" :step="50" /></el-form-item>
+        <el-form-item label="深度 (mm)"><el-input-number v-model="rackTypeDialog.form.depth_mm" :min="100" :max="3000" :step="50" /></el-form-item>
+        <el-form-item label="最大承重"><el-input-number v-model="rackTypeDialog.form.max_weight_kg" :min="0" :max="100000" :step="50" /></el-form-item>
+        <el-form-item label="功率上限"><el-input-number v-model="rackTypeDialog.form.power_capacity_watts" :min="0" :max="1000000" :step="500" /></el-form-item>
+        <el-form-item label="挂载策略">
+          <el-select v-model="rackTypeDialog.form.mount_policy" style="width: 100%">
+            <el-option label="仅前面板" value="front_only" />
+            <el-option label="前后挂载" value="front_rear" />
+            <el-option label="全深度" value="full_depth" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="描述"><el-input v-model="rackTypeDialog.form.description" type="textarea" :rows="2" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="rackTypeDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="rackTypeDialog.saving" @click="saveRackType">保存</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="installDialog.visible" title="机架上架设备" width="560px">
       <el-form label-width="110px">
         <el-form-item label="设备名称"><el-input v-model="installDialog.form.name" /></el-form-item>
@@ -913,6 +986,7 @@ import {
   batchRackDevices,
   createCmdbDeviceType,
   createCmdbRack,
+  createCmdbRackType,
   createCmdbSite,
   createCmdbVlan,
   createCmdbVrf,
@@ -920,6 +994,7 @@ import {
   createVlanBusinessBinding,
   deleteCmdbDeviceType,
   deleteCmdbRack,
+  deleteCmdbRackType,
   deleteCmdbSite,
   deleteCmdbVlan,
   deleteCmdbVrf,
@@ -929,6 +1004,7 @@ import {
   getCmdbRacksHall,
   getRackDevicePorts,
   listCmdbDeviceTypes,
+  listCmdbRackTypes,
   listCmdbRacks,
   listCmdbSites,
   listCmdbVlans,
@@ -938,6 +1014,7 @@ import {
   resolveRackQualityIssue,
   updateCmdbDeviceType,
   updateCmdbRack,
+  updateCmdbRackType,
   updateCmdbSite,
   updateCmdbVlan,
   updateCmdbVrf,
@@ -952,8 +1029,8 @@ const canManage = computed(() => authStore.hasPermission('netops.cmdb.manage'))
 
 const activeTab = ref('sites')
 const stats = reactive({ sites: 0, racks: 0, vlans: 0, vrfs: 0 })
-const loading = reactive({ sites: false, racks: false, vlans: false, vrfs: false, bindings: false, deviceTypes: false, rackQuality: false })
-const loaded = reactive({ racks: false, vlans: false, vrfs: false, bindings: false, deviceTypes: false, rackQuality: false })
+const loading = reactive({ sites: false, racks: false, vlans: false, vrfs: false, bindings: false, deviceTypes: false, rackTypes: false, rackQuality: false })
+const loaded = reactive({ racks: false, vlans: false, vrfs: false, bindings: false, deviceTypes: false, rackTypes: false, rackQuality: false })
 
 const sites = ref([])
 const siteTotal = ref(0)
@@ -981,6 +1058,10 @@ const deviceTypes = ref([])
 const deviceTypeTotal = ref(0)
 const deviceTypeFilters = reactive({ q: '', page: 1, page_size: 50 })
 
+const rackTypes = ref([])
+const rackTypeTotal = ref(0)
+const rackTypeFilters = reactive({ q: '', page: 1, page_size: 50 })
+
 const rackQuality = reactive({
   items: [], total: 0,
   summary: { total: 0, open: 0, by_code: {}, by_severity: {} },
@@ -1007,6 +1088,7 @@ const vlanDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const bindingDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const vrfDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const deviceTypeDialog = reactive({ visible: false, id: '', saving: false, form: {} })
+const rackTypeDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const installDialog = reactive({ visible: false, saving: false, form: {} })
 const rackLayout = reactive({ visible: false, loading: false, auditing: false, rack: null, devices: [] })
 const dragDeviceId = ref('')
@@ -1071,6 +1153,10 @@ function entityTypeLabel(value) {
 
 function bindingStatusLabel(value) {
   return { active: '启用', planned: '规划中', retired: '已退役' }[value] || value || '-'
+}
+
+function mountPolicyLabel(value) {
+  return { front_only: '仅前面板', front_rear: '前后挂载', full_depth: '全深度' }[value] || value || '-'
 }
 
 function formatQualityDetails(details) {
@@ -1197,6 +1283,7 @@ async function onTabChange(name) {
   }
   if (name === 'vrfs' && !loaded.vrfs) return loadVrfs()
   if (name === 'deviceTypes' && !loaded.deviceTypes) return loadDeviceTypes()
+  if (name === 'rackTypes' && !loaded.rackTypes) return loadRackTypes()
   if (name === 'rackQuality') {
     if (!loaded.racks) loadRacks()
     if (!loaded.rackQuality) loadRackQuality()
@@ -1332,6 +1419,20 @@ async function loadDeviceTypes() {
   }
 }
 
+async function loadRackTypes() {
+  loading.rackTypes = true
+  try {
+    const data = await listCmdbRackTypes({ ...rackTypeFilters })
+    rackTypes.value = data?.items || []
+    rackTypeTotal.value = data?.total || 0
+    loaded.rackTypes = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载机架类型失败'))
+  } finally {
+    loading.rackTypes = false
+  }
+}
+
 function openSiteDialog(row = null) {
   siteDialog.id = row?.id || ''
   siteDialog.form = {
@@ -1380,10 +1481,12 @@ async function removeSite(row) {
 }
 
 function openRackDialog(row = null) {
+  if (!loaded.rackTypes) loadRackTypes()
   rackDialog.id = row?.id || ''
   rackDialog.form = {
     name: row?.name || '',
     site_id: row?.site_id || sites.value[0]?.id || '',
+    rack_type_id: row?.rack_type_id || '',
     rack_code: row?.rack_code || '',
     floor: row?.floor || '',
     room: row?.room || '',
@@ -1393,6 +1496,13 @@ function openRackDialog(row = null) {
     status: row?.status || 'active',
   }
   rackDialog.visible = true
+}
+
+function onRackTypeChange(typeId) {
+  const type = rackTypes.value.find((item) => item.id === typeId)
+  if (!type || rackDialog.id) return
+  rackDialog.form.total_u = type.total_u || rackDialog.form.total_u
+  rackDialog.form.power_capacity_watts = type.power_capacity_watts || 0
 }
 
 async function saveRack() {
@@ -1861,6 +1971,61 @@ async function removeDeviceType(row) {
     await loadDeviceTypes()
   } catch (error) {
     ElMessage.error(errorMessage(error, '删除设备类型失败'))
+  }
+}
+
+function openRackTypeDialog(row = null) {
+  rackTypeDialog.id = row?.id || ''
+  rackTypeDialog.form = {
+    name: row?.name || '',
+    vendor: row?.vendor || '',
+    model: row?.model || '',
+    total_u: row?.total_u || 42,
+    width_mm: row?.width_mm || 600,
+    depth_mm: row?.depth_mm || 1000,
+    max_weight_kg: row?.max_weight_kg || 0,
+    power_capacity_watts: row?.power_capacity_watts || 0,
+    mount_policy: row?.mount_policy || 'front_rear',
+    description: row?.description || '',
+  }
+  rackTypeDialog.visible = true
+}
+
+async function saveRackType() {
+  if (!rackTypeDialog.form.name) return ElMessage.warning('请填写机架类型名称')
+  rackTypeDialog.saving = true
+  try {
+    const payload = {
+      ...rackTypeDialog.form,
+      allow_front_rear_mount: rackTypeDialog.form.mount_policy !== 'front_only',
+    }
+    if (rackTypeDialog.id) {
+      await updateCmdbRackType(rackTypeDialog.id, payload)
+    } else {
+      await createCmdbRackType(payload)
+    }
+    ElMessage.success('机架类型已保存')
+    rackTypeDialog.visible = false
+    await loadRackTypes()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '保存机架类型失败'))
+  } finally {
+    rackTypeDialog.saving = false
+  }
+}
+
+async function removeRackType(row) {
+  try {
+    await ElMessageBox.confirm(`确认删除机架类型「${row.name}」？`, '删除机架类型', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteCmdbRackType(row.id)
+    ElMessage.success('机架类型已删除')
+    await loadRackTypes()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '删除机架类型失败'))
   }
 }
 

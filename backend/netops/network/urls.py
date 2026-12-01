@@ -12,6 +12,7 @@ from .views import (
     OdfViewSet,
     RackDeviceViewSet,
     RackQualityViewSet,
+    RackTypeViewSet,
     RackViewSet,
     ReconciliationViewSet,
     SiteViewSet,
@@ -31,6 +32,7 @@ router.register(
     basename='netops-cmdb-vlan-binding',
 )
 router.register('cmdb-device-types', DeviceTypeViewSet, basename='netops-cmdb-device-type')
+router.register('cmdb-rack-types', RackTypeViewSet, basename='netops-cmdb-rack-type')
 router.register('cmdb-rack-devices', RackDeviceViewSet, basename='netops-cmdb-rack-device')
 router.register(
     'rack-data-quality', RackQualityViewSet,

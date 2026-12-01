@@ -17,6 +17,7 @@ from . import locator_ops_service
 from . import odf_ops
 from . import rack_ops_service
 from . import rack_quality_ops
+from . import rack_type_ops
 from . import vlan_binding_ops
 from . import reconciliation_ops_service
 from . import services as helpers
@@ -723,6 +724,97 @@ class DeviceTypeViewSet(NetopsServiceViewSet):
         mirror_event(
             request, action='netops.cmdb.device_type.delete', title='删除设备类型',
             resource_type='device_type', resource_id=pk,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class RackTypeViewSet(NetopsServiceViewSet):
+    netops_module = 'cmdb'
+    rbac_permissions = {
+        'list': 'netops.cmdb.view',
+        'retrieve': 'netops.cmdb.view',
+        'create': 'netops.cmdb.manage',
+        'update': 'netops.cmdb.manage',
+        'partial_update': 'netops.cmdb.manage',
+        'destroy': 'netops.cmdb.manage',
+    }
+
+    def list(self, request):
+        page, page_size = _paged(request, 50)
+        filters = _run(rack_type_ops.normalize_filters, request.query_params)
+        with engine_connection() as conn:
+            rows = self.call_service('rack_service', 'list_rack_types', conn)
+        keyword = filters['q'].lower()
+        if keyword:
+            rows = [
+                row for row in rows
+                if keyword in str(row.get('name') or '').lower()
+                or keyword in str(row.get('vendor') or '').lower()
+                or keyword in str(row.get('model') or '').lower()
+            ]
+        start = (page - 1) * page_size
+        return Response({
+            'items': rows[start:start + page_size],
+            'total': len(rows),
+            'page': page,
+            'page_size': page_size,
+        })
+
+    def _rack_type_or_404(self, conn, pk):
+        try:
+            return self.call_service('rack_service', 'get_rack_type', conn, pk)
+        except ValidationError as exc:
+            raise NotFound('机架类型不存在') from exc
+
+    def retrieve(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = self._rack_type_or_404(conn, pk)
+        return Response(payload)
+
+    def create(self, request):
+        payload = _run(rack_type_ops.normalize_create, request.data)
+        with engine_connection() as conn:
+            item = self.call_service(
+                'rack_service', 'create_rack_type', conn, **payload,
+            )
+        mirror_event(
+            request, action='netops.cmdb.rack_type.create', title='创建机架类型',
+            summary=str(item.get('name') or ''),
+            resource_type='rack_type', resource_id=str(item.get('id') or ''),
+            metadata={'mount_policy': item.get('mount_policy') or ''},
+        )
+        return Response(item, status=status.HTTP_201_CREATED)
+
+    def update(self, request, pk=None):
+        payload = _run(rack_type_ops.normalize_update, request.data)
+        with engine_connection() as conn:
+            self._rack_type_or_404(conn, pk)
+            item = self.call_service(
+                'rack_service', 'update_rack_type', conn, pk, **payload,
+            )
+        mirror_event(
+            request, action='netops.cmdb.rack_type.update', title='更新机架类型',
+            summary=str(item.get('name') or ''),
+            resource_type='rack_type', resource_id=pk,
+        )
+        return Response(item)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    def destroy(self, request, pk=None):
+        with engine_connection() as conn:
+            self._rack_type_or_404(conn, pk)
+            try:
+                self.call_service('rack_service', 'delete_rack_type', conn, pk)
+            except ValidationError as exc:
+                detail = str(getattr(exc, 'detail', exc))
+                if 'Cannot delete rack type' in detail:
+                    raise ValidationError('机架类型已被机架引用，无法删除') from exc
+                raise
+        mirror_event(
+            request, action='netops.cmdb.rack_type.delete', title='删除机架类型',
+            resource_type='rack_type', resource_id=pk,
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
