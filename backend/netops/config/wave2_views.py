@@ -545,6 +545,8 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
                 'succeeded': result.get('succeeded') or 0,
                 'failed': result.get('failed') or 0,
                 'saved': bool(result.get('save')),
+                'backup': bool(result.get('backup')),
+                'rollback': bool(result.get('rollback')),
             },
         )
         return Response(result)

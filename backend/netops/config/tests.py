@@ -1180,7 +1180,8 @@ class ConfigTemplatePushTests(SimpleTestCase):
 
         self.assertEqual(driver.configs, ['vlan 100'])
         self.assertEqual(driver.commands, ['write memory'])
-        self.assertEqual(outcome, {'platform': 'cisco_ios', 'saved': True})
+        self.assertEqual(outcome['platform'], 'cisco_ios')
+        self.assertTrue(outcome['saved'])
 
     def test_push_one_rejects_unsupported_save_platform(self):
         with mock.patch.object(
@@ -1196,6 +1197,111 @@ class ConfigTemplatePushTests(SimpleTestCase):
         self.assertEqual(result['items'][0]['id'], 'r1')
         with self.assertRaisesMessage(ValueError, 'limit'):
             push_service.list_push_runs(conn, 'tpl-1', limit='abc')
+
+    def test_push_one_backs_up_and_rolls_back_on_failure(self):
+        class FakeDriver:
+            def __init__(self):
+                self.configs = []
+                self.commands = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def send_config(self, lines):
+                self.configs.append(lines)
+                if len(self.configs) == 1:
+                    return mock.Mock(success=False, error='命令被拒绝')
+                return mock.Mock(success=True, error='')
+
+            def send_command(self, command):
+                self.commands.append(command)
+                if command == 'show running-config':
+                    return mock.Mock(
+                        success=True, error='',
+                        output='interface Gi0/1\n description old\n',
+                    )
+                return mock.Mock(success=True, error='')
+
+        driver = FakeDriver()
+        saved = []
+        with mock.patch.object(
+            push_service, '_connection_info',
+            return_value={'ip_address': '10.0.0.1', 'platform': 'cisco_ios'},
+        ), mock.patch(
+            'netops.engine.drivers.factory.DriverFactory.get_driver',
+            return_value=driver,
+        ):
+            with self.assertRaises(push_service.PushFailed) as caught:
+                push_service._push_one(
+                    {'id': 'd1'}, ['vlan 100'], save=True,
+                    backup=True, rollback=True,
+                    snapshot_callback=lambda content: saved.append(content) or 'snap-1',
+                )
+        outcome = caught.exception.outcome
+        self.assertEqual(outcome['rollback_status'], 'success')
+        self.assertEqual(outcome['backup_snapshot_id'], 'snap-1')
+        self.assertEqual(len(outcome['backup_hash']), 64)
+        self.assertGreaterEqual(outcome['diff_added'], 1)
+        self.assertEqual(len(saved), 1)
+        self.assertIn('description old', saved[0])
+        self.assertEqual(driver.configs[0], ['vlan 100'])
+        self.assertIn('description old', driver.configs[1][1])
+
+    def test_push_template_passes_backup_flags(self):
+        conn = _PushConn(device={
+            'id': 'd1', 'hostname': 'sw-1', 'vendor': 'cisco', 'platform': 'cisco_ios',
+        })
+        rendered = {'success': True, 'errors': [], 'rendered_output': 'vlan 100'}
+        with mock.patch.object(
+            template_service, 'get_template', return_value=self._template(),
+        ), mock.patch.object(template_service, 'render', return_value=rendered), \
+                mock.patch.object(
+                    push_service, '_push_one', return_value={'saved': False},
+                ) as push_one:
+            result = push_service.push_template(
+                conn, 'tpl-1',
+                {'device_ids': ['d1'], 'confirm': True, 'backup': False, 'rollback': False},
+            )
+        self.assertTrue(push_one.call_args.kwargs['backup'] is False)
+        self.assertTrue(push_one.call_args.kwargs['rollback'] is False)
+        self.assertFalse(result['backup'])
+        self.assertFalse(result['rollback'])
+
+    def test_push_backup_snapshot_insert_matches_columns(self):
+        conn = _PushConn()
+        metadata = {
+            'integrity_status': 'verified', 'truncation_reason': '',
+            'raw_hash': 'raw', 'normalized_hash': 'norm', 'line_count': 3,
+            'section_count': 1, 'lifecycle_status': 'current',
+            'normalizer_version': 'v1',
+        }
+        storage = ('s3', 'cfg-1', 'bucket', 'key', '', 10, 'sha', 'text/plain',
+                   'READY', '', 'now')
+        with mock.patch(
+            'netops.engine.config_backup_runner._config_snapshot_metadata',
+            return_value=metadata,
+        ), mock.patch(
+            'netops.engine.config_backup_runner._storage_columns',
+            return_value=storage,
+        ), mock.patch(
+            'netops.engine.services.config_snapshot_storage.put_snapshot_content',
+            return_value=object(),
+        ), mock.patch(
+            'netops.engine.services.storage_service.build_storage_service',
+            return_value=object(),
+        ):
+            snapshot_id = push_service._save_push_backup(
+                conn, {'id': 'd1', 'hostname': 'sw-1', 'vendor': 'cisco'},
+                'vlan 100\n', 'tester',
+            )
+        self.assertTrue(snapshot_id.startswith('snap-'))
+        insert = [item for item in conn.statements if 'INSERT INTO config_snapshots' in item[0]][0]
+        self.assertEqual(insert[1][0], snapshot_id)
+        self.assertEqual(len(insert[1]), 31)
+        self.assertEqual(conn.commits, 1)
 
     def test_push_permissions(self):
         from netops.config.wave2_views import ConfigTemplateViewSet

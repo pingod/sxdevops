@@ -342,6 +342,12 @@
         <el-form-item label="保存配置">
           <el-checkbox v-model="pushSave">下发后保存启动配置</el-checkbox>
         </el-form-item>
+        <el-form-item label="下发保护">
+          <div>
+            <el-checkbox v-model="pushBackup">下发前备份运行配置并计算差异</el-checkbox>
+            <el-checkbox v-model="pushRollback" :disabled="!pushBackup">失败时自动回滚到备份配置</el-checkbox>
+          </div>
+        </el-form-item>
         <el-form-item label="风险确认">
           <el-checkbox v-model="pushConfirm">我确认在所选设备执行渲染后的配置命令</el-checkbox>
         </el-form-item>
@@ -369,6 +375,12 @@
           <el-table-column label="已保存" width="80">
             <template #default="{ row }">{{ row.saved ? '是' : '否' }}</template>
           </el-table-column>
+          <el-table-column label="差异" width="100">
+            <template #default="{ row }">+{{ row.diff_added || 0 }} / -{{ row.diff_removed || 0 }}</template>
+          </el-table-column>
+          <el-table-column label="回滚" width="90">
+            <template #default="{ row }">{{ row.rollback_status || '-' }}</template>
+          </el-table-column>
           <el-table-column prop="error" label="错误" min-width="200" />
         </el-table>
       </template>
@@ -385,6 +397,12 @@
         </el-table-column>
         <el-table-column label="保存" width="70">
           <template #default="{ row }">{{ row.saved ? '是' : '否' }}</template>
+        </el-table-column>
+        <el-table-column label="差异" width="100">
+          <template #default="{ row }">+{{ row.diff_added || 0 }} / -{{ row.diff_removed || 0 }}</template>
+        </el-table-column>
+        <el-table-column label="回滚" width="90">
+          <template #default="{ row }">{{ row.rollback_status || '-' }}</template>
         </el-table-column>
         <el-table-column prop="error" label="错误" min-width="180" />
         <el-table-column label="操作人" width="110">
@@ -531,6 +549,8 @@ const pushDeviceIds = ref([])
 const pushDevices = ref([])
 const pushDevicesLoading = ref(false)
 const pushSave = ref(false)
+const pushBackup = ref(true)
+const pushRollback = ref(true)
 const pushConfirm = ref(false)
 const pushResult = ref({})
 const pushRuns = ref([])
@@ -927,6 +947,8 @@ async function openPush(row) {
   pushResult.value = {}
   pushDeviceIds.value = []
   pushSave.value = false
+  pushBackup.value = true
+  pushRollback.value = true
   pushConfirm.value = false
   const template = await getConfigTemplate(row.id)
   pushTemplate.value = template
@@ -946,6 +968,8 @@ async function runPush() {
       device_ids: pushDeviceIds.value,
       parameters: pushValues.value,
       save: pushSave.value,
+      backup: pushBackup.value,
+      rollback: pushRollback.value && pushBackup.value,
       confirm: true,
     })
     pushResult.value = result
