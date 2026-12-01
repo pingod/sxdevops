@@ -13,7 +13,7 @@ from rest_framework.response import Response
 from netops.core.audit import mirror_event
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
-from . import jit, services
+from . import jit, remote_desktop, services, terminal
 
 
 def _run(function, *args, **kwargs):
@@ -58,7 +58,34 @@ class PamSessionViewSet(NetopsServiceViewSet):
         'export': 'netops.pam.view',
         'recording': 'netops.pam.view',
         'kill': 'netops.pam.operate',
+        'create': 'netops.pam.request',
     }
+
+    def create(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        can_operate = _can_operate(request.user)
+        if str(data.get('access_level') or 'normal').strip().lower() == 'admin':
+            _verify_admin_mfa(request, data)
+        payload = _run(
+            terminal.create_terminal_session,
+            data,
+            requester_username=request.user.get_username(),
+            requester_user_id=str(request.user.pk),
+            can_operate=can_operate,
+            tenant_id=str(self.netops_user().get('tenant_id') or terminal.DEFAULT_TENANT),
+        )
+        mirror_event(
+            request=request,
+            action='pam.terminal.session.create',
+            title=f'发起 PAM 受控终端 {payload.get("session_id")}',
+            summary=str((payload.get('asset') or {}).get('hostname') or ''),
+            severity='warning' if payload.get('access_level') == 'admin' else 'info',
+            resource_type='netops_pam_session',
+            resource_id=str(payload.get('session_id') or ''),
+            resource_name=str((payload.get('asset') or {}).get('hostname') or ''),
+            metadata={'access_level': payload.get('access_level')},
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
 
     def list(self, request):
         page, page_size = _paged(request)
@@ -299,6 +326,115 @@ def _is_netops_admin(user):
         getattr(user, 'is_superuser', False)
         or user_has_permissions(user, ['netops.admin'])
     )
+
+
+def _can_operate(user):
+    """受控会话操作权限或超级管理员可直接发起会话。"""
+    from rbac.services import user_has_permissions
+
+    return bool(
+        getattr(user, 'is_superuser', False)
+        or user_has_permissions(user, ['netops.pam.operate'])
+    )
+
+
+def _verify_admin_mfa(request, data):
+    from netops.core import mfa as mfa_service
+
+    code = str((data or {}).get('mfa_code') or '').strip()
+    if not code:
+        raise ValidationError('特权访问需要提供 MFA 动态码')
+    _run(mfa_service.verify, request.user, code)
+    return True
+
+
+class PamRemoteDesktopViewSet(NetopsServiceViewSet):
+    """PAM 远程桌面：资产档案、会话创建与过期回收。"""
+
+    netops_module = 'pam'
+    rbac_permissions = {
+        'sessions': 'netops.pam.request',
+        'profiles': 'netops.pam.view',
+        'save_profile': 'netops.pam.operate',
+        'recover': 'netops.pam.operate',
+    }
+
+    def list(self, request):
+        page, page_size = _paged(request)
+        return Response(_run(
+            services.list_assets,
+            search=request.query_params.get('search') or '',
+            limit=page_size,
+        ))
+
+    @action(detail=False, methods=['post'], url_path='sessions')
+    def sessions(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        if str(data.get('access_level') or 'normal').strip().lower() == 'admin':
+            _verify_admin_mfa(request, data)
+        payload = _run(
+            remote_desktop.create_session,
+            data,
+            requester_username=request.user.get_username(),
+            requester_user_id=str(request.user.pk),
+            can_operate=_can_operate(request.user),
+            mfa_verified=True,
+            tenant_id=str(self.netops_user().get('tenant_id') or remote_desktop.DEFAULT_TENANT),
+        )
+        mirror_event(
+            request=request,
+            action='pam.remote_desktop.session.create',
+            title=f'发起远程桌面 {payload.get("protocol", "").upper()} {payload.get("session_id")}',
+            summary=str((payload.get('asset') or {}).get('hostname') or ''),
+            severity='warning' if payload.get('access_level') == 'admin' else 'info',
+            resource_type='netops_pam_session',
+            resource_id=str(payload.get('session_id') or ''),
+            resource_name=str((payload.get('asset') or {}).get('hostname') or ''),
+            metadata={'protocol': payload.get('protocol')},
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    @action(
+        detail=False,
+        methods=['get'],
+        url_path=r'profiles/(?P<asset_id>[^/.]+)',
+    )
+    def profiles(self, request, asset_id=None):
+        return Response(_run(remote_desktop.list_profiles, asset_id))
+
+    @action(
+        detail=False,
+        methods=['put'],
+        url_path=r'profiles/(?P<asset_id>[^/.]+)/(?P<protocol>rdp|vnc)',
+    )
+    def save_profile(self, request, asset_id=None, protocol=None):
+        payload = _run(
+            remote_desktop.save_profile,
+            asset_id,
+            protocol,
+            request.data or {},
+            actor=request.user.get_username(),
+        )
+        mirror_event(
+            request=request,
+            action='pam.remote_desktop.profile.save',
+            title=f'保存远程桌面档案 {asset_id}/{protocol}',
+            summary=str(payload.get('profile_name') or ''),
+            resource_type='netops_asset_remote_desktop_profile',
+            resource_id=str(payload.get('id') or ''),
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['post'])
+    def recover(self, request):
+        payload = _run(remote_desktop.recover_expired_sessions)
+        mirror_event(
+            request=request,
+            action='pam.remote_desktop.recover',
+            title='回收过期远程桌面会话',
+            summary=f'处理 {payload.get("attempted", 0)}，关闭 {payload.get("closed", 0)}',
+        )
+        return Response(payload)
 
 
 class PamJitGrantViewSet(NetopsServiceViewSet):

@@ -5,11 +5,17 @@ from .views import (
     PamAccessRequestViewSet,
     PamAssetViewSet,
     PamJitGrantViewSet,
+    PamRemoteDesktopViewSet,
     PamSessionViewSet,
 )
 
 router = DefaultRouter()
 router.register('pam/sessions', PamSessionViewSet, basename='netops-pam-session')
+router.register(
+    'pam/remote-desktop',
+    PamRemoteDesktopViewSet,
+    basename='netops-pam-remote-desktop',
+)
 router.register(
     'pam/access-requests', PamAccessRequestViewSet, basename='netops-pam-access-request'
 )

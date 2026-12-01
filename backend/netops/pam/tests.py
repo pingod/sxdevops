@@ -9,12 +9,13 @@ from django.urls import reverse
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
-from netops.pam import jit, services
+from netops.pam import jit, remote_desktop, services, terminal
 from netops.pam.urls import router
 from netops.pam.views import (
     PamAccessRequestViewSet,
     PamAssetViewSet,
     PamJitGrantViewSet,
+    PamRemoteDesktopViewSet,
     PamSessionViewSet,
 )
 
@@ -24,7 +25,13 @@ class PamRouteTests(SimpleTestCase):
         prefixes = {prefix for prefix, _viewset, _basename in router.registry}
         self.assertEqual(
             prefixes,
-            {'pam/sessions', 'pam/access-requests', 'pam/assets', 'pam/jit-grants'},
+            {
+                'pam/sessions',
+                'pam/access-requests',
+                'pam/assets',
+                'pam/jit-grants',
+                'pam/remote-desktop',
+            },
         )
 
     def test_app_is_installed(self):
@@ -47,6 +54,30 @@ class PamRouteTests(SimpleTestCase):
         self.assertEqual(
             reverse('netops-pam-session-recording', kwargs={'pk': 's1'}),
             '/api/netops/pam/sessions/s1/recording/',
+        )
+
+    def test_remote_desktop_routes_are_reversible(self):
+        self.assertEqual(
+            reverse('netops-pam-remote-desktop-sessions'),
+            '/api/netops/pam/remote-desktop/sessions/',
+        )
+        self.assertEqual(
+            reverse(
+                'netops-pam-remote-desktop-profiles',
+                kwargs={'asset_id': 'a1'},
+            ),
+            '/api/netops/pam/remote-desktop/profiles/a1/',
+        )
+        self.assertEqual(
+            reverse(
+                'netops-pam-remote-desktop-save-profile',
+                kwargs={'asset_id': 'a1', 'protocol': 'rdp'},
+            ),
+            '/api/netops/pam/remote-desktop/profiles/a1/rdp/',
+        )
+        self.assertEqual(
+            reverse('netops-pam-remote-desktop-recover'),
+            '/api/netops/pam/remote-desktop/recover/',
         )
 
     def test_access_request_routes_are_reversible(self):
@@ -103,6 +134,7 @@ class PamFeatureTests(SimpleTestCase):
             PamAccessRequestViewSet,
             PamAssetViewSet,
             PamJitGrantViewSet,
+            PamRemoteDesktopViewSet,
         ):
             self.assertEqual(view_class.netops_module, 'pam', view_class.__name__)
 
@@ -123,6 +155,27 @@ class PamPermissionTests(SimpleTestCase):
             )
         self.assertEqual(
             self._codes(PamSessionViewSet, 'kill'), ('netops.pam.operate',)
+        )
+        self.assertEqual(
+            self._codes(PamSessionViewSet, 'create'), ('netops.pam.request',)
+        )
+
+    def test_remote_desktop_permissions(self):
+        self.assertEqual(
+            self._codes(PamRemoteDesktopViewSet, 'sessions'),
+            ('netops.pam.request',),
+        )
+        self.assertEqual(
+            self._codes(PamRemoteDesktopViewSet, 'profiles'),
+            ('netops.pam.view',),
+        )
+        self.assertEqual(
+            self._codes(PamRemoteDesktopViewSet, 'save_profile'),
+            ('netops.pam.operate',),
+        )
+        self.assertEqual(
+            self._codes(PamRemoteDesktopViewSet, 'recover'),
+            ('netops.pam.operate',),
         )
 
     def test_jit_grant_permissions(self):
@@ -285,3 +338,125 @@ class PamJitPayloadTests(SimpleTestCase):
         self.assertEqual(item['allowed_actions'], ['show'])
         self.assertTrue(item['expired'])
         self.assertEqual(item['state_label'], '生效中')
+
+
+class PamTerminalPayloadTests(SimpleTestCase):
+    def test_terminal_session_requires_asset(self):
+        with self.assertRaisesMessage(ValueError, '请选择资产'):
+            terminal.create_terminal_session(
+                {},
+                requester_username='tester',
+                requester_user_id='u1',
+                can_operate=True,
+            )
+
+    def test_terminal_session_validates_level_and_method(self):
+        with self.assertRaisesMessage(ValueError, '访问级别无效'):
+            terminal.create_terminal_session(
+                {'asset_id': 'a1', 'access_level': 'root'},
+                requester_username='tester',
+                requester_user_id='u1',
+                can_operate=True,
+            )
+        with self.assertRaisesMessage(ValueError, '暂只支持 Web 受控终端'):
+            terminal.create_terminal_session(
+                {'asset_id': 'a1', 'connect_method': 'agent'},
+                requester_username='tester',
+                requester_user_id='u1',
+                can_operate=True,
+            )
+
+    def test_admin_level_requires_operate_permission(self):
+        with self.assertRaisesMessage(PermissionError, '特权访问'):
+            terminal.create_terminal_session(
+                {'asset_id': 'a1', 'access_level': 'admin'},
+                requester_username='tester',
+                requester_user_id='u1',
+                can_operate=False,
+            )
+
+    def test_invalid_token_is_rejected_without_query(self):
+        self.assertIsNone(terminal.validate_session_token(''))
+        self.assertIsNone(terminal.validate_session_token('x' * 201))
+
+
+class PamRemoteDesktopPayloadTests(SimpleTestCase):
+    def test_session_requires_asset_protocol_and_reason(self):
+        base = {
+            'requester_username': 'tester',
+            'requester_user_id': 'u1',
+            'can_operate': True,
+        }
+        with self.assertRaisesMessage(ValueError, '请选择资产'):
+            remote_desktop.create_session({}, **base)
+        with self.assertRaisesMessage(ValueError, '远程桌面协议无效'):
+            remote_desktop.create_session(
+                {'asset_id': 'a1', 'protocol': 'ssh', 'reason': 'check'},
+                **base,
+            )
+        with self.assertRaisesMessage(ValueError, '请填写发起远程桌面的原因'):
+            remote_desktop.create_session(
+                {'asset_id': 'a1', 'protocol': 'rdp', 'reason': 'x'},
+                **base,
+            )
+
+    def test_admin_remote_desktop_requires_permission_and_mfa(self):
+        payload = {'asset_id': 'a1', 'protocol': 'rdp', 'access_level': 'admin', 'reason': 'check'}
+        with self.assertRaisesMessage(PermissionError, '受控会话操作权限'):
+            remote_desktop.create_session(
+                payload,
+                requester_username='tester',
+                requester_user_id='u1',
+                can_operate=False,
+            )
+        with self.assertRaisesMessage(PermissionError, 'MFA 动态码验证'):
+            remote_desktop.create_session(
+                payload,
+                requester_username='tester',
+                requester_user_id='u1',
+                can_operate=True,
+                mfa_verified=False,
+            )
+
+    def test_target_host_validation(self):
+        self.assertEqual(remote_desktop._validate_host('10.0.0.10'), '10.0.0.10')
+        self.assertEqual(
+            remote_desktop._validate_host('host.example.com'), 'host.example.com'
+        )
+        for value in ('', 'http://10.0.0.10', 'user@host', 'bad host'):
+            with self.assertRaisesMessage(ValueError, '资产管理地址无效'):
+                remote_desktop._validate_host(value)
+
+    def test_ticket_digest_is_sha256(self):
+        self.assertEqual(
+            remote_desktop._ticket_digest('ticket'),
+            '14069429150abcbf244c4c2fb2c4c46a49c93ca9457263ecd9ebb176de3a58bb',
+        )
+
+    def test_recording_locations_are_session_scoped(self):
+        spool, guacd = remote_desktop.recording_locations('pam-rdp-test')
+        self.assertTrue(str(spool).endswith('pam-rdp-test/pam-rdp-test.guac'))
+        self.assertEqual(guacd, '/recordings/pam-rdp-test')
+
+
+class PamWebSocketRoutingTests(SimpleTestCase):
+    @override_settings(NETOPS_ENABLED=True, NETOPS_MODULES=['core', 'pam'])
+    def test_pam_websocket_patterns(self):
+        from netops.pam import routing
+
+        patterns = [item.pattern.regex.pattern for item in routing._build()]
+        self.assertEqual(len(patterns), 2)
+        self.assertTrue(any('remote-desktop' in pattern for pattern in patterns))
+        self.assertTrue(any(pattern.startswith('ws/netops/pam/') for pattern in patterns))
+
+    @override_settings(NETOPS_ENABLED=True, NETOPS_MODULES=['core'])
+    def test_pam_websocket_requires_module(self):
+        from netops.pam import routing
+
+        self.assertEqual(routing._build(), [])
+
+    @override_settings(NETOPS_ENABLED=False)
+    def test_pam_websocket_requires_netops(self):
+        from netops.pam import routing
+
+        self.assertEqual(routing._build(), [])

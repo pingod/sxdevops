@@ -23,6 +23,10 @@ Python 包附带的许可文件由 pip 安装在对应 `.dist-info` 目录，发
 
 NEXORA 的 FastAPI HTTP 层没有复制，接口按波次改写为 DRF；vendored 代码通过 `tools/vendor_nexora_engine.py` 可重复生成。对外分发时保留上述 manifest、许可全文与来源说明，并保留上游版权声明。
 
+`backend/netops/engine/vendor/librenms/` 内置 LibreNMS 的设备识别规则定义（`resources/definitions/os_detection`、`os_discovery`），遵循 **Apache-2.0**；来源提交与文件清单见该目录的 `source-manifest.json`，许可全文见 `LICENSE.txt`。
+
+`frontend/public/vendor/guacamole/1.6.0/` 内置 Apache Guacamole 客户端库 `all.min.js`，遵循 **Apache-2.0**；许可与版权声明随目录内的 `LICENSE`、`NOTICE`、`README.txt` 一并分发。
+
 ## Vendored 子系统：IDC 上架布线引擎（planning/）
 
 `planning/` 目录整体引入自 NetMon-Agent-Platform（原独立项目 IDCBoxLine），遵循 **MPL-2.0**（文件级 copyleft），与项目其余部分的 MIT 许可互不影响。上游仓库未附 LICENSE 文件，`planning/LICENSE` 为 MPL-2.0 官方标准文本，依据上游 README 的许可声明适用。本地修改（认证接入、主题联动、构建配置）逐文件记录在 `planning/NOTICE.md`；对外分发时这些文件须以源码形式提供（MPL-2.0 §3），本仓库随源码分发即满足该要求。引擎 Python 依赖（FastAPI、SQLAlchemy、openpyxl 等）按 `planning/backend/pyproject.toml` 钉版安装，各自许可随 `.dist-info` 保留。

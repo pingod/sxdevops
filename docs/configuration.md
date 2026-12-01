@@ -60,13 +60,17 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | 变量 | 默认 / 含义 |
 | --- | --- |
 | `NETOPS_ENABLED` | 默认 `1`，但主库不是 PostgreSQL 时强制关闭（引擎只支持 PG）；设为 `0` 时 `netops.*` 权限与菜单全部不可见，接口仍安装但无法授权 |
-| `NETOPS_MODULES` | 逗号分隔的已启用模块，默认 `core,inventory,config,monitoring,cmdb,ipam,automation,tickets,changeorders,pam,reporting,platforms,storage,knowledge`；`config` 提供配置快照、备份运行与备份策略，`monitoring` 提供监控、告警、拓扑、WAN 与容量，`cmdb` 提供站点/机架/VLAN/VRF，`ipam` 提供地址空间、前缀、地址、对账与 IP 定位，`automation` 提供作业中心、巡检、脚本库与 Playbook 版本治理，`tickets` 提供故障工单、服务目录/申请、工作日历与 SLA，`changeorders` 提供网络变更工单、审批流转、收藏与模板，`pam` 提供会话审计、访问申请与 JIT 临时授权，`reporting` 提供运行报表，`platforms` 提供平台档案与版本发布，`storage` 提供存储 Provider 状态与 S3 对象浏览，`knowledge` 提供知识库、目录与文档治理 |
+| `NETOPS_MODULES` | 逗号分隔的已启用模块，默认 `core,inventory,config,monitoring,cmdb,ipam,automation,tickets,changeorders,pam,reporting,platforms,storage,knowledge`；`config` 提供配置快照、备份运行与备份策略，`monitoring` 提供监控、告警、拓扑、WAN 与容量，`cmdb` 提供站点/机架/VLAN/VRF，`ipam` 提供地址空间、前缀、地址、对账与 IP 定位，`automation` 提供作业中心、巡检、脚本库与 Playbook 版本治理，`tickets` 提供故障工单、服务目录/申请、工作日历与 SLA，`changeorders` 提供网络变更工单、审批流转、收藏与模板，`pam` 提供受控终端、远程桌面、会话审计、访问申请与 JIT 临时授权，`reporting` 提供运行报表，`platforms` 提供平台档案与版本发布，`storage` 提供存储 Provider 状态与 S3 对象浏览，`knowledge` 提供知识库、目录与文档治理 |
 | `NETOPS_JOB_BATCH_SIZE` | `netops_worker` 每轮最多领取的自动化作业数，默认 `2`；单个作业内部仍按作业自身的并发上限执行目标 |
 | `NETOPS_INSPECTION_MASTER_CRON` | `netops_scheduler` 检查巡检计划是否到期的 cron，默认 `* * * * *`（每分钟）；计划自身仍按各自 `cron_expr` 或一次性 `scheduled_at` 触发 |
 | `NETOPS_CREDENTIAL_ENCRYPTION_KEY` | 网络设备与配置凭据的 PBKDF2 主密钥，与 `CMDB_PASSWORD_ENCRYPTION_KEY` 相互独立。保存任何网络凭据前配置并单独备份；留空时加密/解密直接报错，不会退化为明文 |
 | `NETOPS_STORAGE_ROOT` | 配置快照存储目录，默认 `backend/netops/data/storage`；Compose 挂载 `netops_data` 卷 |
 | `NETOPS_SPOOL_ROOT` | 上传与导出临时目录，默认 `backend/netops/data/spool` |
 | `NETOPS_LIBRENMS_ALLOWED_HOSTS` | LibreNMS 实例 Base URL 允许的主机白名单（逗号分隔，可带端口），默认沿用引擎的 `librenms,localhost,127.0.0.1`；为空时不覆盖引擎默认值 |
+| `GUACAMOLE_JSON_SECRET_KEY` | 自建 Guacamole 的 JSON 鉴权密钥，必须为 32 位十六进制（16 字节）；未配置时远程桌面接口返回「网关不可用」，不建立隧道 |
+| `GUACAMOLE_BASE_URL` | Guacamole 服务地址，默认 `http://guacamole:8080/guacamole`；只允许 `http/https`，不能包含账号、查询串或片段 |
+| `GUACAMOLE_RECORDING_DIR` | 后端可见的远程桌面录像目录，默认 `NETOPS_SPOOL_ROOT/remote_desktop_recordings`；需与 guacd 共享卷 |
+| `GUACAMOLE_GUACD_RECORDING_DIR` | guacd 容器内对应录像目录的绝对路径，默认 `/recordings`；仅拼接服务端生成的会话 ID |
 
 `NETOPS_MODULES` 只控制菜单与权限可见性，不会创建或删除表；schema 由 `netops.core.migrations.0001_nexora_schema` 的基线快照建立。关闭模块比回退数据库更容易，删库会丢失全部网络运维数据。
 

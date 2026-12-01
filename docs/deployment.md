@@ -19,6 +19,8 @@
 
 应用、调度器和 worker 必须使用同一份发行镜像及兼容配置。只更新 Web 会造成 worker 沿用旧图或旧权限逻辑。
 
+PAM 远程桌面（RDP/VNC）不在应用镜像内启动 Guacamole：需要外部部署 Apache Guacamole（含 guacd），配置 `GUACAMOLE_JSON_SECRET_KEY`、`GUACAMOLE_BASE_URL`，并让后端与 guacd 共享录像目录（`GUACAMOLE_RECORDING_DIR` / `GUACAMOLE_GUACD_RECORDING_DIR`）。未配置时受控 SSH 终端与其余 PAM 审计功能不受影响。
+
 发行镜像已内置 `ansible-core` 2.21、`sshpass` 与 `openssh-client`，主机任务选择 Ansible 时无需额外安装；SSH 口令认证依赖 `sshpass`，Ansible 的 ssh 连接插件依赖 `ssh` 客户端。直接在本机源码运行后端时，需按 `backend/requirements.txt` 安装 `ansible-core`，macOS 等系统还需自行安装 `sshpass`，否则会提示未检测到 Ansible 控制端环境。
 
 构建默认全部使用国内源：基础镜像 `docker.m.daocloud.io/library/`、Debian apt `mirrors.aliyun.com`、PyPI `mirrors.aliyun.com`、npm/pnpm `registry.npmmirror.com`；`kubectl` 通过 Debian `kubectl-client` 包安装（1.32.3），不再从 `dl.k8s.io` 下载。可通过 `--build-arg REGISTRY_MIRROR=...`、`DEBIAN_MIRROR=...`、`NPM_REGISTRY=...`、`PIP_INDEX_URL=...` 覆盖。kubectl 与集群小版本可能不一致，仅影响版本偏差提示，常规 API 操作不受影响。

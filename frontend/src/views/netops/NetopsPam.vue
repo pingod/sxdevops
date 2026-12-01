@@ -32,13 +32,14 @@
       <div class="section-toolbar">
         <div class="toolbar-head">
           <span class="toolbar-title">受控访问与审计</span>
-          <span class="toolbar-desc">提供会话审计、命令流水、录像下载与访问审批；实时终端代理由后续波次接入。</span>
+          <span class="toolbar-desc">提供受控终端与远程桌面、会话审计、命令流水、录像下载与访问审批。</span>
         </div>
         <div class="workbench-card-actions">
           <el-button :loading="loading.sessions || loading.requests" @click="reloadActive">
             <el-icon><RefreshRight /></el-icon>
             刷新
           </el-button>
+          <el-button v-if="activeTab === 'sessions' && canRequest" type="primary" @click="openLaunchDialog">发起会话</el-button>
           <el-button v-if="activeTab === 'sessions'" :loading="exporting" @click="exportSessions">导出 CSV</el-button>
           <el-button v-if="activeTab === 'requests' && canRequest" type="primary" @click="openRequestDialog">申请访问</el-button>
           <el-button v-if="activeTab === 'jit' && canOperate" type="primary" @click="openJitDialog">新建授权</el-button>
@@ -416,6 +417,87 @@
         <el-button type="primary" :loading="breakGlass.saving" @click="submitBreakGlass">提交复核</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="launchDialog.visible" title="发起受控会话" width="640px">
+      <el-form label-width="110px" size="small">
+        <el-form-item label="资产" required>
+          <el-select
+            v-model="launchDialog.form.asset_id"
+            filterable
+            remote
+            clearable
+            :remote-method="searchLaunchAssets"
+            :loading="launchDialog.assetLoading"
+            style="width: 100%"
+            placeholder="搜索主机名 / IP / 资产标签"
+            @change="onLaunchAssetChange"
+          >
+            <el-option
+              v-for="item in launchDialog.assets"
+              :key="item.id"
+              :label="`${item.hostname || item.id} (${item.management_ip || item.business_ip || '-'})`"
+              :value="item.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="会话类型">
+          <el-radio-group v-model="launchDialog.form.mode" @change="onLaunchModeChange">
+            <el-radio value="ssh">SSH 终端</el-radio>
+            <el-radio value="rdp">远程桌面 RDP</el-radio>
+            <el-radio value="vnc">远程桌面 VNC</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="访问级别">
+          <el-radio-group v-model="launchDialog.form.access_level">
+            <el-radio value="normal">普通</el-radio>
+            <el-radio value="admin" :disabled="!canOperate">特权（需要 MFA）</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="launchDialog.form.mode !== 'ssh'" label="发起原因" required>
+          <el-input v-model="launchDialog.form.reason" type="textarea" :rows="2" maxlength="500" placeholder="远程桌面临时开通，审批与审计需要" />
+        </el-form-item>
+        <el-form-item v-if="launchDialog.form.access_level === 'admin'" label="MFA 动态码" required>
+          <el-input v-model="launchDialog.form.mfa_code" maxlength="6" placeholder="身份验证器 6 位动态码" />
+        </el-form-item>
+        <el-form-item v-if="launchDialog.form.access_level === 'normal' && !canOperate" label="授权来源">
+          <span class="netops-form-hint">普通账号需要先提交并通过该资产的访问申请（「访问申请」标签页）。</span>
+        </el-form-item>
+        <template v-if="launchDialog.form.mode !== 'ssh'">
+          <el-divider content-position="left">远程桌面档案</el-divider>
+          <el-form-item label="端口">
+            <el-input-number v-model="launchDialog.profile.port" :min="1" :max="65535" controls-position="right" />
+          </el-form-item>
+          <el-form-item v-if="launchDialog.form.mode === 'rdp'" label="RDP 域">
+            <el-input v-model="launchDialog.profile.rdp_domain" maxlength="255" placeholder="可选" />
+          </el-form-item>
+          <el-form-item v-if="launchDialog.form.mode === 'rdp'" label="安全模式">
+            <el-select v-model="launchDialog.profile.rdp_security_mode" style="width: 200px">
+              <el-option label="协商（any）" value="any" />
+              <el-option label="NLA" value="nla" />
+              <el-option label="TLS" value="tls" />
+              <el-option label="RDP" value="rdp" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="剪贴板">
+            <el-switch v-model="launchDialog.profile.clipboard_enabled" />
+            <span class="netops-form-hint">开启后允许复制粘贴，默认关闭。</span>
+          </el-form-item>
+          <el-form-item>
+            <el-button v-if="canOperate" :loading="launchDialog.profileSaving" @click="saveLaunchProfile">保存档案</el-button>
+            <span class="netops-form-hint">{{ launchDialog.profileHint }}</span>
+          </el-form-item>
+        </template>
+      </el-form>
+      <template #footer>
+        <el-button @click="launchDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="launchDialog.saving" :disabled="!launchDialog.form.asset_id" @click="submitLaunch">
+          打开会话
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <PamTerminalDialog v-model="terminalDialog.visible" :token="terminalDialog.token" :title="terminalDialog.title" />
+    <PamRemoteDesktopDialog v-model="rdpDialog.visible" :ws-url="rdpDialog.wsUrl" :title="rdpDialog.title" />
   </div>
 </template>
 
@@ -423,12 +505,17 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Lock, RefreshRight } from '@element-plus/icons-vue'
+import PamRemoteDesktopDialog from '@/components/netops/PamRemoteDesktopDialog.vue'
+import PamTerminalDialog from '@/components/netops/PamTerminalDialog.vue'
 import {
   approvePamAccessRequest,
   checkPamJitGrant,
   createPamAccessRequest,
   createPamJitGrant,
+  createPamRemoteDesktopSession,
+  createPamTerminalSession,
   exportPamSessions,
+  getPamRemoteDesktopProfiles,
   getPamSession,
   getPamSessionCommands,
   getPamSessionRecording,
@@ -440,6 +527,7 @@ import {
   rejectPamAccessRequest,
   reviewPamBreakGlass,
   revokePamJitGrant,
+  savePamRemoteDesktopProfile,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
 
@@ -490,6 +578,161 @@ const detail = reactive({ visible: false, loading: false, session: null, command
 const recordingLoading = ref(false)
 const requestDialog = reactive({ visible: false, saving: false, assetLoading: false, assets: [], form: { asset_id: '', access_level: 'normal', reason: '' } })
 const reviewDialog = reactive({ visible: false, saving: false, mode: 'approve', row: null, form: { ttl_minutes: 5, comment: '' } })
+
+const launchDialog = reactive({
+  visible: false,
+  saving: false,
+  assetLoading: false,
+  profileSaving: false,
+  assets: [],
+  profileHint: '选择资产后加载远程桌面档案；未配置时需要先保存。',
+  form: { asset_id: '', mode: 'ssh', access_level: 'normal', reason: '', mfa_code: '' },
+  profile: { port: 3389, rdp_domain: '', rdp_security_mode: 'nla', clipboard_enabled: false },
+})
+const terminalDialog = reactive({ visible: false, token: '', title: 'PAM 受控终端' })
+const rdpDialog = reactive({ visible: false, wsUrl: '', title: 'PAM 远程桌面' })
+
+function resetLaunchProfile(protocol) {
+  Object.assign(launchDialog.profile, {
+    port: protocol === 'vnc' ? 5900 : 3389,
+    rdp_domain: '',
+    rdp_security_mode: 'nla',
+    clipboard_enabled: false,
+  })
+  launchDialog.profileHint = '选择资产后加载远程桌面档案；未配置时需要先保存。'
+}
+
+async function loadLaunchAssets(search = '') {
+  launchDialog.assetLoading = true
+  try {
+    const data = await listPamAssets({ search, limit: 50 })
+    launchDialog.assets = Array.isArray(data?.items) ? data.items : []
+  } catch (error) {
+    launchDialog.assets = []
+  } finally {
+    launchDialog.assetLoading = false
+  }
+}
+
+function searchLaunchAssets(query) {
+  loadLaunchAssets(query || '')
+}
+
+function openLaunchDialog() {
+  Object.assign(launchDialog.form, {
+    asset_id: '',
+    mode: 'ssh',
+    access_level: 'normal',
+    reason: '',
+    mfa_code: '',
+  })
+  resetLaunchProfile('rdp')
+  launchDialog.visible = true
+  loadLaunchAssets()
+}
+
+async function onLaunchAssetChange() {
+  if (launchDialog.form.mode === 'ssh') return
+  await loadLaunchProfile()
+}
+
+async function onLaunchModeChange(value) {
+  resetLaunchProfile(value === 'vnc' ? 'vnc' : 'rdp')
+  if (value !== 'ssh' && launchDialog.form.asset_id) {
+    await loadLaunchProfile()
+  }
+}
+
+async function loadLaunchProfile() {
+  if (!launchDialog.form.asset_id) return
+  const protocol = launchDialog.form.mode
+  try {
+    const data = await getPamRemoteDesktopProfiles(launchDialog.form.asset_id)
+    const profile = (data?.items || []).find((item) => item.protocol === protocol)
+    if (profile) {
+      Object.assign(launchDialog.profile, {
+        port: profile.port || (protocol === 'vnc' ? 5900 : 3389),
+        rdp_domain: profile.rdp_domain || '',
+        rdp_security_mode: profile.rdp_security_mode || 'nla',
+        clipboard_enabled: Boolean(profile.clipboard_enabled),
+      })
+      launchDialog.profileHint = profile.enabled ? '已加载现有档案。' : '档案已停用，请保存后重新启用。'
+    } else {
+      launchDialog.profileHint = '尚未配置远程桌面档案，请先保存档案。'
+    }
+  } catch (error) {
+    launchDialog.profileHint = '远程桌面档案加载失败。'
+  }
+}
+
+async function saveLaunchProfile() {
+  if (!launchDialog.form.asset_id || launchDialog.form.mode === 'ssh') return
+  launchDialog.profileSaving = true
+  try {
+    await savePamRemoteDesktopProfile(
+      launchDialog.form.asset_id,
+      launchDialog.form.mode,
+      {
+        port: launchDialog.profile.port,
+        rdp_domain: launchDialog.profile.rdp_domain,
+        rdp_security_mode: launchDialog.profile.rdp_security_mode,
+        clipboard_enabled: launchDialog.profile.clipboard_enabled,
+        enabled: true,
+      },
+    )
+    launchDialog.profileHint = '档案已保存。'
+    ElMessage.success('远程桌面档案已保存')
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '保存远程桌面档案失败'))
+  } finally {
+    launchDialog.profileSaving = false
+  }
+}
+
+async function submitLaunch() {
+  const form = launchDialog.form
+  if (!form.asset_id) {
+    ElMessage.warning('请选择资产')
+    return
+  }
+  if (form.access_level === 'admin' && !form.mfa_code.trim()) {
+    ElMessage.warning('特权访问需要 MFA 动态码')
+    return
+  }
+  launchDialog.saving = true
+  try {
+    if (form.mode === 'ssh') {
+      const payload = await createPamTerminalSession({
+        asset_id: form.asset_id,
+        access_level: form.access_level,
+        connect_method: 'web',
+        mfa_code: form.mfa_code.trim() || undefined,
+      })
+      launchDialog.visible = false
+      terminalDialog.title = `PAM 受控终端 · ${payload?.asset?.hostname || form.asset_id}`
+      terminalDialog.token = payload?.session_token || ''
+      terminalDialog.visible = Boolean(terminalDialog.token)
+      await loadSessions()
+    } else {
+      const payload = await createPamRemoteDesktopSession({
+        asset_id: form.asset_id,
+        protocol: form.mode,
+        access_level: form.access_level,
+        reason: form.reason.trim(),
+        mfa_code: form.mfa_code.trim() || undefined,
+      })
+      launchDialog.visible = false
+      rdpDialog.title = `PAM ${String(form.mode).toUpperCase()} · ${payload?.asset?.hostname || form.asset_id}`
+      rdpDialog.wsUrl = payload?.connect?.ws_url || ''
+      rdpDialog.visible = Boolean(rdpDialog.wsUrl)
+      await loadSessions()
+    }
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '发起受控会话失败'))
+  } finally {
+    launchDialog.saving = false
+  }
+}
 
 const pageActive = computed(() => sessions.items.filter((row) => ['active', 'connecting'].includes(row.status)).length)
 const pageRisky = computed(() => sessions.items.filter((row) => isHighRisk(row.risk_level) || isMediumRisk(row.risk_level)).length)
