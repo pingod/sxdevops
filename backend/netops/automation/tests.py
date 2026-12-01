@@ -1,5 +1,7 @@
 """Wave 5 作业中心与巡检的单元测试（不访问 nexora 数据库）。"""
+import json
 import os
+import tempfile
 from datetime import datetime, timezone
 from unittest import mock
 
@@ -983,6 +985,101 @@ class JobRunnerLoggingTests(SimpleTestCase):
             job_runner.TERMINAL_STATUSES,
             {'succeeded', 'partially_failed', 'failed', 'cancelled', 'timeout'},
         )
+
+
+class InspectionReportTests(SimpleTestCase):
+    """巡检报告导出：格式校验与 Excel/HTML/JSON/PDF 生成。"""
+
+    def _detail(self):
+        return {
+            'id': 'run-demo',
+            'name': '例行网络巡检',
+            'started_at': '2026-12-01T10:00:00',
+            'completed_at': '2026-12-01T10:05:00',
+            'report_type': 'inspection',
+        }
+
+    def _results(self):
+        return [
+            {
+                'hostname': 'sw1', 'ip_address': '10.0.0.1', 'platform': 'cisco_ios',
+                'status': 'completed', 'health_status': 'healthy',
+                'findings_json': '[]',
+            },
+            {
+                'hostname': 'sw2', 'ip_address': '10.0.0.2', 'platform': 'cisco_ios',
+                'status': 'completed', 'health_status': 'warning',
+                'findings_json': json.dumps([
+                    {'severity': 'warning', 'item': 'CPU', 'message': 'CPU 偏高'},
+                ], ensure_ascii=False),
+            },
+        ]
+
+    def _render(self, fmt):
+        from netops.automation import inspection_report
+        from netops.engine.core import report_generator
+
+        path = tempfile.mktemp(suffix=f'.{fmt}')
+        try:
+            with mock.patch.object(
+                report_generator, '_get_system_name', return_value='SxDevOps'
+            ):
+                inspection_report.render_report(
+                    dict(self._detail()),
+                    [dict(item) for item in self._results()],
+                    fmt,
+                    path,
+                )
+            with open(path, 'rb') as handle:
+                return handle.read()
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_render_report_rejects_unknown_format(self):
+        from netops.automation import inspection_report
+
+        with self.assertRaisesMessage(ValueError, '不支持的导出格式'):
+            inspection_report.render_report({}, [], 'docx', tempfile.mktemp())
+
+    def test_render_report_builds_xlsx_html_json(self):
+        xlsx = self._render('xlsx')
+        self.assertTrue(xlsx.startswith(b'PK'))
+        html = self._render('html').decode('utf-8')
+        self.assertIn('巡检摘要', html)
+        self.assertIn('sw2', html)
+        payload = json.loads(self._render('json').decode('utf-8'))
+        self.assertTrue(payload)
+
+    def test_render_report_builds_pdf_when_cjk_font_available(self):
+        from netops.automation import inspection_report
+
+        if not inspection_report.resolve_cjk_font():
+            self.skipTest('未安装中文字体')
+        self.assertTrue(self._render('pdf').startswith(b'%PDF'))
+
+    def test_export_uses_service_detail_and_returns_filename(self):
+        from netops.automation import inspection_report
+        from netops.engine.core import report_generator
+
+        detail = dict(self._detail(), results=self._results())
+        with mock.patch.object(
+            services, 'get_inspection_run', return_value=detail
+        ), mock.patch.object(
+            report_generator, '_get_system_name', return_value='SxDevOps'
+        ):
+            payload = inspection_report.export_inspection_report('run-1', 'json')
+        self.assertIn('run-1', payload['filename'])
+        self.assertTrue(payload['filename'].endswith('.json'))
+        self.assertEqual(payload['content_type'], 'application/json; charset=utf-8')
+        self.assertTrue(json.loads(payload['content'].decode('utf-8')))
+
+    def test_export_raises_for_missing_run(self):
+        from netops.automation import inspection_report
+
+        with mock.patch.object(services, 'get_inspection_run', return_value=None):
+            with self.assertRaisesMessage(LookupError, '巡检记录不存在'):
+                inspection_report.export_inspection_report('missing', 'xlsx')
 
 
 class ScriptBindingTests(SimpleTestCase):

@@ -84,6 +84,7 @@ RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
         ca-certificates bash bash-completion sshpass openssh-client \
+        fonts-wqy-microhei \
         kubernetes-client=${KUBECTL_PACKAGE_VERSION}; \
     kubectl version --client; \
     rm -rf /var/lib/apt/lists/*

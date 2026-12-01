@@ -49,6 +49,13 @@ ASSET_COPIES = [
     ('data/textfsm_templates', 'backend/netops/release-textfsm-templates'),
 ]
 
+# 巡检报告模板随引擎进入 netops/engine/templates。上游同目录下的 simhei.ttf
+# 是专有字体，不随仓库分发；部署镜像改为安装 fonts-wqy-microhei。
+REPORT_TEMPLATE_FILES = (
+    'inspection_report.html.j2',
+    'inspection_report_pdf.html.j2',
+)
+
 IMPORT_PACKAGES = (
     'services|core|database|drivers|collectors|schemas|domain|repository|'
     'engine|puresnmp_plugins|scripts|models|ai'
@@ -260,6 +267,15 @@ def main() -> int:
     for path in DEST.rglob('*.py'):
         py_files += 1
         rewritten += rewrite_imports(path)
+
+    report_template_dir = DEST / 'templates'
+    report_template_dir.mkdir(parents=True, exist_ok=True)
+    for name in REPORT_TEMPLATE_FILES:
+        src = source / 'backend' / 'templates' / name
+        if not src.is_file():
+            raise SystemExit(f'缺少报告模板: {src}')
+        shutil.copy2(src, report_template_dir / name)
+        print(f'  copied template {name}')
 
     patch_pg_version(DEST / 'database' / 'schema.py')
     apply_text_patches()

@@ -225,6 +225,10 @@ export const retryAutomationJob = (id) => request.post(`/netops/automation/jobs/
 // Wave 5：巡检
 export const listInspectionRuns = (params = {}) => request.get('/netops/automation/inspection/', { params })
 export const getInspectionRun = (id) => request.get(`/netops/automation/inspection/${id}/`)
+export const exportInspectionReport = (id, format, params = {}) => request.get(
+  `/netops/automation/inspection/${id}/export/`,
+  { params: { format, ...params }, responseType: 'blob' },
+)
 export const compareInspectionRuns = (id, otherRunId) => request.get(`/netops/automation/inspection/${id}/compare/`, { params: { other_run_id: otherRunId } })
 export const getInspectionDeviceHistory = (deviceId, params = {}) => request.get(`/netops/automation/inspection/devices/${deviceId}/history/`, { params })
 export const runInspection = (data) => request.post('/netops/automation/inspection/run/', data)

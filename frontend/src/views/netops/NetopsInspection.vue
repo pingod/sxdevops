@@ -83,6 +83,23 @@
             <el-table-column label="耗时" min-width="150">
               <template #default="{ row }">{{ formatTime(row.started_at) }} → {{ formatTime(row.completed_at) }}</template>
             </el-table-column>
+            <el-table-column label="报告" width="100" fixed="right">
+              <template #default="{ row }">
+                <div @click.stop>
+                  <el-dropdown trigger="click" @command="(fmt) => downloadReport(row, fmt)">
+                    <el-button link type="primary" size="small" :loading="exportingKey === `${row.id}:xlsx`">导出</el-button>
+                    <template #dropdown>
+                      <el-dropdown-menu>
+                        <el-dropdown-item command="xlsx">Excel 报表</el-dropdown-item>
+                        <el-dropdown-item command="pdf">PDF 报表</el-dropdown-item>
+                        <el-dropdown-item command="html">HTML 报表</el-dropdown-item>
+                        <el-dropdown-item command="json">JSON 数据</el-dropdown-item>
+                      </el-dropdown-menu>
+                    </template>
+                  </el-dropdown>
+                </div>
+              </template>
+            </el-table-column>
             <template #empty><el-empty description="暂无巡检记录" :image-size="80" /></template>
           </el-table>
           <div class="netops-pagination">
@@ -203,6 +220,20 @@
           <el-descriptions-item label="范围">{{ scopeLabel(runDetail.run.scope_type) }}{{ runDetail.run.scope_filter ? ` · ${runDetail.run.scope_filter}` : '' }}</el-descriptions-item>
           <el-descriptions-item label="执行人">{{ runDetail.run.created_by || '-' }}</el-descriptions-item>
         </el-descriptions>
+
+        <div v-if="runDetail.run" class="workbench-card-actions inspection-report-actions">
+          <el-dropdown trigger="click" @command="(fmt) => downloadReport(runDetail.run, fmt)">
+            <el-button type="primary" plain :loading="Boolean(exportingKey)">导出巡检报告</el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="xlsx">Excel 报表</el-dropdown-item>
+                <el-dropdown-item command="pdf">PDF 报表</el-dropdown-item>
+                <el-dropdown-item command="html">HTML 报表</el-dropdown-item>
+                <el-dropdown-item command="json">JSON 数据</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </div>
 
         <div class="netops-drawer-section-title">设备结果</div>
         <el-table :data="runDetail.run?.results || []" size="small" stripe>
@@ -344,6 +375,7 @@ import {
   createInspectionSchedule,
   deleteInspectionItem,
   deleteInspectionSchedule,
+  exportInspectionReport,
   getInspectionRun,
   listAutomationScripts,
   listInspectionItems,
@@ -392,6 +424,41 @@ const itemFilters = reactive({ q: '', category: '', method: '', page: 1, page_si
 const loaded = reactive({ runs: false, schedules: false, items: false })
 
 const runDetail = reactive({ visible: false, loading: false, run: null })
+const exportingKey = ref('')
+
+async function downloadReport(row, format) {
+  const runId = row?.id
+  if (!runId) return
+  exportingKey.value = `${runId}:${format}`
+  try {
+    const blob = await exportInspectionReport(runId, format)
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `inspection_${runId}_${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.${format}`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+    ElMessage.success('巡检报告已开始下载')
+  } catch (error) {
+    let message = '导出巡检报告失败'
+    const data = error?.response?.data
+    if (data instanceof Blob) {
+      try {
+        const payload = JSON.parse(await data.text())
+        message = payload?.detail || message
+      } catch {
+        // 非 JSON 错误响应，保留默认提示
+      }
+    } else if (data?.detail) {
+      message = data.detail
+    }
+    ElMessage.error(message)
+  } finally {
+    exportingKey.value = ''
+  }
+}
 const runDialog = reactive({
   visible: false,
   saving: false,
@@ -770,6 +837,10 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.inspection-report-actions {
+  margin-top: 12px;
+  justify-content: flex-end;
+}
 .netops-health-dot {
   display: inline-flex;
   align-items: center;

@@ -1,6 +1,7 @@
 """Wave 5 作业中心、巡检与脚本库接口。"""
 from __future__ import annotations
 
+from django.http import HttpResponse
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
@@ -11,7 +12,15 @@ from netops.core.audit import mirror_event
 from netops.core.views import NetopsConflict, NetopsServiceViewSet, translate_engine_exception
 from rbac.permissions import build_rbac_permission
 
-from . import job_monitor, playbook_runs, playbooks, scheduled_jobs, scripts, services
+from . import (
+    inspection_report,
+    job_monitor,
+    playbook_runs,
+    playbooks,
+    scheduled_jobs,
+    scripts,
+    services,
+)
 
 
 def _run(function, *args, **kwargs):
@@ -154,6 +163,7 @@ class InspectionViewSet(NetopsServiceViewSet):
         'list': 'netops.inspection.view',
         'retrieve': 'netops.inspection.view',
         'compare': 'netops.inspection.view',
+        'export': 'netops.inspection.view',
         'device_history': 'netops.inspection.view',
         'schedules': 'netops.inspection.view',
         'schedule_detail': 'netops.inspection.view',
@@ -194,6 +204,25 @@ class InspectionViewSet(NetopsServiceViewSet):
             raise ValidationError('缺少 other_run_id')
         payload = _run(services.compare_inspection_runs, pk, other_run_id)
         return Response(payload)
+
+    @action(detail=True, methods=['get'])
+    def export(self, request, pk=None):
+        fmt = str(request.query_params.get('format') or 'xlsx').strip().lower()
+        payload = _run(
+            inspection_report.export_inspection_report,
+            pk,
+            fmt,
+            customer_name=request.query_params.get('customer_name') or '',
+            engineer_name=request.query_params.get('engineer_name') or '',
+        )
+        response = HttpResponse(
+            payload['content'], content_type=payload['content_type']
+        )
+        response['Content-Disposition'] = (
+            f'attachment; filename="{payload["filename"]}"'
+        )
+        response['Cache-Control'] = 'no-store'
+        return response
 
     @action(detail=False, methods=['get'], url_path=r'devices/(?P<device_id>[^/.]+)/history')
     def device_history(self, request, device_id=None):
