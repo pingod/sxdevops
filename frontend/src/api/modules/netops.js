@@ -213,6 +213,13 @@ export const deleteWanMaintenanceWindow = (id) => request.delete(`/netops/wan-li
 export const listWanCapacityRecommendations = (params = {}) => request.get('/netops/wan-links/capacity-recommendations/', { params })
 export const refreshWanCapacityRecommendations = () => request.post('/netops/wan-links/capacity-recommendations/refresh/')
 export const updateWanCapacityRecommendation = (id, data) => request.patch(`/netops/wan-links/capacity-recommendations/${id}/`, data)
+export const listWanProbeTargets = (params = {}) => request.get('/netops/wan-links/probe-targets/', { params })
+export const listWanProbeBindings = (params = {}) => request.get('/netops/wan-links/probe-bindings/', { params })
+export const saveWanProbeBinding = (data) => request.post('/netops/wan-links/probe-bindings/', data)
+export const updateWanProbeBinding = (id, data) => request.put(`/netops/wan-links/probe-bindings/${id}/`, data)
+export const deleteWanProbeBinding = (id) => request.delete(`/netops/wan-links/probe-bindings/${id}/`)
+export const listWanAlertEvents = (params = {}) => request.get('/netops/wan-links/alerts/', { params })
+export const updateWanAlertWorkflow = (id, data) => request.post(`/netops/wan-links/alerts/${id}/workflow/`, data)
 
 export const getCapacityOverview = () => request.get('/netops/capacity/')
 export const getCapacityForecast = () => request.get('/netops/capacity/forecast/')

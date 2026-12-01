@@ -35,7 +35,7 @@
           <span class="toolbar-desc">链路状态与利用率来自最近的 WAN 采集结果；点击行查看历史趋势与告警事件。</span>
         </div>
         <div class="workbench-card-actions">
-          <el-button :loading="loading" @click="load">
+          <el-button :loading="loading" @click="refreshActive">
             <el-icon><RefreshRight /></el-icon>
             刷新
           </el-button>
@@ -45,6 +45,10 @@
           </el-button>
           <el-button v-if="canManage && activeTab === 'capacity'" :loading="capacityRefreshing" @click="refreshCapacity">
             刷新容量建议
+          </el-button>
+          <el-button v-if="canManage && activeTab === 'bindings'" type="primary" @click="openBindingDialog">
+            <el-icon><Plus /></el-icon>
+            新建绑定
           </el-button>
         </div>
       </div>
@@ -190,6 +194,147 @@
             </template>
           </el-table>
         </el-tab-pane>
+
+        <el-tab-pane label="告警事件" name="alerts">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-select v-model="alertFilters.status" clearable placeholder="告警状态" style="width: 130px">
+                <el-option label="告警中" value="firing" />
+                <el-option label="已确认" value="acknowledged" />
+                <el-option label="已恢复" value="resolved" />
+                <el-option label="已关闭" value="closed" />
+              </el-select>
+              <el-select v-model="alertFilters.severity" clearable placeholder="级别" style="width: 120px">
+                <el-option label="严重" value="critical" />
+                <el-option label="重要" value="major" />
+                <el-option label="警告" value="warning" />
+                <el-option label="提示" value="info" />
+              </el-select>
+              <el-input
+                v-model="alertFilters.keyword"
+                clearable
+                placeholder="搜索告警 / 链路"
+                style="width: 200px"
+                @keyup.enter="applyAlertFilters"
+              />
+              <el-button type="primary" @click="applyAlertFilters">查询</el-button>
+            </div>
+          </div>
+
+          <el-table v-loading="alertsLoading" :data="alertItems" stripe>
+            <el-table-column label="级别" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="severityTagType(row.severity)">{{ severityLabel(row.severity) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="告警" min-width="260">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.title || row.code || '-' }}</span>
+                  <span class="netops-device-sub">{{ row.message || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="链路" min-width="170">
+              <template #default="{ row }">{{ row.link_name || row.link_id || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="alertStatusTag(row.status)">{{ alertStatusLabel(row.status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="开始" width="170">
+              <template #default="{ row }">{{ formatTime(row.started_at) }}</template>
+            </el-table-column>
+            <el-table-column label="最近" width="170">
+              <template #default="{ row }">{{ formatTime(row.last_seen_at) }}</template>
+            </el-table-column>
+            <el-table-column v-if="canManage" label="操作" width="150" fixed="right">
+              <template #default="{ row }">
+                <el-button
+                  v-if="row.status === 'firing'"
+                  link
+                  type="primary"
+                  size="small"
+                  @click.stop="runAlertWorkflow(row, 'acknowledge')"
+                >
+                  确认
+                </el-button>
+                <el-button
+                  v-if="row.status === 'firing' || row.status === 'acknowledged'"
+                  link
+                  type="danger"
+                  size="small"
+                  @click.stop="runAlertWorkflow(row, 'close')"
+                >
+                  关闭
+                </el-button>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无 WAN 告警事件" :image-size="80" />
+            </template>
+          </el-table>
+
+          <div class="netops-pagination">
+            <el-pagination
+              v-model:current-page="alertPage"
+              v-model:page-size="alertPageSize"
+              :total="alertTotal"
+              :page-sizes="[10, 20, 50, 100]"
+              layout="total, sizes, prev, pager, next"
+              @current-change="loadAlerts"
+              @size-change="applyAlertFilters"
+            />
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane label="探测绑定" name="bindings">
+          <el-alert
+            type="info"
+            :closable="false"
+            show-icon
+            title="探测绑定把 WAN 链路关联到外拨探测目标；源地址路由需要填写源地址，未验证前保持待验证状态。"
+            style="margin-bottom: 12px"
+          />
+          <el-table v-loading="bindingsLoading" :data="bindings" stripe>
+            <el-table-column label="链路" min-width="170">
+              <template #default="{ row }">{{ row.link_name || row.link_id }}</template>
+            </el-table-column>
+            <el-table-column label="探测目标" min-width="190">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.target_name || row.target_id }}</span>
+                  <span class="netops-device-sub">{{ row.host || '-' }} · {{ row.probe_type || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="用途" width="90">
+              <template #default="{ row }">{{ purposeLabel(row.purpose) }}</template>
+            </el-table-column>
+            <el-table-column label="路由" width="120">
+              <template #default="{ row }">{{ routeModeLabel(row.route_mode) }}</template>
+            </el-table-column>
+            <el-table-column prop="priority" label="优先级" width="90" />
+            <el-table-column label="启用" width="80">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '是' : '否' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="路由证据" width="160">
+              <template #default="{ row }">{{ evidenceLabel(row.route_evidence) }}</template>
+            </el-table-column>
+            <el-table-column v-if="canManage" label="操作" width="130" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="openBindingDialog(row)">编辑</el-button>
+                <el-button link type="danger" size="small" @click="removeBinding(row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无探测绑定" :image-size="80" />
+            </template>
+          </el-table>
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -281,6 +426,57 @@
         <el-button type="primary" :loading="windowSaving" @click="saveWindow">保存</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog
+      v-model="bindingDialogVisible"
+      :title="bindingForm.id ? '编辑 WAN 探测绑定' : '新建 WAN 探测绑定'"
+      width="600px"
+    >
+      <el-form label-width="100px">
+        <el-form-item label="WAN 链路" required>
+          <el-select v-model="bindingForm.link_id" filterable style="width: 100%">
+            <el-option v-for="item in items" :key="item.id" :label="item.link_name" :value="item.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="探测目标" required>
+          <el-select v-model="bindingForm.target_id" filterable style="width: 100%">
+            <el-option
+              v-for="item in probeTargets"
+              :key="item.id"
+              :label="`${item.target_name} · ${item.host}`"
+              :value="item.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="用途">
+          <el-select v-model="bindingForm.purpose" style="width: 100%">
+            <el-option label="可用性" value="availability" />
+            <el-option label="质量" value="quality" />
+            <el-option label="应用" value="application" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="路由模式">
+          <el-select v-model="bindingForm.route_mode" style="width: 100%">
+            <el-option label="默认路由" value="default" />
+            <el-option label="源地址路由" value="source_ip" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="bindingForm.route_mode === 'source_ip'" label="源地址" required>
+          <el-input v-model="bindingForm.source_ip" placeholder="源地址 IP" />
+        </el-form-item>
+        <el-form-item label="优先级">
+          <el-input-number v-model="bindingForm.priority" :min="1" :max="1000" />
+        </el-form-item>
+        <el-form-item label="启用">
+          <el-switch v-model="bindingForm.enabled" />
+        </el-form-item>
+        <div class="netops-form-hint">绑定保存后由 WAN 探针按用途参与可用性与质量判定；删除绑定不会删除探测目标。</div>
+      </el-form>
+      <template #footer>
+        <el-button @click="bindingDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="bindingSaving" @click="saveBinding">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -291,13 +487,20 @@ import { Connection, Plus, RefreshRight } from '@element-plus/icons-vue'
 import echarts from '@/lib/echarts'
 import {
   deleteWanMaintenanceWindow,
+  deleteWanProbeBinding,
   getWanLinkHistory,
+  listWanAlertEvents,
   listWanCapacityRecommendations,
   listWanLinks,
   listWanMaintenanceWindows,
+  listWanProbeBindings,
+  listWanProbeTargets,
   refreshWanCapacityRecommendations,
   saveWanMaintenanceWindow,
+  saveWanProbeBinding,
+  updateWanAlertWorkflow,
   updateWanCapacityRecommendation,
+  updateWanProbeBinding,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
 
@@ -321,6 +524,30 @@ const capacityRefreshing = ref(false)
 
 const windowDialogVisible = ref(false)
 const windowSaving = ref(false)
+
+const alertItems = ref([])
+const alertsLoading = ref(false)
+const alertTotal = ref(0)
+const alertPage = ref(1)
+const alertPageSize = ref(20)
+const alertFilters = ref({ status: '', severity: '', keyword: '' })
+
+const bindings = ref([])
+const bindingsLoading = ref(false)
+const probeTargets = ref([])
+const bindingDialogVisible = ref(false)
+const bindingSaving = ref(false)
+const bindingForm = reactive({
+  id: '',
+  link_id: '',
+  target_id: '',
+  purpose: 'availability',
+  route_mode: 'default',
+  source_ip: '',
+  priority: 100,
+  enabled: true,
+})
+
 const windowForm = reactive({
   name: '',
   link_id: '',
@@ -513,6 +740,57 @@ function capacityLabel(status) {
   }[status] || status || '-'
 }
 
+function severityLabel(severity) {
+  return {
+    critical: '严重',
+    major: '重要',
+    warning: '警告',
+    info: '提示',
+  }[severity] || severity || '-'
+}
+
+function alertStatusTag(status) {
+  return {
+    firing: 'danger',
+    acknowledged: 'warning',
+    resolved: 'success',
+    closed: 'info',
+  }[status] || 'info'
+}
+
+function alertStatusLabel(status) {
+  return {
+    firing: '告警中',
+    acknowledged: '已确认',
+    resolved: '已恢复',
+    closed: '已关闭',
+  }[status] || status || '-'
+}
+
+function purposeLabel(purpose) {
+  return {
+    availability: '可用性',
+    quality: '质量',
+    application: '应用',
+  }[purpose] || purpose || '-'
+}
+
+function routeModeLabel(mode) {
+  return {
+    default: '默认路由',
+    source_ip: '源地址路由',
+  }[mode] || mode || '-'
+}
+
+function evidenceLabel(evidence) {
+  const status = evidence?.evidence_status
+  if (!status) return '-'
+  return {
+    source_ip_configured_unverified: '源地址待验证',
+    insufficient_default_route: '默认路由待证据',
+  }[status] || status
+}
+
 function errorText(error, fallback) {
   const data = error?.response?.data
   if (typeof data === 'string' && data) return data
@@ -633,9 +911,170 @@ async function reviewCapacity(row) {
   }
 }
 
+async function loadAlerts() {
+  alertsLoading.value = true
+  try {
+    const params = {
+      page: alertPage.value,
+      page_size: alertPageSize.value,
+    }
+    if (alertFilters.value.status) params.status = alertFilters.value.status
+    if (alertFilters.value.severity) params.severity = alertFilters.value.severity
+    if (alertFilters.value.keyword) params.keyword = alertFilters.value.keyword.trim()
+    const data = await listWanAlertEvents(params)
+    alertItems.value = data?.items || []
+    alertTotal.value = data?.total || 0
+  } catch (error) {
+    ElMessage.error(errorText(error, '加载 WAN 告警失败'))
+  } finally {
+    alertsLoading.value = false
+  }
+}
+
+function applyAlertFilters() {
+  alertPage.value = 1
+  loadAlerts()
+}
+
+async function runAlertWorkflow(row, action) {
+  let note = ''
+  try {
+    const result = await ElMessageBox.prompt(
+      action === 'acknowledge' ? '填写确认说明（可选）' : '填写关闭原因（可选）',
+      action === 'acknowledge' ? '确认 WAN 告警' : '关闭 WAN 告警',
+      {
+        inputPlaceholder: action === 'acknowledge' ? '例如：已通知运营商' : '例如：运营商已恢复',
+        confirmButtonText: action === 'acknowledge' ? '确认' : '关闭',
+        cancelButtonText: '取消',
+      },
+    )
+    note = result.value || ''
+  } catch {
+    return
+  }
+  try {
+    await updateWanAlertWorkflow(row.id, { action, note })
+    ElMessage.success(action === 'acknowledge' ? 'WAN 告警已确认' : 'WAN 告警已关闭')
+    await loadAlerts()
+  } catch (error) {
+    ElMessage.error(errorText(error, '处理 WAN 告警失败'))
+  }
+}
+
+async function loadBindings() {
+  bindingsLoading.value = true
+  try {
+    const data = await listWanProbeBindings()
+    bindings.value = data?.items || []
+  } catch (error) {
+    ElMessage.error(errorText(error, '加载探测绑定失败'))
+  } finally {
+    bindingsLoading.value = false
+  }
+}
+
+async function loadProbeTargets() {
+  try {
+    const data = await listWanProbeTargets()
+    probeTargets.value = data?.items || []
+  } catch (error) {
+    ElMessage.error(errorText(error, '加载探测目标失败'))
+  }
+}
+
+function openBindingDialog(row = null) {
+  Object.assign(bindingForm, row
+    ? {
+        id: row.id,
+        link_id: row.link_id,
+        target_id: row.target_id,
+        purpose: row.purpose || 'availability',
+        route_mode: row.route_mode || 'default',
+        source_ip: row.source_ip || '',
+        priority: row.priority || 100,
+        enabled: row.enabled !== false,
+      }
+    : {
+        id: '',
+        link_id: '',
+        target_id: '',
+        purpose: 'availability',
+        route_mode: 'default',
+        source_ip: '',
+        priority: 100,
+        enabled: true,
+      })
+  bindingDialogVisible.value = true
+  if (!probeTargets.value.length) loadProbeTargets()
+}
+
+async function saveBinding() {
+  if (!bindingForm.link_id || !bindingForm.target_id) {
+    ElMessage.warning('请选择 WAN 链路与探测目标')
+    return
+  }
+  if (bindingForm.route_mode === 'source_ip' && !bindingForm.source_ip.trim()) {
+    ElMessage.warning('源地址路由必须填写源地址')
+    return
+  }
+  bindingSaving.value = true
+  try {
+    const payload = {
+      link_id: bindingForm.link_id,
+      target_id: bindingForm.target_id,
+      purpose: bindingForm.purpose,
+      route_mode: bindingForm.route_mode,
+      source_ip: bindingForm.source_ip.trim(),
+      priority: bindingForm.priority,
+      enabled: bindingForm.enabled,
+    }
+    if (bindingForm.id) {
+      await updateWanProbeBinding(bindingForm.id, payload)
+    } else {
+      await saveWanProbeBinding(payload)
+    }
+    ElMessage.success('探测绑定已保存')
+    bindingDialogVisible.value = false
+    await loadBindings()
+  } catch (error) {
+    ElMessage.error(errorText(error, '保存探测绑定失败'))
+  } finally {
+    bindingSaving.value = false
+  }
+}
+
+async function removeBinding(row) {
+  try {
+    await ElMessageBox.confirm(
+      `删除链路「${row.link_name || row.link_id}」到「${row.target_name || row.target_id}」的探测绑定？`,
+      '删除探测绑定',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await deleteWanProbeBinding(row.id)
+    ElMessage.success('探测绑定已删除')
+    await loadBindings()
+  } catch (error) {
+    ElMessage.error(errorText(error, '删除探测绑定失败'))
+  }
+}
+
+function refreshActive() {
+  if (activeTab.value === 'links') load()
+  else if (activeTab.value === 'windows') loadWindows()
+  else if (activeTab.value === 'capacity') loadCapacity()
+  else if (activeTab.value === 'alerts') loadAlerts()
+  else if (activeTab.value === 'bindings') loadBindings()
+}
+
 watch(activeTab, (tab) => {
   if (tab === 'windows') loadWindows()
   if (tab === 'capacity') loadCapacity()
+  if (tab === 'alerts') loadAlerts()
+  if (tab === 'bindings') loadBindings()
 })
 
 onMounted(() => {

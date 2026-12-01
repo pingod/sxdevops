@@ -12,7 +12,7 @@ from netops.core.audit import mirror_event
 from netops.core.db import engine_connection
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
-from . import alert_service, capacity_service, services
+from . import alert_service, capacity_service, services, wan_ops
 
 
 def _run(function, *args, **kwargs):
@@ -589,6 +589,11 @@ class WanLinkViewSet(NetopsServiceViewSet):
         'capacity_recommendations': 'netops.wan.view',
         'refresh_capacity': 'netops.wan.view',
         'update_capacity': 'netops.wan.view',
+        'probe_targets': 'netops.wan.view',
+        'probe_bindings': 'netops.wan.view',
+        'probe_binding': 'netops.wan.view',
+        'alert_events': 'netops.wan.view',
+        'alert_workflow': 'netops.wan.view',
     }
 
     def list(self, request):
@@ -761,6 +766,127 @@ class WanLinkViewSet(NetopsServiceViewSet):
             title='处理 WAN 容量建议',
             resource_type='netops.wan.capacity',
             resource_id=recommendation_id,
+        )
+        return Response(result)
+
+    @action(detail=False, methods=['get'], url_path='probe-targets')
+    def probe_targets(self, request):
+        with engine_connection() as conn:
+            payload = _run(
+                wan_ops.list_probe_targets, conn,
+                str(request.query_params.get('keyword') or ''),
+            )
+        return Response(payload)
+
+    @action(detail=False, methods=['get', 'post'], url_path='probe-bindings')
+    def probe_bindings(self, request):
+        if request.method == 'GET':
+            payload = _run(
+                wan_ops.list_probe_bindings,
+                str(request.query_params.get('link_id') or ''),
+                str(request.query_params.get('target_id') or ''),
+                str(request.query_params.get('purpose') or ''),
+            )
+            return Response(payload)
+        _require_permission(request, 'netops.wan.manage', '没有管理 WAN 探测绑定的权限。')
+        result = _run(
+            wan_ops.save_probe_binding, request.data or {}, _wan_actor(request),
+        )
+        mirror_event(
+            request,
+            action='netops.wan.probe_binding.save',
+            title=f"保存 WAN 探测绑定 {result.get('target_name') or result.get('target_id')}",
+            summary=f"链路 {result.get('link_name') or result.get('link_id')}",
+            resource_type='netops.wan.probe_binding',
+            resource_id=str(result.get('id') or ''),
+            resource_name=str(result.get('target_name') or ''),
+            metadata={'purpose': result.get('purpose'), 'enabled': result.get('enabled')},
+        )
+        return Response(result, status=status.HTTP_201_CREATED)
+
+    @action(
+        detail=False, methods=['put', 'patch', 'delete'],
+        url_path=r'probe-bindings/(?P<binding_id>[^/]+)',
+    )
+    def probe_binding(self, request, binding_id=None):
+        _require_permission(request, 'netops.wan.manage', '没有管理 WAN 探测绑定的权限。')
+        if request.method == 'DELETE':
+            deleted = _run(
+                wan_ops.delete_probe_binding, binding_id, _wan_actor(request),
+            )
+            if not deleted:
+                raise NotFound('WAN 探测绑定不存在。')
+            mirror_event(
+                request,
+                action='netops.wan.probe_binding.delete',
+                title='删除 WAN 探测绑定',
+                resource_type='netops.wan.probe_binding',
+                resource_id=binding_id,
+            )
+            return Response(status=status.HTTP_204_NO_CONTENT)
+        result = _run(
+            wan_ops.save_probe_binding,
+            request.data or {}, _wan_actor(request), binding_id,
+        )
+        mirror_event(
+            request,
+            action='netops.wan.probe_binding.save',
+            title=f"保存 WAN 探测绑定 {result.get('target_name') or result.get('target_id')}",
+            summary=f"链路 {result.get('link_name') or result.get('link_id')}",
+            resource_type='netops.wan.probe_binding',
+            resource_id=binding_id,
+            resource_name=str(result.get('target_name') or ''),
+            metadata={'purpose': result.get('purpose'), 'enabled': result.get('enabled')},
+        )
+        return Response(result)
+
+    @action(detail=False, methods=['get'], url_path='alerts')
+    def alert_events(self, request):
+        page, page_size = _page_params(request)
+        params = request.query_params
+        payload = _run(
+            wan_ops.list_alert_events,
+            page=page,
+            page_size=page_size,
+            status=str(params.get('status') or ''),
+            severity=str(params.get('severity') or ''),
+            site_id=str(params.get('site_id') or ''),
+            provider=str(params.get('provider') or ''),
+            link_id=str(params.get('link_id') or ''),
+            keyword=str(params.get('keyword') or ''),
+            start_at=str(params.get('start_at') or ''),
+            end_at=str(params.get('end_at') or ''),
+        )
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'alerts/(?P<event_id>[^/]+)/workflow',
+    )
+    def alert_workflow(self, request, event_id=None):
+        _require_permission(request, 'netops.wan.manage', '没有处理 WAN 告警的权限。')
+        payload = request.data if isinstance(request.data, dict) else {}
+        action_value = str(payload.get('action') or '')
+        result = _run(
+            wan_ops.update_alert_workflow,
+            event_id, action_value, _wan_actor(request),
+            str(payload.get('note') or ''),
+        )
+        if not result:
+            raise NotFound('WAN 告警事件不存在。')
+        mirror_event(
+            request,
+            action='netops.wan.alert.workflow',
+            title=(
+                f"确认 WAN 告警 {result.get('title') or event_id}"
+                if action_value.strip().lower() == 'acknowledge'
+                else f"关闭 WAN 告警 {result.get('title') or event_id}"
+            ),
+            summary=str(payload.get('note') or ''),
+            resource_type='netops.wan.alert',
+            resource_id=event_id,
+            resource_name=str(result.get('title') or ''),
+            metadata={'status': result.get('status')},
         )
         return Response(result)
 

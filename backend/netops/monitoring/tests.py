@@ -15,7 +15,7 @@ from netops.monitoring import (
     alert_config_service, alert_service, capacity_history_service, capacity_service,
     collector_compile_service, incident_aggregation, incident_service,
     notification_channels, services, snmp_service, telemetry_publish_service,
-    topology_overrides, topology_service,
+    topology_overrides, topology_service, wan_ops,
 )
 from netops.core import notification_settings
 from netops.monitoring.urls import router
@@ -1505,3 +1505,184 @@ class IncidentSyncNotificationTests(SimpleTestCase):
         )
         self.assertEqual(payload['notified'], 0)
         self.assertEqual(payload['notification_failures'], 1)
+
+
+class _WanTargetsConn:
+    def __init__(self, rows=None):
+        self.rows = list(rows or [])
+        self.sql = ''
+
+    def execute(self, sql, params=()):
+        self.sql = ' '.join(sql.split())
+        return _ChannelCursor(self.rows)
+
+
+class WanOpsValidationTests(SimpleTestCase):
+    def test_binding_purpose_and_route_validation(self):
+        with self.assertRaisesMessage(ValueError, 'purpose'):
+            wan_ops.list_probe_bindings(purpose='latency')
+        with self.assertRaisesMessage(ValueError, 'route_mode'):
+            wan_ops.save_probe_binding(
+                {'link_id': 'l1', 'target_id': 't1', 'route_mode': 'tunnel'},
+                {}, None,
+            )
+        with self.assertRaisesMessage(ValueError, 'source_ip'):
+            wan_ops.save_probe_binding(
+                {'link_id': 'l1', 'target_id': 't1', 'route_mode': 'source_ip'},
+                {}, None,
+            )
+        with self.assertRaisesMessage(ValueError, '合法 IP'):
+            wan_ops.save_probe_binding(
+                {'link_id': 'l1', 'target_id': 't1', 'route_mode': 'source_ip',
+                 'source_ip': 'not-an-ip'},
+                {}, None,
+            )
+
+    def test_binding_requires_link_and_target(self):
+        for payload in ({}, {'link_id': 'l1'}, {'target_id': 't1'}):
+            with self.assertRaisesMessage(ValueError, 'link_id'):
+                wan_ops.save_probe_binding(payload, {}, None)
+
+    def test_priority_range_and_type(self):
+        for value in (0, 1001, 'abc'):
+            with self.assertRaisesMessage(ValueError, 'priority'):
+                wan_ops.save_probe_binding(
+                    {'link_id': 'l1', 'target_id': 't1', 'priority': value}, {}, None,
+                )
+
+    def test_alert_filters_are_validated(self):
+        with self.assertRaisesMessage(ValueError, 'status'):
+            wan_ops.list_alert_events(status='open')
+        with self.assertRaisesMessage(ValueError, 'severity'):
+            wan_ops.list_alert_events(severity='high')
+        with self.assertRaisesMessage(ValueError, 'keyword'):
+            wan_ops.list_alert_events(keyword='x' * 101)
+
+    def test_workflow_action_and_note_are_validated(self):
+        with self.assertRaisesMessage(ValueError, 'action'):
+            wan_ops.update_alert_workflow('e1', 'resolve', {}, '')
+        with self.assertRaisesMessage(ValueError, '500'):
+            wan_ops.update_alert_workflow('e1', 'close', {}, 'x' * 501)
+
+    def test_probe_targets_filters_disabled_and_keyword(self):
+        conn = _WanTargetsConn([
+            {'id': 't1', 'target_name': 'Aliyun Ping', 'host': '223.5.5.5',
+             'probe_type': 'ICMP_PING', 'group_name': 'domestic',
+             'enabled': 1, 'is_active': 1},
+            {'id': 't2', 'target_name': 'Disabled', 'host': '198.51.100.1',
+             'probe_type': 'HTTP', 'group_name': 'lab',
+             'enabled': 0, 'is_active': 0},
+            {'id': 't3', 'target_name': 'Tencent Ping', 'host': '119.29.29.29',
+             'probe_type': 'ICMP_PING', 'group_name': 'domestic',
+             'enabled': 0, 'is_active': 1},
+        ])
+        payload = wan_ops.list_probe_targets(conn)
+        self.assertEqual([item['id'] for item in payload['items']], ['t1', 't3'])
+        self.assertTrue(all(item['enabled'] for item in payload['items']))
+        filtered = wan_ops.list_probe_targets(conn, 'tencent')
+        self.assertEqual([item['id'] for item in filtered['items']], ['t3'])
+
+    def test_viewset_registers_wan_ops_permissions(self):
+        from netops.monitoring.views import WanLinkViewSet
+
+        for action in ('probe_targets', 'probe_bindings', 'probe_binding',
+                       'alert_events', 'alert_workflow'):
+            self.assertEqual(
+                WanLinkViewSet.rbac_permissions[action], 'netops.wan.view',
+            )
+
+
+class WanOpsDelegationTests(SimpleTestCase):
+    def test_save_binding_normalizes_payload_and_evidence(self):
+        raw = {
+            'id': 'b1', 'link_id': 'l1', 'target_id': 't1',
+            'target_name': 'Aliyun Ping', 'host': '223.5.5.5',
+            'link_name': 'ISP-A', 'purpose': 'availability',
+            'route_mode': 'source_ip', 'source_ip': '192.0.2.10',
+            'priority': 5, 'enabled': 1,
+            'route_evidence_json': '{"mode": "source_ip", "evidence_status": "source_ip_configured_unverified"}',
+        }
+        with patch(
+            'netops.engine.services.wan_p2_service.upsert_probe_binding',
+            return_value=raw,
+        ) as upsert:
+            result = wan_ops.save_probe_binding(
+                {
+                    'link_id': 'l1', 'target_id': 't1', 'purpose': 'AVAILABILITY',
+                    'route_mode': 'source_ip', 'source_ip': '192.0.2.10',
+                    'priority': '5', 'enabled': 'yes',
+                },
+                {'username': 'ops'},
+            )
+        payload, actor, binding_id = upsert.call_args.args
+        self.assertEqual(payload['purpose'], 'availability')
+        self.assertEqual(payload['priority'], 5)
+        self.assertTrue(payload['enabled'])
+        self.assertEqual(actor, {'username': 'ops'})
+        self.assertIsNone(binding_id)
+        self.assertTrue(result['enabled'])
+        self.assertEqual(result['purpose_label'], '可用性')
+        self.assertEqual(result['route_evidence']['mode'], 'source_ip')
+        self.assertNotIn('route_evidence_json', result)
+
+    def test_list_bindings_delegates_scope_and_purpose(self):
+        with patch(
+            'netops.engine.services.wan_p2_service.list_probe_bindings',
+            return_value=[{'id': 'b1', 'purpose': 'quality', 'enabled': 0}],
+        ) as listing:
+            payload = wan_ops.list_probe_bindings('l1', 't1', 'quality')
+        listing.assert_called_once_with('l1', 't1', tenant_id='', purpose='quality')
+        self.assertEqual(payload['total'], 1)
+        self.assertFalse(payload['items'][0]['enabled'])
+        self.assertEqual(payload['items'][0]['purpose_label'], '质量')
+
+    def test_delete_binding_returns_engine_result(self):
+        with patch(
+            'netops.engine.services.wan_p2_service.delete_probe_binding',
+            return_value=True,
+        ) as delete:
+            self.assertTrue(wan_ops.delete_probe_binding('b1', {'username': 'ops'}))
+        delete.assert_called_once_with('b1', {'username': 'ops'})
+
+    def test_alert_list_parses_details_and_passes_filters(self):
+        engine_payload = {
+            'items': [{'id': 'e1', 'status': 'firing', 'details': '{"threshold": 80}'},
+                      {'id': 'e2', 'status': 'closed', 'details': None}],
+            'total': 2, 'page': 1, 'page_size': 20, 'pages': 1,
+        }
+        with patch(
+            'netops.engine.services.wan_link_service.list_wan_alert_events',
+            return_value=engine_payload,
+        ) as listing:
+            payload = wan_ops.list_alert_events(
+                page=1, page_size=20, status='firing', severity='major',
+                link_id='l1', keyword='丢包',
+            )
+        kwargs = listing.call_args.kwargs
+        self.assertEqual(kwargs['tenant_id'], '')
+        self.assertEqual(kwargs['status'], 'firing')
+        self.assertEqual(kwargs['severity'], 'major')
+        self.assertEqual(kwargs['link_id'], 'l1')
+        self.assertEqual(payload['items'][0]['details'], {'threshold': 80})
+        self.assertEqual(payload['items'][1]['details'], {})
+
+    def test_alert_workflow_passes_note_and_handles_missing_event(self):
+        with patch(
+            'netops.engine.services.wan_p1_service.update_wan_alert_workflow',
+            return_value={'id': 'e1', 'status': 'acknowledged', 'details': '{}'},
+        ) as update:
+            result = wan_ops.update_alert_workflow(
+                'e1', 'acknowledge', {'username': 'ops'}, '已通知运营商',
+            )
+        event_id, action, actor = update.call_args.args
+        self.assertEqual((event_id, action), ('e1', 'acknowledge'))
+        self.assertEqual(actor['note'], '已通知运营商')
+        self.assertEqual(actor['username'], 'ops')
+        self.assertEqual(result['status'], 'acknowledged')
+        self.assertEqual(result['details'], {})
+
+        with patch(
+            'netops.engine.services.wan_p1_service.update_wan_alert_workflow',
+            return_value=None,
+        ):
+            self.assertIsNone(wan_ops.update_alert_workflow('e2', 'close', {}, ''))
