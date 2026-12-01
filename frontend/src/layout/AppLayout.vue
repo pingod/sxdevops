@@ -278,6 +278,7 @@ const menuItems = [
       { path: '/netops/notifications', visibilityKey: 'netops.notifications', title: '站内消息', icon: 'Bell', permission: 'netops.view' },
       { path: '/netops/credentials', visibilityKey: 'netops.credentials', title: '网络凭据', icon: 'Key', permission: 'netops.credential.view' },
       { path: '/netops/devices', visibilityKey: 'netops.devices', title: '网络设备', icon: 'Monitor', permission: 'netops.device.view' },
+      { path: '/netops/tags', visibilityKey: 'netops.tags', title: '标签目录', icon: 'CollectionTag', permission: 'netops.tag.view' },
       { path: '/netops/config/backup', visibilityKey: 'netops.backup', title: '配置备份', icon: 'DocumentCopy', permission: 'netops.config.view' },
       { path: '/netops/config/policies', visibilityKey: 'netops.policies', title: '备份策略', icon: 'AlarmClock', permission: 'netops.config.view' },
       { path: '/netops/config/diff', visibilityKey: 'netops.diff', title: '配置 Diff', icon: 'DataAnalysis', permission: 'netops.config.view' },

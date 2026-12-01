@@ -39,6 +39,7 @@ from .rotation import (
     list_rotation_jobs,
     start_rotation_job,
 )
+from . import tag_ops
 
 CREDENTIAL_FIELDS = (
     'credential_name', 'credential_type', 'username', 'account_role', 'password',
@@ -929,31 +930,120 @@ class TagViewSet(NetopsServiceViewSet):
     netops_module = 'inventory'
     rbac_permissions = {
         'list': 'netops.tag.view',
+        'retrieve': 'netops.tag.view',
         'categories': 'netops.tag.view',
+        'statistics': 'netops.tag.view',
+        'create': 'netops.tag.manage',
+        'update': 'netops.tag.manage',
+        'partial_update': 'netops.tag.manage',
+        'destroy': 'netops.tag.manage',
+        'seed_tags': 'netops.tag.manage',
     }
 
     def list(self, request):
-        category = request.query_params.get('category') or None
+        category = str(request.query_params.get('category') or '').strip() or None
+        keyword = str(request.query_params.get('q') or '').strip()
         with engine_connection() as conn:
-            from netops.engine.services import tag_service
-
-            try:
-                rows = tag_service.list_tag_definitions(conn, category=category)
-            except Exception as exc:  # noqa: BLE001
-                from netops.core.views import translate_engine_exception
-
-                raise translate_engine_exception(exc) from exc
+            rows = self.call_service(
+                'tag_service', 'list_tag_definitions', conn, category=category,
+            )
+        rows = tag_ops.filter_definitions(rows, keyword)
         return Response({'items': rows, 'total': len(rows)})
+
+    def retrieve(self, request, pk=None):
+        with engine_connection() as conn:
+            tag = self.call_service('tag_service', 'get_tag_definition', conn, pk)
+        if not tag:
+            raise NotFound('标签不存在。')
+        return Response(tag)
+
+    def create(self, request):
+        try:
+            payload = tag_ops.normalize_create(request.data or {})
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        with engine_connection() as conn:
+            tag = self.call_service(
+                'tag_service', 'create_tag_definition', conn, **payload,
+            )
+        mirror_event(
+            request,
+            action='netops.tag.create',
+            title='创建设备标签',
+            summary=f"{tag.get('category')}/{tag.get('code')}",
+            resource_type='tag',
+            resource_id=str(tag.get('id') or ''),
+            resource_name=str(tag.get('label') or ''),
+            metadata={'category': tag.get('category'), 'code': tag.get('code')},
+        )
+        return Response(tag, status=status.HTTP_201_CREATED)
+
+    def update(self, request, pk=None):
+        try:
+            payload = tag_ops.normalize_update(request.data or {})
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        with engine_connection() as conn:
+            tag = self.call_service(
+                'tag_service', 'update_tag_definition', conn, pk, **payload,
+            )
+        if not tag:
+            raise NotFound('标签不存在。')
+        mirror_event(
+            request,
+            action='netops.tag.update',
+            title='更新设备标签',
+            summary=f"{tag.get('category')}/{tag.get('code')}",
+            resource_type='tag',
+            resource_id=pk,
+            resource_name=str(tag.get('label') or ''),
+            metadata={'fields': sorted(payload)},
+        )
+        return Response(tag)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    def destroy(self, request, pk=None):
+        with engine_connection() as conn:
+            removed = self.call_service(
+                'tag_service', 'delete_tag_definition', conn, pk,
+            )
+        if not removed:
+            raise NotFound('标签不存在。')
+        mirror_event(
+            request,
+            action='netops.tag.delete',
+            title='删除设备标签',
+            resource_type='tag',
+            resource_id=pk,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=False, methods=['get'])
     def categories(self, request):
         with engine_connection() as conn:
-            from netops.engine.services import tag_service
-
-            try:
-                rows = tag_service.list_tag_categories(conn)
-            except Exception as exc:  # noqa: BLE001
-                from netops.core.views import translate_engine_exception
-
-                raise translate_engine_exception(exc) from exc
+            rows = self.call_service('tag_service', 'list_tag_categories', conn)
         return Response({'items': rows, 'total': len(rows)})
+
+    @action(detail=False, methods=['get'])
+    def statistics(self, request):
+        with engine_connection() as conn:
+            payload = self.call_service('tag_service', 'get_tag_statistics', conn)
+        return Response(payload)
+
+    @action(detail=False, methods=['post'], url_path='seed', url_name='seed')
+    def seed_tags(self, request):
+        with engine_connection() as conn:
+            inserted = self.call_service(
+                'tag_service', 'seed_builtin_tags', conn,
+            )
+        mirror_event(
+            request,
+            action='netops.tag.seed',
+            title='初始化内置标签',
+            summary=f'新增 {inserted or 0} 个内置标签',
+            resource_type='tag',
+            metadata={'inserted': inserted or 0},
+        )
+        return Response({'inserted': inserted or 0})

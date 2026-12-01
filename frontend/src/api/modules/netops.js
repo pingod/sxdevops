@@ -55,6 +55,12 @@ export const setDeviceTags = (id, tagIds) => request.put(`/netops/devices/${id}/
 
 export const listTagDefinitions = (params = {}) => request.get('/netops/tags/', { params })
 export const listTagCategories = () => request.get('/netops/tags/categories/')
+export const getTagDefinition = (id) => request.get(`/netops/tags/${id}/`)
+export const createTagDefinition = (data) => request.post('/netops/tags/', data)
+export const updateTagDefinition = (id, data) => request.put(`/netops/tags/${id}/`, data)
+export const deleteTagDefinition = (id) => request.delete(`/netops/tags/${id}/`)
+export const getTagStatistics = () => request.get('/netops/tags/statistics/')
+export const seedBuiltinTags = () => request.post('/netops/tags/seed/')
 
 export const listSnapshots = (params = {}) => request.get('/netops/snapshots/', { params })
 export const getSnapshot = (id) => request.get(`/netops/snapshots/${id}/`)

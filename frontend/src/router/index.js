@@ -464,6 +464,12 @@ const routes = [
         meta: { title: '网络设备', icon: 'Monitor', permission: 'netops.device.view' },
       },
       {
+        path: 'netops/tags',
+        name: 'NetopsTags',
+        component: () => import('@/views/netops/NetopsTags.vue'),
+        meta: { title: '标签目录', icon: 'CollectionTag', permission: 'netops.tag.view' },
+      },
+      {
         path: 'netops/config/backup',
         name: 'NetopsConfigBackup',
         component: () => import('@/views/netops/NetopsConfigBackup.vue'),
