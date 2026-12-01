@@ -837,18 +837,35 @@ def _iso_value(value):
     return str(value)
 
 
+def _automatic_notifications_enabled():
+    try:
+        from netops.engine.services.notification_service import (
+            automatic_notifications_enabled,
+        )
+
+        return bool(automatic_notifications_enabled())
+    except Exception:  # noqa: BLE001 - 配置读取失败时不阻断页面
+        return True
+
+
 def get_sla_notification_settings():
     with engine_connection() as conn:
         row = conn.execute(
             "SELECT enabled, updated_by, updated_at "
             "FROM netops_sla_notification_settings WHERE id = 'default'"
         ).fetchone()
-    if not row:
-        return {'enabled': True, 'updated_by': '', 'updated_at': ''}
+    enabled = bool(row['enabled']) if row else True
+    automatic = _automatic_notifications_enabled()
     return {
-        'enabled': bool(row['enabled']),
-        'updated_by': str(row['updated_by'] or ''),
-        'updated_at': _iso_value(row['updated_at']),
+        'enabled': enabled,
+        'automatic_enabled': automatic,
+        'delivery_enabled': enabled and automatic,
+        'blocked_reason': (
+            '' if enabled and automatic
+            else ('全局自动通知已关闭（NEXORA_AUTOMATIC_NOTIFICATIONS_ENABLED）' if enabled else '')
+        ),
+        'updated_by': str(row['updated_by'] or '') if row else '',
+        'updated_at': _iso_value(row['updated_at']) if row else '',
     }
 
 
@@ -1083,12 +1100,12 @@ def run_sla_sweep(limit=100):
         conn.commit()
         if not settings_payload.get('enabled'):
             return {
-                'enabled': False, 'evaluated': evaluated,
+                'enabled': False, 'automatic_enabled': True, 'evaluated': evaluated,
                 'claimed': 0, 'sent': 0, 'failed': 0, 'suppressed': 0,
             }
         if not notification_service.automatic_notifications_enabled():
             return {
-                'enabled': True, 'evaluated': evaluated,
+                'enabled': True, 'automatic_enabled': False, 'evaluated': evaluated,
                 'claimed': 0, 'sent': 0, 'failed': 0, 'suppressed': 0,
             }
         worker_id = str(uuid.uuid4())
@@ -1097,7 +1114,8 @@ def run_sla_sweep(limit=100):
         )
         conn.commit()
     counts = {
-        'enabled': True, 'evaluated': evaluated, 'claimed': len(rows),
+        'enabled': True, 'automatic_enabled': True,
+        'evaluated': evaluated, 'claimed': len(rows),
         'sent': 0, 'failed': 0, 'suppressed': 0,
     }
     from netops.core import notifications

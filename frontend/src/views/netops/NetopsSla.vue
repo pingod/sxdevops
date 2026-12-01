@@ -166,6 +166,9 @@
                 :loading="notification.saving"
                 @change="saveNotificationSettings"
               />
+              <el-tag v-if="notification.enabled && !notification.automaticEnabled" size="small" type="warning">
+                全局自动通知已关闭，不会投递
+              </el-tag>
             </div>
           </div>
           <div class="sla-breach-summary">
@@ -362,7 +365,7 @@ const breachFilters = reactive({
 })
 const breaches = reactive({ loading: false, items: [], total: 0, summary: {}, groups: [] })
 const exporting = ref(false)
-const notification = reactive({ enabled: true, saving: false })
+const notification = reactive({ enabled: true, automaticEnabled: true, blockedReason: '', saving: false })
 
 const latestPolicies = computed(() => {
   const byId = new Map()
@@ -508,6 +511,8 @@ async function loadNotificationSettings() {
   try {
     const data = await getTicketSlaNotificationSettings()
     notification.enabled = Boolean(data?.enabled)
+    notification.automaticEnabled = data?.automatic_enabled !== false
+    notification.blockedReason = String(data?.blocked_reason || '')
   } catch (error) {
     // 读取失败时保留默认开启
   }
@@ -517,7 +522,13 @@ async function saveNotificationSettings(value) {
   try {
     const data = await saveTicketSlaNotificationSettings({ enabled: Boolean(value) })
     notification.enabled = Boolean(data?.enabled)
-    ElMessage.success(notification.enabled ? 'SLA 违约通知已开启' : 'SLA 违约通知已关闭')
+    notification.automaticEnabled = data?.automatic_enabled !== false
+    notification.blockedReason = String(data?.blocked_reason || '')
+    if (notification.enabled && !notification.automaticEnabled) {
+      ElMessage.warning('SLA 违约通知已开启，但全局自动通知已关闭，当前不会投递')
+    } else {
+      ElMessage.success(notification.enabled ? 'SLA 违约通知已开启' : 'SLA 违约通知已关闭')
+    }
   } catch (error) {
     notification.enabled = !value
     ElMessage.error(errorMessage(error, '保存通知开关失败'))

@@ -494,6 +494,43 @@ class TicketBatchExportTests(SimpleTestCase):
 
 
 
+
+class SlaNotificationGateTests(SimpleTestCase):
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, sql, params=()):
+            class _Row:
+                def fetchone(self):
+                    return {
+                        'enabled': True,
+                        'updated_by': 'tester',
+                        'updated_at': '2026-12-01T08:00:00+00:00',
+                    }
+
+            return _Row()
+
+    def test_global_automatic_notifications_block_delivery(self):
+        with patch.object(services, 'engine_connection', return_value=self._Conn()), \
+                patch.object(services, '_automatic_notifications_enabled', return_value=False):
+            payload = services.get_sla_notification_settings()
+        self.assertTrue(payload['enabled'])
+        self.assertFalse(payload['automatic_enabled'])
+        self.assertFalse(payload['delivery_enabled'])
+        self.assertIn('NEXORA_AUTOMATIC_NOTIFICATIONS_ENABLED', payload['blocked_reason'])
+
+    def test_delivery_enabled_when_both_switches_on(self):
+        with patch.object(services, 'engine_connection', return_value=self._Conn()), \
+                patch.object(services, '_automatic_notifications_enabled', return_value=True):
+            payload = services.get_sla_notification_settings()
+        self.assertTrue(payload['delivery_enabled'])
+        self.assertEqual(payload['blocked_reason'], '')
+
+
 class ServiceRequestBatchExportTests(SimpleTestCase):
     def test_batch_validates_action_and_rejects_link_change_order(self):
         with self.assertRaisesMessage(ValueError, 'ids 必须是非空数组'):
