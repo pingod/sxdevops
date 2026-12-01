@@ -21,6 +21,8 @@ class NetopsNotificationViewSet(NetopsServiceViewSet):
         'summary': 'netops.view',
         'read': 'netops.view',
         'read_all': 'netops.view',
+        'destroy': 'netops.view',
+        'clear': 'netops.view',
     }
 
     def list(self, request):
@@ -41,3 +43,17 @@ class NetopsNotificationViewSet(NetopsServiceViewSet):
     @action(detail=False, methods=['post'], url_path='read-all')
     def read_all(self, request):
         return Response(_run(notifications.mark_all_read, self.netops_user()))
+
+    @action(detail=False, methods=['post'], url_path='clear')
+    def clear(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        return Response(_run(
+            notifications.clear_notifications,
+            self.netops_user(),
+            data.get('scope') or 'read',
+        ))
+
+    def destroy(self, request, pk=None):
+        return Response(_run(
+            notifications.delete_notification, self.netops_user(), pk,
+        ))

@@ -43,6 +43,9 @@
             <el-icon><RefreshRight /></el-icon>
             刷新
           </el-button>
+          <el-button :disabled="summary.total <= summary.unread" :loading="clearing" @click="clearRead">
+            清理已读
+          </el-button>
           <el-button type="primary" :disabled="!summary.unread" :loading="markingAll" @click="markAllRead">
             全部已读
           </el-button>
@@ -81,6 +84,7 @@
           <template #default="{ row }">
             <el-button v-if="row.link" link type="primary" size="small" @click="openLink(row)">查看</el-button>
             <el-button v-if="!row.read" link type="primary" size="small" @click="markRead(row)">标为已读</el-button>
+            <el-button link type="danger" size="small" @click="removeNotification(row)">删除</el-button>
           </template>
         </el-table-column>
         <template #empty><el-empty description="暂无消息" :image-size="80" /></template>
@@ -102,10 +106,12 @@
 
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { Bell, RefreshRight } from '@element-plus/icons-vue'
 import { useRouter } from 'vue-router'
 import {
+  clearNetopsNotifications,
+  deleteNetopsNotification,
   getNetopsNotificationSummary,
   listNetopsNotifications,
   markAllNetopsNotificationsRead,
@@ -115,6 +121,7 @@ import {
 const router = useRouter()
 const loading = ref(false)
 const markingAll = ref(false)
+const clearing = ref(false)
 const filters = reactive({ category: '', unread: false, page: 1, page_size: 20 })
 const list = reactive({ items: [], total: 0, unread: 0 })
 const summary = reactive({ total: 0, unread: 0, categories: [] })
@@ -201,6 +208,43 @@ async function markRead(row) {
     loadSummary()
   } catch (error) {
     ElMessage.error(errorMessage(error, '标记已读失败'))
+  }
+}
+
+async function removeNotification(row) {
+  try {
+    await ElMessageBox.confirm('删除后无法恢复，确定删除这条消息？', '删除消息', {
+      type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消',
+    })
+  } catch {
+    return
+  }
+  try {
+    await deleteNetopsNotification(row.id)
+    ElMessage.success('消息已删除')
+    loadAll()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '删除消息失败'))
+  }
+}
+
+async function clearRead() {
+  try {
+    await ElMessageBox.confirm('将删除当前账号全部已读消息，确定继续？', '清理已读消息', {
+      type: 'warning', confirmButtonText: '清理', cancelButtonText: '取消',
+    })
+  } catch {
+    return
+  }
+  clearing.value = true
+  try {
+    const data = await clearNetopsNotifications('read')
+    ElMessage.success(`已清理 ${Number(data?.deleted || 0)} 条已读消息`)
+    loadAll()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '清理已读消息失败'))
+  } finally {
+    clearing.value = false
   }
 }
 

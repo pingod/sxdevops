@@ -218,6 +218,7 @@ import { SYSTEM_POSTURE_ENABLED } from '@/config/features'
 import AIOpsChatWidget from '@/components/aiops/AIOpsChatWidget.vue'
 import { getDashboardStats, getDeployments, getTransactionTickets } from '@/api/modules/ops'
 import { getEventWallAnalysis } from '@/api/modules/eventwall'
+import { getNetopsNotificationSummary } from '@/api/modules/netops'
 
 const route = useRoute()
 const router = useRouter()
@@ -227,6 +228,7 @@ const siteStore = useSiteStore()
 const notificationsLoading = ref(false)
 const notificationItems = ref([])
 const notificationCount = ref(0)
+const netopsUnread = ref(0)
 const moduleVisibility = computed(() => (authStore.moduleSettings || []).reduce((result, item) => ({
   ...result,
   [item.code]: item.required ? true : item.enabled !== false,
@@ -481,7 +483,11 @@ const visibleMenuItems = computed(() => {
     .filter(isModuleVisible)
     .map((item) => {
       if (!item.children) return item
-      const children = visibleChildren(item.children)
+      const children = visibleChildren(item.children).map((child) => (
+        child.path === '/netops/notifications' && netopsUnread.value > 0
+          ? { ...child, badge: netopsUnread.value > 99 ? '99+' : String(netopsUnread.value) }
+          : child
+      ))
       return { ...item, children }
     })
     .filter((item) => item.children ? item.children.length > 0 : !item.hidden && canAccess(item))
@@ -692,11 +698,22 @@ async function loadNotifications() {
       tasks.push(Promise.resolve(null))
     }
 
-    const [deploymentsResult, transactionTicketsResult, dashboardStatsResult, eventOverviewResult] = await Promise.allSettled(tasks)
+    if (authStore.hasPermission('netops.view')) {
+      tasks.push(getNetopsNotificationSummary(silent))
+    } else {
+      tasks.push(Promise.resolve(null))
+    }
+
+    const [
+      deploymentsResult, transactionTicketsResult, dashboardStatsResult,
+      eventOverviewResult, netopsSummaryResult,
+    ] = await Promise.allSettled(tasks)
     const deploymentsResponse = deploymentsResult.status === 'fulfilled' ? deploymentsResult.value : null
     const transactionTicketsResponse = transactionTicketsResult.status === 'fulfilled' ? transactionTicketsResult.value : null
     const dashboardStats = dashboardStatsResult.status === 'fulfilled' ? dashboardStatsResult.value : null
     const eventOverview = eventOverviewResult.status === 'fulfilled' ? eventOverviewResult.value : null
+    const netopsSummary = netopsSummaryResult.status === 'fulfilled' ? netopsSummaryResult.value : null
+    netopsUnread.value = Number(netopsSummary?.unread || 0)
 
     const items = []
     let total = 0
@@ -736,6 +753,7 @@ async function loadNotifications() {
   } catch {
     notificationItems.value = []
     notificationCount.value = 0
+    netopsUnread.value = 0
   } finally {
     notificationsLoading.value = false
   }

@@ -298,6 +298,46 @@ class NetopsNotificationServiceTests(SimpleTestCase):
         self._call([_FakeCursor([], rowcount=4)])
         self.assertEqual(notifications.mark_all_read({'id': 'sx-tester'}), {'updated': 4})
 
+    def test_delete_notification_scopes_to_owner(self):
+        from netops.core import notifications
+
+        conn = self._call([_FakeCursor([], rowcount=1)])
+        self.assertEqual(
+            notifications.delete_notification({'id': 'sx-tester'}, 'n-1'),
+            {'deleted': 1},
+        )
+        self.assertEqual(conn.calls[0][1], ['n-1', 'sx-tester'])
+
+    def test_delete_missing_message_raises(self):
+        from netops.core import notifications
+
+        self._call([_FakeCursor([], rowcount=0)])
+        with self.assertRaisesMessage(LookupError, '消息不存在'):
+            notifications.delete_notification({'id': 'sx-tester'}, 'n-404')
+
+    def test_clear_read_notifications_scopes_query(self):
+        from netops.core import notifications
+
+        conn = self._call([_FakeCursor([], rowcount=3)])
+        payload = notifications.clear_notifications({'id': 'sx-tester'})
+        self.assertEqual(payload, {'deleted': 3, 'scope': 'read'})
+        self.assertIn('read_at IS NOT NULL', conn.calls[0][0])
+
+    def test_clear_all_notifications(self):
+        from netops.core import notifications
+
+        conn = self._call([_FakeCursor([], rowcount=5)])
+        payload = notifications.clear_notifications({'id': 'sx-tester'}, 'all')
+        self.assertEqual(payload['deleted'], 5)
+        self.assertNotIn('read_at IS NOT NULL', conn.calls[0][0])
+
+    def test_clear_rejects_unknown_scope(self):
+        from netops.core import notifications
+
+        self._call([])
+        with self.assertRaisesMessage(ValueError, '清理范围仅支持'):
+            notifications.clear_notifications({'id': 'sx-tester'}, 'old')
+
 
 class NetopsNotificationRouteTests(SimpleTestCase):
     def test_routes_are_reversible(self):
@@ -313,6 +353,14 @@ class NetopsNotificationRouteTests(SimpleTestCase):
             reverse('netops-notification-read-all'),
             '/api/netops/notifications/read-all/',
         )
+        self.assertEqual(
+            reverse('netops-notification-clear'),
+            '/api/netops/notifications/clear/',
+        )
+        self.assertEqual(
+            reverse('netops-notification-detail', args=['n-1']),
+            '/api/netops/notifications/n-1/',
+        )
 
     def test_view_permission_mapping(self):
         from netops.core.notification_views import NetopsNotificationViewSet
@@ -322,4 +370,10 @@ class NetopsNotificationRouteTests(SimpleTestCase):
         )
         self.assertEqual(
             NetopsNotificationViewSet.rbac_permissions['read_all'], 'netops.view'
+        )
+        self.assertEqual(
+            NetopsNotificationViewSet.rbac_permissions['destroy'], 'netops.view'
+        )
+        self.assertEqual(
+            NetopsNotificationViewSet.rbac_permissions['clear'], 'netops.view'
         )

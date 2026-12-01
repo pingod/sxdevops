@@ -283,3 +283,40 @@ def mark_all_read(user):
         updated = int(getattr(cursor, 'rowcount', 0) or 0)
         conn.commit()
     return {'updated': updated}
+
+
+def delete_notification(user, notification_id):
+    """删除当前用户的一条消息；不存在或越权时抛 LookupError。"""
+    user_id = _user_id(user)
+    message_id = str(notification_id or '').strip()
+    if not message_id:
+        raise ValueError('消息标识不能为空')
+    with db.engine_connection() as conn:
+        cursor = conn.execute(
+            'DELETE FROM netops_user_notifications WHERE id = ? AND user_id = ?',
+            [message_id, user_id],
+        )
+        deleted = int(getattr(cursor, 'rowcount', 0) or 0)
+        conn.commit()
+    if not deleted:
+        raise LookupError('消息不存在')
+    return {'deleted': 1}
+
+
+def clear_notifications(user, scope='read'):
+    """批量清理当前用户的消息；scope=read 只删除已读，all 删除全部。"""
+    user_id = _user_id(user)
+    scope = str(scope or 'read').strip().lower()
+    if scope not in {'read', 'all'}:
+        raise ValueError('清理范围仅支持 read 或 all')
+    where = 'user_id = ?'
+    params = [user_id]
+    if scope == 'read':
+        where += ' AND read_at IS NOT NULL'
+    with db.engine_connection() as conn:
+        cursor = conn.execute(
+            f'DELETE FROM netops_user_notifications WHERE {where}', params,
+        )
+        deleted = int(getattr(cursor, 'rowcount', 0) or 0)
+        conn.commit()
+    return {'deleted': deleted, 'scope': scope}

@@ -743,6 +743,8 @@ export const exportChangeOrders = (params = {}) => request.get('/netops/change-o
 
 // ── 站内消息 ──
 export const listNetopsNotifications = (params = {}) => request.get('/netops/notifications/', { params })
-export const getNetopsNotificationSummary = () => request.get('/netops/notifications/summary/')
+export const getNetopsNotificationSummary = (options = {}) => request.get('/netops/notifications/summary/', options)
 export const markNetopsNotificationRead = (id) => request.post(`/netops/notifications/${id}/read/`)
 export const markAllNetopsNotificationsRead = () => request.post('/netops/notifications/read-all/')
+export const deleteNetopsNotification = (id) => request.delete(`/netops/notifications/${id}/`)
+export const clearNetopsNotifications = (scope = 'read') => request.post('/netops/notifications/clear/', { scope })
