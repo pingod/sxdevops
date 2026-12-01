@@ -121,6 +121,21 @@ class Command(BaseCommand):
             misfire_grace_time=120,
         )
 
+    def _register_import_recovery(self, scheduler):
+        """每分钟收敛重启后遗留的设备导入任务。"""
+        from netops.inventory.import_jobs import recover_stale_jobs
+
+        scheduler.add_job(
+            recover_stale_jobs,
+            'interval',
+            minutes=1,
+            id='netops_import_recovery',
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=120,
+        )
+
     def _register_report_subscriptions(self, scheduler):
         """每分钟创建到期报表订阅并执行待推送/待重试记录。"""
         from netops.reporting.subscriptions import dispatch
@@ -144,6 +159,7 @@ class Command(BaseCommand):
         self._register_inspection_master(scheduler)
         self._register_rotation_sweep(scheduler)
         self._register_rotation_recovery(scheduler)
+        self._register_import_recovery(scheduler)
         self._register_capacity_snapshot(scheduler)
         self._register_sla_sweep(scheduler)
         self._register_report_subscriptions(scheduler)

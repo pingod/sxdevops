@@ -218,6 +218,11 @@
             <el-radio value="update">更新已存在设备</el-radio>
           </el-radio-group>
         </el-form-item>
+        <el-form-item label="后台任务">
+          <el-checkbox v-model="importOptions.background">
+            大文件后台导入（最多 25 MB / 20000 行，完成后自动刷新）
+          </el-checkbox>
+        </el-form-item>
       </el-form>
       <div v-if="importResult" class="netops-import-result">
         <el-alert
@@ -334,6 +339,7 @@ import {
   getDeviceSummary,
   getDeviceTags,
   importDevices,
+  getDeviceImportJob,
   listCredentials,
   listDeviceInterfaces,
   listDevices,
@@ -382,7 +388,7 @@ const tagSaving = ref(false)
 const importVisible = ref(false)
 const importFiles = ref([])
 const importFile = ref(null)
-const importOptions = ref({ on_duplicate: 'skip' })
+const importOptions = ref({ on_duplicate: 'skip', background: false })
 const importResult = ref(null)
 const importSaving = ref('')
 const templateLoading = ref(false)
@@ -537,7 +543,7 @@ function openImport() {
   importVisible.value = true
   importFiles.value = []
   importFile.value = null
-  importOptions.value = { on_duplicate: 'skip' }
+  importOptions.value = { on_duplicate: 'skip', background: false }
   importResult.value = null
 }
 
@@ -567,19 +573,51 @@ async function downloadTemplate(format = 'csv') {
   }
 }
 
+async function waitImportJob(jobId) {
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    await new Promise(resolve => setTimeout(resolve, 1000))
+    const job = await getDeviceImportJob(jobId)
+    if (job.status === 'completed' || job.status === 'failed') return job
+  }
+  throw new Error('导入任务仍在后台执行，请稍后重新打开页面查看结果。')
+}
+
 async function submitImport(dryRun) {
   if (!importFile.value) return
   importSaving.value = dryRun ? 'dry' : 'run'
   try {
+    const { background, ...options } = importOptions.value
     const result = await importDevices(importFile.value, {
-      ...importOptions.value,
+      ...options,
       dry_run: dryRun ? 'true' : 'false',
+      ...(background ? { async: 'true' } : {}),
     })
-    importResult.value = result
+    if (!background) {
+      importResult.value = result
+      if (!dryRun) {
+        await load()
+        if (!result.failed) ElMessage.success('设备导入完成')
+      }
+      return
+    }
+    ElMessage.info(`已提交后台导入任务 ${result.id}`)
+    const job = await waitImportJob(result.id)
+    if (job.status === 'failed') {
+      importResult.value = {
+        ...job,
+        failed: job.failed || 1,
+        errors: job.errors?.length ? job.errors : [{ row: '', message: job.message }],
+      }
+      ElMessage.error(job.message || '后台导入失败')
+      return
+    }
+    importResult.value = job
     if (!dryRun) {
       await load()
-      if (!result.failed) ElMessage.success('设备导入完成')
+      if (!job.failed) ElMessage.success('设备导入完成')
     }
+  } catch (error) {
+    ElMessage.error(error?.message || '后台导入失败')
   } finally {
     importSaving.value = ''
   }

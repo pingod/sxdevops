@@ -1,5 +1,6 @@
 """Wave 1 凭据/设备接口的单元测试（不访问 nexora 数据库）。"""
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
@@ -509,3 +510,145 @@ class DeviceImportExcelTests(SimpleTestCase):
 
         with self.assertRaisesMessage(ValueError, 'Excel 文件无法解析'):
             parse_device_import_file(b'PK\x03\x04broken', 'devices.xlsx')
+
+
+class _JobCursor:
+    def __init__(self, rows=None):
+        self.rows = list(rows or [])
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def fetchall(self):
+        return list(self.rows)
+
+
+class _JobConn:
+    def __init__(self, rows=None):
+        self.rows = [dict(row) for row in (rows or [])]
+        self.commits = 0
+        self.writes = []
+
+    def execute(self, sql, params=()):
+        text = ' '.join(sql.split())
+        self.writes.append((text, params))
+        if text.startswith('SELECT') and 'FROM netops_device_import_jobs' in text:
+            if 'WHERE id = ?' in text:
+                return _JobCursor([row for row in self.rows if row['id'] == params[0]])
+            return _JobCursor(sorted(self.rows, key=lambda row: row['created_at'], reverse=True))
+        if text.startswith('INSERT INTO netops_device_import_jobs'):
+            job_id, filename, on_duplicate, dry_run, username, created_at = params
+            self.rows.append({
+                'id': job_id, 'status': 'queued', 'filename': filename,
+                'total': 0, 'created_count': 0, 'updated_count': 0,
+                'skipped_count': 0, 'failed_count': 0,
+                'on_duplicate': on_duplicate, 'dry_run': dry_run,
+                'errors_json': '[]', 'items_json': '[]',
+                'created_by': username, 'created_at': created_at,
+                'started_at': None, 'finished_at': None, 'message': '',
+            })
+        elif text.startswith("UPDATE netops_device_import_jobs SET status = 'running'"):
+            self._update(params[1], status='running', started_at=params[0])
+        elif text.startswith("UPDATE netops_device_import_jobs SET status = 'failed'"):
+            self._update(params[2], status='failed', message=params[0], finished_at=params[1])
+        elif text.startswith('UPDATE netops_device_import_jobs'):
+            (status, total, created, updated, skipped, failed, errors_json,
+             items_json, message, finished_at, job_id) = params
+            self._update(
+                job_id, status=status, total=total, created_count=created,
+                updated_count=updated, skipped_count=skipped, failed_count=failed,
+                errors_json=errors_json, items_json=items_json, message=message,
+                finished_at=finished_at,
+            )
+        return _JobCursor([])
+
+    def _update(self, job_id, **fields):
+        for row in self.rows:
+            if row['id'] == job_id:
+                row.update(fields)
+
+    def commit(self):
+        self.commits += 1
+
+
+class DeviceImportJobTests(SimpleTestCase):
+    def test_create_job_queues_and_starts_background_thread(self):
+        from netops.inventory import import_jobs
+
+        conn = _JobConn()
+        started = []
+
+        class FakeThread:
+            def __init__(self, target=None, args=(), **_kwargs):
+                self.target = target
+                self.args = args
+
+            def start(self):
+                started.append((self.target, self.args))
+
+        with patch.object(import_jobs.threading, 'Thread', FakeThread):
+            job = import_jobs.create_import_job(
+                b'hostname,ip_address\nsw1,192.0.2.10\n', 'devices.csv',
+                on_duplicate='update', dry_run=True, user={'username': 'admin'}, conn=conn,
+            )
+        self.assertEqual(job['status'], 'queued')
+        self.assertEqual(job['created_by'], 'admin')
+        self.assertTrue(job['dry_run'])
+        self.assertEqual(conn.commits, 1)
+        self.assertEqual(len(started), 1)
+        self.assertEqual(started[0][0], import_jobs.run_import_job)
+        self.assertEqual(started[0][1][0], job['id'])
+
+    def test_recovery_marks_stale_jobs_failed(self):
+        from datetime import datetime, timedelta, timezone
+
+        from netops.inventory import import_jobs
+
+        now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+        conn = _JobConn([
+            {
+                'id': 'old-queued', 'status': 'queued',
+                'created_at': (now - timedelta(seconds=900)).isoformat(),
+                'started_at': None,
+            },
+            {
+                'id': 'old-running', 'status': 'running',
+                'created_at': (now - timedelta(hours=2)).isoformat(),
+                'started_at': (now - timedelta(hours=1)).isoformat(),
+            },
+            {
+                'id': 'fresh', 'status': 'queued',
+                'created_at': (now - timedelta(seconds=30)).isoformat(),
+                'started_at': None,
+            },
+        ])
+        recovered = import_jobs.recover_stale_import_jobs(conn, now=now)
+        self.assertEqual(recovered, 2)
+        status_by_id = {row['id']: row['status'] for row in conn.rows}
+        self.assertEqual(status_by_id['old-queued'], 'failed')
+        self.assertEqual(status_by_id['old-running'], 'failed')
+        self.assertEqual(status_by_id['fresh'], 'queued')
+        self.assertEqual(conn.commits, 1)
+
+    def test_import_job_permissions(self):
+        from netops.inventory.views import DeviceViewSet
+
+        self.assertEqual(
+            DeviceViewSet.rbac_permissions['import_jobs'], 'netops.device.view',
+        )
+        self.assertEqual(
+            DeviceViewSet.rbac_permissions['import_devices'], 'netops.device.manage',
+        )
+
+    def test_parser_accepts_larger_row_limit_for_jobs(self):
+        from netops.inventory.device_tools import parse_device_import
+
+        rows = ['hostname,ip_address'] + [
+            f'sw{index},192.0.2.{index}' for index in range(1, 5)
+        ]
+        records, errors = parse_device_import('\n'.join(rows), max_rows=10)
+        self.assertEqual(len(records), 4)
+        self.assertEqual(errors, [])
+        records, errors = parse_device_import('\n'.join(rows), max_rows=2)
+        self.assertEqual(len(records), 2)
+        self.assertIn('单次最多导入 2 行', errors[-1]['message'])

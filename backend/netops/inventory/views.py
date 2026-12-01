@@ -5,7 +5,7 @@ import asyncio
 import ipaddress
 import uuid
 
-from django.db import DatabaseError, IntegrityError, transaction
+from django.db import IntegrityError
 from django.db.models import Count, Q
 from django.http import HttpResponse
 from rest_framework import status
@@ -17,15 +17,21 @@ from netops.core.audit import mirror_event, mirror_failure
 from netops.core.db import engine_connection
 from netops.core.views import NetopsServiceViewSet
 
+from .device_import import (
+    DEVICE_WRITE_FIELDS,
+    apply_import,
+    credential_ids_found,
+    prepare_import,
+)
 from .device_tools import (
     build_probe_result,
     icmp_probe,
     parse_device_import_file,
-    plan_import,
     tcp_probe,
     template_csv,
     template_xlsx,
 )
+from .import_jobs import create_import_job, get_import_job, list_import_jobs
 from .models import Device, Interface
 from .rotation import (
     ROTATION_ROLES,
@@ -39,14 +45,6 @@ CREDENTIAL_FIELDS = (
     'enable_password', 'private_key', 'snmp_community', 'snmp_server',
     'snmp_security_level', 'snmp_auth_protocol', 'snmp_auth_password',
     'snmp_priv_protocol', 'snmp_priv_password', 'snmp_context_name',
-)
-DEVICE_WRITE_FIELDS = (
-    'hostname', 'ip_address', 'platform', 'vendor', 'model', 'sn', 'serial_number',
-    'status', 'role', 'site', 'site_id', 'rack_id', 'device_type_id',
-    'device_category', 'function', 'zone', 'lifecycle_status', 'criticality',
-    'management_port', 'snmp_port', 'credential_id', 'admin_credential_id',
-    'snmp_credential_id', 'monitoring_enabled', 'config_backup_enabled',
-    'onboarding_status',
 )
 DEVICE_ORDERING = {
     'hostname', 'ip_address', 'platform', 'status', 'site', 'vendor',
@@ -63,17 +61,7 @@ def _payload_fields(data, allowed):
     return {key: data[key] for key in allowed if key in data}
 
 
-def _credential_ids_found(ids):
-    wanted = {str(value) for value in ids if value}
-    if not wanted:
-        return set()
-    placeholders = ', '.join('?' for _ in wanted)
-    with engine_connection() as conn:
-        rows = conn.execute(
-            f'SELECT id FROM credentials WHERE id IN ({placeholders})',
-            tuple(sorted(wanted)),
-        ).fetchall()
-    return {row['id'] if hasattr(row, 'keys') else row[0] for row in rows}
+_credential_ids_found = credential_ids_found
 
 
 def _credential_ids_exist(ids):
@@ -537,6 +525,8 @@ class DeviceViewSet(NetopsServiceViewSet):
         'connectivity': 'netops.device.view',
         'import_devices': 'netops.device.manage',
         'import_template': 'netops.device.view',
+        'import_jobs': 'netops.device.view',
+        'import_job': 'netops.device.view',
         'create': 'netops.device.manage',
         'update': 'netops.device.manage',
         'partial_update': 'netops.device.manage',
@@ -737,6 +727,21 @@ class DeviceViewSet(NetopsServiceViewSet):
         )
         return response
 
+    @action(detail=False, methods=['get'], url_path='import-jobs')
+    def import_jobs(self, request):
+        try:
+            limit = int(request.query_params.get('limit') or 20)
+        except (TypeError, ValueError):
+            limit = 20
+        return Response(list_import_jobs(limit))
+
+    @action(detail=False, methods=['get'], url_path=r'import-jobs/(?P<job_id>[^/]+)')
+    def import_job(self, request, job_id=None):
+        payload = get_import_job(job_id)
+        if not payload:
+            raise NotFound('导入任务不存在。')
+        return Response(payload)
+
     @action(detail=False, methods=['post'], url_path='import')
     def import_devices(self, request):
         upload = request.FILES.get('file')
@@ -747,100 +752,45 @@ class DeviceViewSet(NetopsServiceViewSet):
             str(getattr(upload, 'name', '') or '')
             or str(request.data.get('filename') or '')
         )
+        on_duplicate = str(request.data.get('on_duplicate') or 'skip').strip().lower()
+        dry_run = str(request.data.get('dry_run') or '').strip().lower() in {'1', 'true', 'yes'}
+        async_mode = str(
+            request.data.get('async') or request.data.get('background') or ''
+        ).strip().lower() in {'1', 'true', 'yes', 'on'}
+        if async_mode:
+            try:
+                job = create_import_job(
+                    content, filename,
+                    on_duplicate=on_duplicate,
+                    dry_run=dry_run,
+                    user=self.netops_user(),
+                )
+            except ValueError as exc:
+                raise ValidationError(str(exc)) from exc
+            mirror_event(
+                request,
+                action='netops.device.import.job',
+                title=f'创建后台设备导入任务 {job.get("id")}',
+                resource_type='netops.device_import_job',
+                resource_id=job.get('id', ''),
+                metadata={'filename': filename, 'dry_run': dry_run},
+            )
+            return Response(job, status=status.HTTP_202_ACCEPTED)
         try:
             records, errors = parse_device_import_file(content, filename)
         except ValueError as exc:
             raise ValidationError(str(exc)) from exc
 
-        credential_fields = ('credential_id', 'admin_credential_id', 'snmp_credential_id')
-        wanted_credentials = {
-            str(record.get(field) or '')
-            for record in records
-            for field in credential_fields
-            if record.get(field)
-        }
-        found_credentials = _credential_ids_found(wanted_credentials)
-        valid_records = []
-        for record in records:
-            missing = [
-                field for field in credential_fields
-                if record.get(field) and record[field] not in found_credentials
-            ]
-            if missing:
-                errors.append({
-                    'row': record['row'],
-                    'field': missing[0],
-                    'message': f'引用的凭据不存在: {", ".join(record[field] for field in missing)}。',
-                    'hostname': record.get('hostname', ''),
-                    'ip_address': record.get('ip_address', ''),
-                })
-            else:
-                valid_records.append(record)
-
-        hostnames = [record['hostname'].lower() for record in valid_records]
-        addresses = [record['ip_address'] for record in valid_records]
-        existing = Device.objects.using('netops').filter(
-            Q(hostname__in=[record['hostname'] for record in valid_records])
-            | Q(ip_address__in=addresses)
-        ).values('id', 'hostname', 'ip_address')
-        existing_by_hostname = {}
-        existing_by_ip = {}
-        for row in existing:
-            existing_by_hostname[str(row['hostname'] or '').lower()] = row['id']
-            existing_by_ip[str(row['ip_address'] or '')] = row['id']
-
-        on_duplicate = str(request.data.get('on_duplicate') or 'skip').strip().lower()
         try:
-            actions, plan_errors = plan_import(
-                valid_records,
-                existing_by_hostname,
-                existing_by_ip,
-                on_duplicate=on_duplicate,
-            )
+            actions, errors = prepare_import(records, errors, on_duplicate=on_duplicate)
         except ValueError as exc:
             raise ValidationError(str(exc)) from exc
-        errors.extend(plan_errors)
-        dry_run = str(request.data.get('dry_run') or '').strip().lower() in {'1', 'true', 'yes'}
-
-        created = updated = skipped = 0
-        items = []
-        for action in actions:
-            record = action['record']
-            fields = {
-                key: value for key, value in record.items()
-                if key in DEVICE_WRITE_FIELDS
-            }
-            device_id = action['device_id']
-            try:
-                if action['action'] == 'create':
-                    if not dry_run:
-                        device = Device(id=f'dev-{uuid.uuid4().hex[:12]}', **fields)
-                        device.save(using='netops', force_insert=True)
-                        device_id = device.id
-                    created += 1
-                elif action['action'] == 'update':
-                    if not dry_run:
-                        with transaction.atomic(using='netops'):
-                            Device.objects.using('netops').filter(pk=device_id).update(**fields)
-                    updated += 1
-                else:
-                    skipped += 1
-            except (IntegrityError, DatabaseError) as exc:
-                errors.append({
-                    'row': record['row'],
-                    'field': '',
-                    'message': f'保存失败: {str(exc)[:300]}',
-                    'hostname': record.get('hostname', ''),
-                    'ip_address': record.get('ip_address', ''),
-                })
-                continue
-            items.append({
-                'row': record['row'],
-                'action': action['action'],
-                'device_id': device_id,
-                'hostname': record.get('hostname', ''),
-                'ip_address': record.get('ip_address', ''),
-            })
+        result = apply_import(actions, errors, dry_run=dry_run)
+        errors = result['errors']
+        created = result['created']
+        updated = result['updated']
+        skipped = result['skipped']
+        items = result['items']
 
         processed_rows = {action['row'] for action in actions}
         processed_rows |= {error.get('row') for error in errors if error.get('row')}

@@ -79,17 +79,18 @@ def template_xlsx() -> bytes:
     return buffer.getvalue()
 
 
-def _check_size(content):
-    if len(content) > MAX_IMPORT_BYTES:
-        raise ValueError('导入文件超过 5 MB 限制。')
+def _check_size(content, max_bytes=MAX_IMPORT_BYTES):
+    if len(content) > max_bytes:
+        size_mb = max(1, round(max_bytes / (1024 * 1024)))
+        raise ValueError(f'导入文件超过 {size_mb} MB 限制。')
 
 
-def decode_import_text(content) -> str:
+def decode_import_text(content, max_bytes=MAX_IMPORT_BYTES) -> str:
     if isinstance(content, str):
         return content.lstrip('\ufeff')
     if not isinstance(content, (bytes, bytearray)):
         raise ValueError('导入内容格式不合法。')
-    _check_size(content)
+    _check_size(content, max_bytes)
     try:
         return bytes(content).decode(CSV_ENCODING)
     except UnicodeDecodeError as exc:
@@ -136,12 +137,12 @@ def _csv_row_iter(text):
         yield index, _clean_row(raw_row)
 
 
-def _xlsx_row_iter(content):
+def _xlsx_row_iter(content, max_bytes=MAX_IMPORT_BYTES):
     from openpyxl import load_workbook
 
     if isinstance(content, str):
         raise ValueError('Excel 导入必须上传二进制 .xlsx 文件。')
-    _check_size(content)
+    _check_size(content, max_bytes)
     try:
         workbook = load_workbook(
             io.BytesIO(bytes(content)), read_only=True, data_only=True,
@@ -166,7 +167,7 @@ def _xlsx_row_iter(content):
         workbook.close()
 
 
-def _parse_rows(rows):
+def _parse_rows(rows, max_rows=MAX_IMPORT_ROWS):
     records: list[dict] = []
     errors: list[dict] = []
     seen_hostnames: dict[str, int] = {}
@@ -174,8 +175,8 @@ def _parse_rows(rows):
     for index, row in rows:
         if not any(row.values()):
             continue
-        if len(records) + len(errors) >= MAX_IMPORT_ROWS:
-            errors.append(_row_error(index, row, '', f'单次最多导入 {MAX_IMPORT_ROWS} 行。'))
+        if len(records) + len(errors) >= max_rows:
+            errors.append(_row_error(index, row, '', f'单次最多导入 {max_rows} 行。'))
             break
 
         record = {key: row.get(key, '') for key in CSV_COLUMNS if key in row}
@@ -244,23 +245,25 @@ def _parse_rows(rows):
     return records, errors
 
 
-def parse_device_import(content) -> tuple[list[dict], list[dict]]:
+def parse_device_import(content, *, max_rows=MAX_IMPORT_ROWS,
+                        max_bytes=MAX_IMPORT_BYTES) -> tuple[list[dict], list[dict]]:
     """解析 CSV，返回 (合法记录, 错误列表)；不访问数据库。"""
-    text = decode_import_text(content)
+    text = decode_import_text(content, max_bytes)
     if not text.strip():
         raise ValueError('导入文件为空。')
-    return _parse_rows(_csv_row_iter(text))
+    return _parse_rows(_csv_row_iter(text), max_rows)
 
 
-def parse_device_import_file(content, filename='') -> tuple[list[dict], list[dict]]:
+def parse_device_import_file(content, filename='', *, max_rows=MAX_IMPORT_ROWS,
+                             max_bytes=MAX_IMPORT_BYTES) -> tuple[list[dict], list[dict]]:
     """按文件扩展名或 xlsx 文件头解析 CSV / Excel，返回 (合法记录, 错误列表)。"""
     name = str(filename or '').strip().lower()
     is_xlsx = name.endswith(('.xlsx', '.xlsm'))
     if not name and isinstance(content, (bytes, bytearray)):
         is_xlsx = bytes(content[:4]) == b'PK\x03\x04'
     if is_xlsx:
-        return _parse_rows(_xlsx_row_iter(content))
-    return parse_device_import(content)
+        return _parse_rows(_xlsx_row_iter(content, max_bytes), max_rows)
+    return parse_device_import(content, max_rows=max_rows, max_bytes=max_bytes)
 
 
 def plan_import(records, existing_by_hostname, existing_by_ip, *, on_duplicate='skip'):

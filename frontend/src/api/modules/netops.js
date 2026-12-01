@@ -38,6 +38,8 @@ export const importDevices = (file, options = {}) => {
   Object.entries(options).forEach(([key, value]) => data.append(key, String(value)))
   return request.post('/netops/devices/import/', data, { timeout: 120000 })
 }
+export const listDeviceImportJobs = (params = {}) => request.get('/netops/devices/import-jobs/', { params })
+export const getDeviceImportJob = (id) => request.get(`/netops/devices/import-jobs/${id}/`)
 export const testDeviceConnectivity = (id, mode = 'quick') => request.post(
   `/netops/devices/${id}/connectivity/`,
   { mode },
