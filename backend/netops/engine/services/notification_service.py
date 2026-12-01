@@ -22,6 +22,7 @@ import smtplib
 import socket
 import ssl
 import threading
+import time
 from datetime import datetime
 from email.message import EmailMessage
 from email.utils import formataddr
@@ -35,8 +36,48 @@ logger = logging.getLogger(__name__)
 
 _AUTOMATIC_NOTIFICATIONS_ENV = "NEXORA_AUTOMATIC_NOTIFICATIONS_ENABLED"
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
+_DB_SWITCH_CACHE_TTL = 15.0
+_db_switch_cache: tuple[float, bool] | None = None
 _email_rate_lock = threading.Lock()
 _email_rate_history: dict[str, list[float]] = {}
+
+
+def _db_automatic_notifications_enabled() -> bool:
+    """Read the platform-level switch stored in system_settings.platform_settings."""
+
+    global _db_switch_cache
+    now = time.monotonic()
+    if _db_switch_cache and now - _db_switch_cache[0] < _DB_SWITCH_CACHE_TTL:
+        return _db_switch_cache[1]
+    allowed = True
+    try:
+        from netops.engine.database import get_db_connection
+
+        conn = get_db_connection()
+        try:
+            row = conn.execute(
+                "SELECT value FROM system_settings WHERE key = 'platform_settings'"
+            ).fetchone()
+            if row:
+                import json as _json
+
+                value = row[0] if isinstance(row, (list, tuple)) else row['value']
+                settings = _json.loads(value or '{}')
+                stored = settings.get('automatic_notifications_enabled') if isinstance(settings, dict) else None
+                if isinstance(stored, bool):
+                    allowed = stored
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        logger.debug('读取自动通知开关失败，按允许处理', exc_info=True)
+    _db_switch_cache = (now, allowed)
+    return allowed
+
+
+def refresh_automatic_notifications_cache() -> None:
+    global _db_switch_cache
+
+    _db_switch_cache = None
 
 
 def automatic_notifications_enabled() -> bool:
@@ -45,15 +86,18 @@ def automatic_notifications_enabled() -> bool:
     Production keeps the historical default (enabled when the variable is not
     set). The development launcher sets this variable to ``0`` so starting a
     local service cannot replay existing alert state into real webhooks. An
-    operator can explicitly opt in by setting it to a true value. Explicit
+    operator can explicitly opt in by setting it to a true value. When the
+    environment allows dispatch, the persisted platform switch
+    ``system_settings.platform_settings.automatic_notifications_enabled`` can
+    still turn it off (or back on) from the alert configuration page. Explicit
     user-triggered webhook test functions call ``send_*`` directly and are not
     silently disabled by this automatic-dispatch guard.
     """
 
     configured = os.environ.get(_AUTOMATIC_NOTIFICATIONS_ENV)
-    if configured is None:
-        return True
-    return configured.strip().lower() in _TRUE_VALUES
+    if configured is not None and configured.strip().lower() not in _TRUE_VALUES:
+        return False
+    return _db_automatic_notifications_enabled()
 
 # ── 级别映射 ──────────────────────────────────────────────
 _SEVERITY_EMOJI = {

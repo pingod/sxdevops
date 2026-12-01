@@ -1,6 +1,8 @@
 """Wave 3 监控、告警、拓扑、WAN 与容量的单元测试（不访问 nexora 数据库）。"""
+import json
 import os
 from datetime import datetime
+from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
@@ -12,6 +14,7 @@ from netops.monitoring import (
     incident_service, notification_channels, services, snmp_service,
     topology_service,
 )
+from netops.core import notification_settings
 from netops.monitoring.urls import router
 
 
@@ -691,3 +694,76 @@ class NotificationChannelTests(SimpleTestCase):
         self.assertEqual(
             NotificationChannelViewSet.rbac_permissions['destroy'], 'netops.monitoring.manage',
         )
+
+
+
+class _SettingsConn:
+    def __init__(self, payload=None):
+        self.payload = dict(payload or {})
+        self.statements = []
+        self.commits = 0
+
+    def execute(self, sql, params=()):
+        self.statements.append((' '.join(sql.split()), params))
+        if sql.strip().startswith('SELECT value FROM system_settings'):
+            if not self.payload:
+                return _ChannelCursor([])
+            return _ChannelCursor([{'value': json.dumps(self.payload, ensure_ascii=False)}])
+        if sql.strip().startswith('INSERT INTO system_settings'):
+            self.payload = json.loads(params[1])
+        return _ChannelCursor([])
+
+    def commit(self):
+        self.commits += 1
+
+
+class AutomaticNotificationSwitchTests(SimpleTestCase):
+    def test_default_switch_is_enabled(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(notification_settings.ENV_VARIABLE, None)
+            payload = notification_settings.get_notification_settings(_SettingsConn())
+        self.assertTrue(payload['automatic_enabled'])
+        self.assertTrue(payload['effective_enabled'])
+        self.assertFalse(payload['env_configured'])
+
+    def test_env_false_blocks_effective_switch(self):
+        conn = _SettingsConn({'automatic_notifications_enabled': True})
+        with patch.dict(os.environ, {notification_settings.ENV_VARIABLE: '0'}):
+            payload = notification_settings.get_notification_settings(conn)
+        self.assertTrue(payload['automatic_enabled'])
+        self.assertFalse(payload['env_enabled'])
+        self.assertFalse(payload['effective_enabled'])
+
+    def test_save_preserves_other_platform_settings(self):
+        conn = _SettingsConn({'system_name': '示例平台'})
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(notification_settings.ENV_VARIABLE, None)
+            payload = notification_settings.save_notification_settings(
+                {'automatic_enabled': False}, {'username': 'admin'}, conn,
+            )
+        self.assertFalse(payload['automatic_enabled'])
+        self.assertFalse(payload['effective_enabled'])
+        self.assertEqual(payload['updated_by'], 'admin')
+        self.assertEqual(conn.payload['system_name'], '示例平台')
+        self.assertFalse(conn.payload['automatic_notifications_enabled'])
+        self.assertEqual(conn.commits, 1)
+
+    def test_save_requires_boolean(self):
+        with self.assertRaisesMessage(ValueError, 'automatic_enabled'):
+            notification_settings.save_notification_settings({'automatic_enabled': 'yes'}, {}, _SettingsConn())
+
+    def test_engine_honors_persisted_switch(self):
+        from netops.engine.services import notification_service
+
+        conn = _SettingsConn({'automatic_notifications_enabled': False})
+        conn.close = lambda: None
+        with patch.dict(os.environ, {}, clear=False), patch(
+            'netops.engine.database.core.get_db_connection', return_value=conn,
+        ):
+            os.environ.pop(notification_settings.ENV_VARIABLE, None)
+            notification_service.refresh_automatic_notifications_cache()
+            self.assertFalse(notification_service.automatic_notifications_enabled())
+            conn.payload['automatic_notifications_enabled'] = True
+            notification_service.refresh_automatic_notifications_cache()
+            self.assertTrue(notification_service.automatic_notifications_enabled())
+            notification_service.refresh_automatic_notifications_cache()

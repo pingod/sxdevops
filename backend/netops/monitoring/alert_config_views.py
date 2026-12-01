@@ -6,6 +6,7 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, PermissionDenied
 from rest_framework.response import Response
 
+from netops.core import notification_settings
 from netops.core.audit import mirror_event
 from netops.core.db import engine_connection
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
@@ -170,6 +171,25 @@ class AlertConfigViewSet(NetopsServiceViewSet):
     def rule_catalog(self, request):
         service = _rules_service()
         return Response(_run(service.list_alert_metric_collections))
+
+    @action(detail=False, methods=['get', 'put'], url_path='notification-settings')
+    def notification_settings(self, request):
+        if request.method == 'GET':
+            return Response(_run(notification_settings.get_notification_settings))
+        _require_manage(request)
+        payload = _run(
+            notification_settings.save_notification_settings,
+            request.data or {}, request.user,
+        )
+        mirror_event(
+            request,
+            action='netops.notification.settings.update',
+            title='更新全局自动通知开关',
+            resource_type='netops.notification.settings',
+            resource_id='platform',
+            metadata={'automatic_enabled': bool(payload.get('automatic_enabled'))},
+        )
+        return Response(payload)
 
     @action(
         detail=False, methods=['get', 'put', 'patch', 'delete'],

@@ -168,6 +168,28 @@
         </el-tab-pane>
 
         <el-tab-pane label="通知渠道" name="channels">
+          <div class="notification-switch">
+            <div>
+              <div class="notification-switch-title">自动通知总开关</div>
+              <div class="notification-switch-hint">
+                关闭后告警、SLA、密码轮换等后台自动投递全部停止，页面手动操作不受影响。
+              </div>
+            </div>
+            <el-switch
+              v-model="notificationSettings.automatic_enabled"
+              :loading="notificationSettingsSaving"
+              :disabled="!canManageChannels || !notificationSettings.env_enabled"
+              @change="saveNotificationSettings"
+            />
+          </div>
+          <el-alert
+            v-if="notificationSettings.env_configured && !notificationSettings.env_enabled"
+            type="warning"
+            :closable="false"
+            show-icon
+            :title="`环境变量 ${notificationSettings.env_variable} 已关闭自动通知，页面开关无法开启。`"
+            style="margin-bottom: 12px"
+          />
           <el-alert
             type="info"
             :closable="false"
@@ -361,10 +383,12 @@ import {
   deleteAlertRule,
   deleteNotificationChannel,
   expireAlertSilence,
+  getAlertNotificationSettings,
   listAlertMaintenanceWindows,
   listAlertRules,
   listAlertSilences,
   listNotificationChannels,
+  saveAlertNotificationSettings,
   saveNotificationChannel,
   updateAlertRule,
 } from '@/api/modules/netops'
@@ -382,6 +406,14 @@ const rulePage = ref(1)
 const silences = ref([])
 const windows = ref([])
 const channels = ref([])
+const notificationSettingsSaving = ref(false)
+const notificationSettings = reactive({
+  automatic_enabled: true,
+  env_configured: false,
+  env_enabled: true,
+  effective_enabled: true,
+  env_variable: 'NEXORA_AUTOMATIC_NOTIFICATIONS_ENABLED',
+})
 
 const ruleDialogVisible = ref(false)
 const ruleSaving = ref(false)
@@ -514,6 +546,25 @@ async function loadChannels() {
   channels.value = data?.items || []
 }
 
+async function loadNotificationSettings() {
+  const data = await getAlertNotificationSettings()
+  Object.assign(notificationSettings, data || {})
+}
+
+async function saveNotificationSettings(value) {
+  notificationSettingsSaving.value = true
+  try {
+    const data = await saveAlertNotificationSettings({ automatic_enabled: Boolean(value) })
+    Object.assign(notificationSettings, data || {})
+    ElMessage.success(data?.effective_enabled ? '自动通知已开启' : '自动通知已关闭')
+  } catch (error) {
+    notificationSettings.automatic_enabled = !value
+    ElMessage.error(errorText(error, '保存自动通知开关失败'))
+  } finally {
+    notificationSettingsSaving.value = false
+  }
+}
+
 async function loadAll() {
   loading.value = true
   errorMessage.value = ''
@@ -522,6 +573,7 @@ async function loadAll() {
     listAlertSilences({ status: 'active', limit: 200 }),
     listAlertMaintenanceWindows({ status: 'all', page: 1, page_size: 100 }),
     loadChannels(),
+    loadNotificationSettings(),
   ])
   if (results[1].status === 'fulfilled') {
     silences.value = results[1].value?.items || []
@@ -831,5 +883,28 @@ onMounted(loadAll)
 
 .netops-muted {
   color: var(--el-text-color-secondary);
+}
+
+.notification-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 16px;
+  margin-bottom: 12px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  background: var(--el-fill-color-blank);
+}
+
+.notification-switch-title {
+  font-weight: 600;
+}
+
+.notification-switch-hint {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  margin-top: 2px;
 }
 </style>
