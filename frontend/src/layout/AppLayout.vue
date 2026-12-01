@@ -288,6 +288,7 @@ const menuItems = [
       { path: '/netops/wan', visibilityKey: 'netops.wan', title: 'WAN 链路', icon: 'Connection', permission: 'netops.wan.view' },
       { path: '/netops/capacity', visibilityKey: 'netops.capacity', title: '容量规划', icon: 'TrendCharts', permission: 'netops.capacity.view' },
       { path: '/netops/telemetry', visibilityKey: 'netops.telemetry', title: 'Telemetry', icon: 'DataLine', permission: 'netops.monitoring.view' },
+      { path: '/netops/snmp', visibilityKey: 'netops.snmp', title: 'SNMP 采集', icon: 'Connection', permission: 'netops.monitoring.view' },
       { path: '/netops/cmdb', visibilityKey: 'netops.cmdb', title: '网络 CMDB', icon: 'OfficeBuilding', permission: 'netops.cmdb.view' },
       { path: '/netops/cmdb/odf', visibilityKey: 'netops.odf', title: 'ODF 光配', icon: 'Cpu', permission: 'netops.cmdb.view' },
       { path: '/netops/ipam', visibilityKey: 'netops.ipam', title: 'IPAM', icon: 'LocationInformation', permission: 'netops.ipam.view' },

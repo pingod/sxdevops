@@ -536,6 +536,12 @@ const routes = [
         meta: { title: 'Telemetry', icon: 'DataLine', permission: 'netops.monitoring.view' },
       },
       {
+        path: 'netops/snmp',
+        name: 'NetopsSnmp',
+        component: () => import('@/views/netops/NetopsSnmp.vue'),
+        meta: { title: 'SNMP 采集', icon: 'Connection', permission: 'netops.monitoring.view' },
+      },
+      {
         path: 'netops/cmdb',
         name: 'NetopsCmdb',
         component: () => import('@/views/netops/NetopsCmdb.vue'),

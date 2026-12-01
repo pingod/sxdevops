@@ -39,6 +39,14 @@
             <el-icon><RefreshRight /></el-icon>
             刷新
           </el-button>
+          <el-button v-if="canManage" type="primary" @click="openTemplateDialog()">
+            <el-icon><Plus /></el-icon>
+            新增模板
+          </el-button>
+          <el-button v-if="canManage" @click="openCollectorDialog()">
+            <el-icon><Plus /></el-icon>
+            新增采集器
+          </el-button>
         </div>
       </div>
 
@@ -53,6 +61,12 @@
 
       <el-tabs v-model="activeTab">
         <el-tab-pane label="订阅" name="subscriptions">
+          <div v-if="canManage" class="netops-tab-actions">
+            <el-button size="small" type="primary" @click="openSubscriptionDialog">
+              <el-icon><Plus /></el-icon>
+              新增订阅
+            </el-button>
+          </div>
           <el-table v-loading="loading" :data="subscriptions.items" stripe @row-click="openSubscription">
             <el-table-column label="设备" min-width="180">
               <template #default="{ row }">
@@ -83,6 +97,25 @@
             </el-table-column>
             <el-table-column label="最近接收" width="170">
               <template #default="{ row }">{{ formatTime(row.runtime?.last_received_at) }}</template>
+            </el-table-column>
+            <el-table-column v-if="canManage" label="操作" width="210" fixed="right">
+              <template #default="{ row }">
+                <el-button
+                  link
+                  type="primary"
+                  size="small"
+                  :disabled="row.desired_enabled"
+                  @click.stop="toggleSubscription(row, true)"
+                >启用</el-button>
+                <el-button
+                  link
+                  type="warning"
+                  size="small"
+                  :disabled="!row.desired_enabled"
+                  @click.stop="toggleSubscription(row, false)"
+                >停用</el-button>
+                <el-button link type="danger" size="small" @click.stop="removeSubscription(row)">删除</el-button>
+              </template>
             </el-table-column>
             <template #empty>
               <el-empty description="暂无 Telemetry 订阅" :image-size="80" />
@@ -118,6 +151,15 @@
             <el-table-column label="更新时间" width="170">
               <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
             </el-table-column>
+            <el-table-column v-if="canManage" label="操作" width="140" fixed="right">
+              <template #default="{ row }">
+                <template v-if="row.status === 'DRAFT'">
+                  <el-button link type="primary" size="small" @click.stop="openTemplateDialog(row)">编辑</el-button>
+                  <el-button link type="success" size="small" @click.stop="publishTemplateRow(row)">发布</el-button>
+                </template>
+                <span v-else class="netops-muted">已冻结</span>
+              </template>
+            </el-table-column>
             <template #empty>
               <el-empty description="暂无订阅模板" :image-size="80" />
             </template>
@@ -143,6 +185,18 @@
             <el-table-column label="容量" width="90">
               <template #default="{ row }">
                 <el-button link type="primary" size="small" @click.stop="openCapacity(row)">查看</el-button>
+              </template>
+            </el-table-column>
+            <el-table-column v-if="canManage" label="操作" width="140" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click.stop="openCollectorDialog(row)">编辑</el-button>
+                <el-button
+                  link
+                  type="danger"
+                  size="small"
+                  :disabled="row.id === 'telemetry-collector-local'"
+                  @click.stop="removeCollector(row)"
+                >删除</el-button>
               </template>
             </el-table-column>
             <template #empty>
@@ -206,21 +260,155 @@
         <el-descriptions-item label="队列字节">{{ capacity.queue_bytes ?? '-' }}</el-descriptions-item>
       </el-descriptions>
     </el-dialog>
+
+    <el-dialog
+      v-model="templateDialogVisible"
+      :title="templateEditing ? '编辑 Telemetry 模板草稿' : '新增 Telemetry 模板'"
+      width="680px"
+    >
+      <el-form label-width="110px">
+        <el-form-item label="协议档案" required>
+          <el-select v-model="templateForm.profile_id" :disabled="Boolean(templateEditing)" filterable style="width: 100%">
+            <el-option
+              v-for="profile in supportedProfiles"
+              :key="profile.id"
+              :label="`${profile.vendor || '-'} · ${profile.profile_key}`"
+              :value="profile.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="模板键" required>
+          <el-input v-model="templateForm.template_key" :disabled="Boolean(templateEditing)" maxlength="160" />
+        </el-form-item>
+        <el-form-item label="版本" required>
+          <el-input-number v-model="templateForm.version" :min="1" :disabled="Boolean(templateEditing)" />
+        </el-form-item>
+        <el-form-item label="默认间隔(秒)" required>
+          <el-input-number v-model="templateForm.default_interval_seconds" :min="5" />
+        </el-form-item>
+        <el-form-item label="预估序列数">
+          <el-input-number v-model="templateForm.estimated_series" :min="0" />
+        </el-form-item>
+        <el-form-item label="指标映射 JSON">
+          <el-input v-model="templateForm.mappingsText" type="textarea" :rows="10" spellcheck="false" />
+          <div class="netops-form-hint">
+            每条映射需包含 metric_key、source_path、value_type、support_status 与 evidence；发布时未核实路径会被拒绝。
+          </div>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="templateDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="templateSaving" @click="saveTemplate">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="subscriptionDialogVisible" title="新增 Telemetry 订阅" width="620px">
+      <el-form label-width="110px">
+        <el-form-item label="设备" required>
+          <el-select v-model="subscriptionForm.device_id" filterable style="width: 100%">
+            <el-option
+              v-for="device in deviceOptions"
+              :key="device.id"
+              :label="`${device.hostname || device.id} ${device.ip_address || ''}`"
+              :value="device.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="订阅模板" required>
+          <el-select v-model="subscriptionForm.template_id" filterable style="width: 100%">
+            <el-option
+              v-for="template in publishedTemplateOptions"
+              :key="template.id"
+              :label="`${template.template_key} · v${template.version}`"
+              :value="template.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="订阅名称" required>
+          <el-input v-model="subscriptionForm.name" maxlength="160" />
+        </el-form-item>
+        <el-form-item label="采集间隔(秒)" required>
+          <el-input-number v-model="subscriptionForm.interval_seconds" :min="5" />
+        </el-form-item>
+        <el-form-item label="路径过滤">
+          <el-input v-model="subscriptionForm.pathFiltersText" placeholder="多个路径用逗号分隔，留空表示全部" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="subscriptionDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="subscriptionSaving" @click="saveSubscription">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="collectorDialogVisible"
+      :title="collectorEditing ? '编辑采集器' : '新增采集器'"
+      width="620px"
+    >
+      <el-form label-width="120px">
+        <el-form-item label="名称" required>
+          <el-input v-model="collectorForm.name" maxlength="160" />
+        </el-form-item>
+        <el-form-item label="编码" required>
+          <el-input v-model="collectorForm.code" maxlength="160" :disabled="Boolean(collectorEditing)" />
+        </el-form-item>
+        <el-form-item label="类型">
+          <el-select v-model="collectorForm.collector_type" style="width: 100%">
+            <el-option label="本地" value="LOCAL" />
+            <el-option label="远程" value="REMOTE" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="管理地址">
+          <el-input v-model="collectorForm.management_address" />
+        </el-form-item>
+        <el-form-item label="远程写地址">
+          <el-input v-model="collectorForm.remote_write_endpoint" />
+        </el-form-item>
+        <el-form-item label="最大并发">
+          <el-input-number v-model="collectorForm.max_concurrency" :min="1" :max="1024" />
+        </el-form-item>
+        <el-form-item label="队列上限(MB)">
+          <el-input-number v-model="collectorForm.queue_disk_limit_mb" :min="128" :max="1048576" />
+        </el-form-item>
+        <el-form-item label="启用">
+          <el-switch v-model="collectorForm.enabled" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="collectorDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="collectorSaving" @click="saveCollector">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
-import { DataLine, RefreshRight } from '@element-plus/icons-vue'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { DataLine, Plus, RefreshRight } from '@element-plus/icons-vue'
 import {
+  createTelemetryCollector,
+  createTelemetrySubscription,
+  createTelemetryTemplate,
+  deleteTelemetryCollector,
+  deleteTelemetrySubscription,
+  disableTelemetrySubscription,
+  enableTelemetrySubscription,
   getTelemetryCollectorCapacity,
   getTelemetrySubscription,
+  listDevices,
   listTelemetryCollectors,
   listTelemetryProfiles,
   listTelemetrySubscriptions,
   listTelemetryTemplates,
+  publishTelemetryTemplate,
+  updateTelemetryCollector,
+  updateTelemetryTemplate,
 } from '@/api/modules/netops'
+import { useAuthStore } from '@/stores/auth'
+
+const authStore = useAuthStore()
+const canManage = computed(() => authStore.hasPermission('netops.monitoring.manage'))
 
 const loading = ref(false)
 const activeTab = ref('subscriptions')
@@ -239,8 +427,51 @@ const runtime = ref({})
 const capacityVisible = ref(false)
 const capacity = ref(null)
 
+const templateDialogVisible = ref(false)
+const templateSaving = ref(false)
+const templateEditing = ref(null)
+const templateForm = reactive({
+  profile_id: '',
+  template_key: '',
+  version: 1,
+  default_interval_seconds: 30,
+  estimated_series: 0,
+  mappingsText: '[]',
+})
+
+const subscriptionDialogVisible = ref(false)
+const subscriptionSaving = ref(false)
+const subscriptionForm = reactive({
+  device_id: '',
+  template_id: '',
+  name: '',
+  interval_seconds: 30,
+  pathFiltersText: '',
+})
+const deviceOptions = ref([])
+
+const collectorDialogVisible = ref(false)
+const collectorSaving = ref(false)
+const collectorEditing = ref(null)
+const collectorForm = reactive({
+  name: '',
+  code: '',
+  collector_type: 'LOCAL',
+  management_address: '',
+  remote_write_endpoint: '',
+  max_concurrency: 8,
+  queue_disk_limit_mb: 2048,
+  enabled: true,
+})
+
 const publishedTemplates = computed(
   () => templates.value.filter(item => item.status === 'PUBLISHED').length,
+)
+const supportedProfiles = computed(
+  () => profiles.value.filter(item => !['UNKNOWN', 'UNSUPPORTED'].includes(String(item.support_status || '').toUpperCase())),
+)
+const publishedTemplateOptions = computed(
+  () => templates.value.filter(item => item.status === 'PUBLISHED'),
 )
 
 function stateTagType(state) {
@@ -331,6 +562,249 @@ async function openCapacity(row) {
   }
 }
 
+function errorText(error, fallback) {
+  const data = error?.response?.data
+  if (typeof data === 'string' && data) return data
+  if (Array.isArray(data) && data.length) return data.join('；')
+  if (data?.detail) return data.detail
+  return fallback
+}
+
+function openTemplateDialog(row = null) {
+  templateEditing.value = row?.id || null
+  Object.assign(templateForm, {
+    profile_id: row?.profile_id || supportedProfiles.value[0]?.id || '',
+    template_key: row?.template_key || '',
+    version: row?.version || 1,
+    default_interval_seconds: row?.default_interval_seconds || 30,
+    estimated_series: row?.estimated_series || 0,
+    mappingsText: JSON.stringify(row?.metric_mappings || [], null, 2),
+  })
+  templateDialogVisible.value = true
+}
+
+function parseMappings() {
+  try {
+    const value = JSON.parse(templateForm.mappingsText || '[]')
+    if (!Array.isArray(value)) throw new Error('must be an array')
+    return value
+  } catch {
+    throw new Error('指标映射必须是合法的 JSON 数组。')
+  }
+}
+
+async function saveTemplate() {
+  if (!templateEditing.value && !templateForm.profile_id) {
+    ElMessage.warning('请选择协议档案')
+    return
+  }
+  if (!templateEditing.value && !templateForm.template_key.trim()) {
+    ElMessage.warning('请输入模板键')
+    return
+  }
+  let mappings
+  try {
+    mappings = parseMappings()
+  } catch (error) {
+    ElMessage.error(error.message)
+    return
+  }
+  templateSaving.value = true
+  try {
+    if (templateEditing.value) {
+      await updateTelemetryTemplate(templateEditing.value, {
+        metric_mappings: mappings,
+        estimated_series: templateForm.estimated_series,
+        default_interval_seconds: templateForm.default_interval_seconds,
+      })
+      ElMessage.success('模板草稿已更新')
+    } else {
+      await createTelemetryTemplate({
+        profile_id: templateForm.profile_id,
+        template_key: templateForm.template_key.trim(),
+        version: templateForm.version,
+        metric_mappings: mappings,
+        estimated_series: templateForm.estimated_series,
+        default_interval_seconds: templateForm.default_interval_seconds,
+      })
+      ElMessage.success('模板草稿已创建')
+    }
+    templateDialogVisible.value = false
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, '保存模板失败'))
+  } finally {
+    templateSaving.value = false
+  }
+}
+
+async function publishTemplateRow(row) {
+  try {
+    await ElMessageBox.confirm(
+      `发布模板 ${row.template_key} v${row.version} 后版本将冻结，确定继续？`,
+      '发布模板',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await publishTelemetryTemplate(row.id)
+    ElMessage.success('模板已发布')
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, '发布模板失败'))
+  }
+}
+
+async function loadDeviceOptions() {
+  try {
+    const data = await listDevices({ page: 1, page_size: 200 })
+    deviceOptions.value = data?.items || []
+  } catch {
+    deviceOptions.value = []
+  }
+}
+
+async function openSubscriptionDialog() {
+  Object.assign(subscriptionForm, {
+    device_id: '',
+    template_id: '',
+    name: '',
+    interval_seconds: 30,
+    pathFiltersText: '',
+  })
+  subscriptionDialogVisible.value = true
+  await loadDeviceOptions()
+}
+
+async function saveSubscription() {
+  if (!subscriptionForm.device_id) {
+    ElMessage.warning('请选择设备')
+    return
+  }
+  if (!subscriptionForm.template_id) {
+    ElMessage.warning('请选择订阅模板')
+    return
+  }
+  if (!subscriptionForm.name.trim()) {
+    ElMessage.warning('请输入订阅名称')
+    return
+  }
+  const template = templates.value.find(item => item.id === subscriptionForm.template_id)
+  const paths = subscriptionForm.pathFiltersText
+    .split(',')
+    .map(item => item.trim())
+    .filter(Boolean)
+  subscriptionSaving.value = true
+  try {
+    await createTelemetrySubscription({
+      device_id: subscriptionForm.device_id,
+      name: subscriptionForm.name.trim(),
+      template_id: subscriptionForm.template_id,
+      template_version: template?.version || 1,
+      interval_seconds: subscriptionForm.interval_seconds,
+      path_filters: paths,
+    })
+    ElMessage.success('订阅已创建')
+    subscriptionDialogVisible.value = false
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, '创建订阅失败'))
+  } finally {
+    subscriptionSaving.value = false
+  }
+}
+
+async function toggleSubscription(row, enabled) {
+  try {
+    await (enabled ? enableTelemetrySubscription(row.id) : disableTelemetrySubscription(row.id))
+    ElMessage.success(enabled ? '已提交启用任务' : '已提交停用任务')
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, enabled ? '启用订阅失败' : '停用订阅失败'))
+  }
+}
+
+async function removeSubscription(row) {
+  try {
+    await ElMessageBox.confirm(`删除订阅 ${row.name}？删除会先停用并提交回收任务。`, '删除订阅', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteTelemetrySubscription(row.id)
+    ElMessage.success('订阅已删除')
+    detailVisible.value = false
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, '删除订阅失败'))
+  }
+}
+
+function openCollectorDialog(row = null) {
+  collectorEditing.value = row?.id || null
+  Object.assign(collectorForm, {
+    name: row?.name || '',
+    code: row?.code || '',
+    collector_type: row?.collector_type || 'LOCAL',
+    management_address: row?.management_address || '',
+    remote_write_endpoint: row?.remote_write_endpoint || '',
+    max_concurrency: row?.max_concurrency || 8,
+    queue_disk_limit_mb: row?.queue_disk_limit_mb || 2048,
+    enabled: row?.enabled !== false,
+  })
+  collectorDialogVisible.value = true
+}
+
+async function saveCollector() {
+  if (!collectorForm.name.trim() || !collectorForm.code.trim()) {
+    ElMessage.warning('请填写采集器名称与编码')
+    return
+  }
+  collectorSaving.value = true
+  const payload = {
+    name: collectorForm.name.trim(),
+    code: collectorForm.code.trim(),
+    collector_type: collectorForm.collector_type,
+    management_address: collectorForm.management_address,
+    remote_write_endpoint: collectorForm.remote_write_endpoint,
+    max_concurrency: collectorForm.max_concurrency,
+    queue_disk_limit_mb: collectorForm.queue_disk_limit_mb,
+    enabled: collectorForm.enabled,
+  }
+  try {
+    if (collectorEditing.value) {
+      await updateTelemetryCollector(collectorEditing.value, payload)
+      ElMessage.success('采集器已更新')
+    } else {
+      await createTelemetryCollector(payload)
+      ElMessage.success('采集器已创建')
+    }
+    collectorDialogVisible.value = false
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, '保存采集器失败'))
+  } finally {
+    collectorSaving.value = false
+  }
+}
+
+async function removeCollector(row) {
+  try {
+    await ElMessageBox.confirm(`删除采集器 ${row.name}？`, '删除采集器', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteTelemetryCollector(row.id)
+    ElMessage.success('采集器已删除')
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, '删除采集器失败'))
+  }
+}
+
 onMounted(loadAll)
 </script>
 
@@ -354,5 +828,23 @@ onMounted(loadAll)
   display: flex;
   justify-content: flex-end;
   margin-top: 12px;
+}
+
+.netops-tab-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 10px;
+}
+
+.netops-form-hint {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  margin-top: 4px;
+}
+
+.netops-muted {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
 }
 </style>

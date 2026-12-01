@@ -1,11 +1,16 @@
-"""Telemetry 只读接口：订阅、模板、采集器、协议档案与设备配置。"""
+"""Telemetry 与 SNMP 采集配置接口：查询、模板/订阅/采集器写入与计划预览。"""
 from __future__ import annotations
 
+from rest_framework import status
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.response import Response
 
+from netops.core.audit import mirror_event
+from netops.core.db import engine_connection
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
+
+from . import snmp_service
 
 
 def _run(function, *args, **kwargs):
@@ -13,6 +18,30 @@ def _run(function, *args, **kwargs):
         return function(*args, **kwargs)
     except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
         raise translate_engine_exception(exc) from exc
+
+
+def _payload(model_name, data):
+    """把请求体交给引擎的 pydantic 校验模型，错误转成 DRF 400。"""
+    from pydantic import ValidationError as PydanticValidationError
+
+    from netops.engine.schemas import telemetry as telemetry_schemas
+
+    model = getattr(telemetry_schemas, model_name)
+    try:
+        return model.model_validate(data)
+    except PydanticValidationError as exc:
+        messages = []
+        for item in exc.errors(include_url=False):
+            location = '.'.join(str(part) for part in item.get('loc') or ())
+            messages.append(f'{location}: {item.get("msg")}' if location else item.get('msg'))
+        raise ValidationError(messages or ['请求参数不合法。']) from exc
+
+
+def _require_manage(request):
+    from rbac.services import user_has_permissions
+
+    if not user_has_permissions(request.user, ['netops.monitoring.manage']):
+        raise PermissionDenied('没有管理网络监控配置的权限。')
 
 
 def _page(request, default_size=20):
@@ -34,11 +63,16 @@ def _page(request, default_size=20):
 class TelemetryViewSet(NetopsServiceViewSet):
     netops_module = 'monitoring'
     required_permissions = ('netops.monitoring.view',)
+    rbac_permissions = {
+        'destroy': 'netops.monitoring.manage',
+    }
 
     def _service(self):
         from netops.engine.services import telemetry_config_service
 
         return telemetry_config_service
+
+    # ----- Telemetry 订阅 -----
 
     def list(self, request):
         page, page_size = _page(request)
@@ -63,18 +97,106 @@ class TelemetryViewSet(NetopsServiceViewSet):
             'runtime': item.get('runtime') or {},
         })
 
+    def destroy(self, request, pk=None):
+        result = _run(
+            self._service().delete_subscription, pk, self.netops_user(),
+        )
+        mirror_event(
+            request,
+            action='netops.telemetry.sub.delete',
+            title='删除 Telemetry 订阅',
+            resource_type='netops.telemetry.subscription',
+            resource_id=pk,
+            metadata={'job_id': result.get('job_id', '')},
+        )
+        return Response(result, status=status.HTTP_202_ACCEPTED)
+
+    @action(detail=False, methods=['post'], url_path='subscriptions')
+    def create_subscription(self, request):
+        data = dict(request.data)
+        device_id = str(data.pop('device_id', '') or '').strip()
+        reuse_identical = bool(data.pop('reuse_identical', False))
+        if not device_id:
+            raise ValidationError('device_id 不能为空。')
+        payload = _payload('TelemetrySubscriptionCreate', data)
+        result = _run(
+            self._service().create_subscription,
+            device_id, payload, self.netops_user(),
+            reuse_identical=reuse_identical,
+        )
+        mirror_event(
+            request,
+            action='netops.telemetry.sub.create',
+            title=f'新增 Telemetry 订阅 {payload.name}',
+            resource_type='netops.telemetry.subscription',
+            resource_id=result.get('id', ''),
+            resource_name=payload.name,
+            metadata={'device_id': device_id, 'template_id': payload.template_id},
+        )
+        return Response(result, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'])
+    def enable(self, request, pk=None):
+        return self._toggle_subscription(request, pk, True)
+
+    @action(detail=True, methods=['post'])
+    def disable(self, request, pk=None):
+        return self._toggle_subscription(request, pk, False)
+
+    def _toggle_subscription(self, request, pk, enabled):
+        result = _run(
+            self._service().set_subscription_enabled,
+            pk, enabled, self.netops_user(),
+        )
+        mirror_event(
+            request,
+            action='netops.telemetry.sub.enable' if enabled else 'netops.telemetry.sub.disable',
+            title='启用 Telemetry 订阅' if enabled else '停用 Telemetry 订阅',
+            resource_type='netops.telemetry.subscription',
+            resource_id=pk,
+            metadata={'job_id': result.get('job_id', '')},
+        )
+        return Response(result, status=status.HTTP_202_ACCEPTED)
+
+    @action(detail=True, methods=['post'])
+    def retry(self, request, pk=None):
+        result = _run(
+            self._service().retry_subscription, pk, self.netops_user(),
+        )
+        mirror_event(
+            request,
+            action='netops.telemetry.sub.retry',
+            title='重试 Telemetry 订阅',
+            resource_type='netops.telemetry.subscription',
+            resource_id=pk,
+            metadata={'job_id': result.get('job_id', '')},
+        )
+        return Response(result, status=status.HTTP_202_ACCEPTED)
+
+    # ----- 协议档案与模板 -----
+
     @action(detail=False, methods=['get'])
     def profiles(self, request):
         payload = _run(self._service().list_profiles)
         return Response(payload)
 
-    @action(detail=False, methods=['get'])
-    def collectors(self, request):
-        payload = _run(self._service().list_telemetry_collectors, self.netops_user())
-        return Response(payload)
-
-    @action(detail=False, methods=['get'])
+    @action(detail=False, methods=['get', 'post'])
     def templates(self, request):
+        if request.method == 'POST':
+            _require_manage(request)
+            payload = _payload('TelemetrySubscriptionTemplateCreate', request.data)
+            result = _run(
+                self._service().create_template, payload, self.netops_user(),
+            )
+            mirror_event(
+                request,
+                action='netops.telemetry.tpl.create',
+                title=f'新增 Telemetry 模板 {payload.template_key}',
+                resource_type='netops.telemetry.template',
+                resource_id=result.get('id', ''),
+                resource_name=payload.template_key,
+            )
+            return Response(result, status=status.HTTP_201_CREATED)
         page, page_size = _page(request, 50)
         payload = _run(
             self._service().list_templates, self.netops_user(), page, page_size,
@@ -82,33 +204,146 @@ class TelemetryViewSet(NetopsServiceViewSet):
         return Response(payload)
 
     @action(
-        detail=False, methods=['get'],
-        url_path=r'templates/(?P<template_id>[^/.]+)',
+        detail=False, methods=['get', 'patch', 'put'],
+        url_path=r'templates/(?P<template_id>[^/]+)',
     )
     def template_detail(self, request, template_id=None):
+        if request.method in {'PATCH', 'PUT'}:
+            _require_manage(request)
+            payload = _payload('TelemetrySubscriptionTemplateDraftUpdate', request.data)
+            result = _run(
+                self._service().update_template_draft,
+                template_id, payload, self.netops_user(),
+            )
+            mirror_event(
+                request,
+                action='netops.telemetry.tpl.update',
+                title='更新 Telemetry 模板草稿',
+                resource_type='netops.telemetry.template',
+                resource_id=template_id,
+            )
+            return Response(result)
         payload = _run(
             self._service().get_template, template_id, self.netops_user(),
         )
         return Response(payload)
 
-    @action(detail=False, methods=['get'], url_path='tls-profiles')
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'templates/(?P<template_id>[^/]+)/publish',
+    )
+    def publish_template(self, request, template_id=None):
+        result = _run(
+            self._service().publish_template, template_id, self.netops_user(),
+        )
+        mirror_event(
+            request,
+            action='netops.telemetry.tpl.publish',
+            title='发布 Telemetry 模板',
+            resource_type='netops.telemetry.template',
+            resource_id=template_id,
+        )
+        return Response(result)
+
+    @action(detail=False, methods=['get', 'post'], url_path='tls-profiles')
     def tls_profiles(self, request):
+        if request.method == 'POST':
+            _require_manage(request)
+            payload = _payload('TelemetryTLSProfileInput', request.data)
+            result = _run(
+                self._service().create_tls_profile, payload, self.netops_user(),
+            )
+            mirror_event(
+                request,
+                action='netops.telemetry.tls.create',
+                title=f'新增 Telemetry TLS 档案 {payload.name}',
+                resource_type='netops.telemetry.tls_profile',
+                resource_id=result.get('id', ''),
+                resource_name=payload.name,
+            )
+            return Response(result, status=status.HTTP_201_CREATED)
         payload = _run(
             self._service().list_tls_profiles, self.netops_user(),
         )
         return Response(payload)
 
+    # ----- 设备 Telemetry 配置 -----
+
     @action(
-        detail=False, methods=['get'],
+        detail=False, methods=['get', 'put', 'patch'],
         url_path=r'devices/(?P<device_id>[^/.]+)/config',
     )
     def device_config(self, request, device_id=None):
+        if request.method in {'PUT', 'PATCH'}:
+            _require_manage(request)
+            payload = _payload('TelemetryDeviceConfigUpsert', request.data)
+            result = _run(
+                self._service().upsert_device_config,
+                device_id, payload, self.netops_user(),
+            )
+            mirror_event(
+                request,
+                action='netops.telemetry.device.config',
+                title='保存设备 Telemetry 配置',
+                resource_type='netops.telemetry.device_config',
+                resource_id=result.get('id', device_id),
+                metadata={'device_id': device_id},
+            )
+            return Response(result)
         payload = _run(
             self._service().get_device_config, device_id, self.netops_user(),
         )
         if payload is None:
             raise NotFound('该设备尚未配置 Telemetry')
         return Response(payload)
+
+    # ----- 采集器 -----
+
+    @action(detail=False, methods=['get', 'post'])
+    def collectors(self, request):
+        if request.method == 'POST':
+            _require_manage(request)
+            with engine_connection() as conn:
+                try:
+                    result = snmp_service.create_collector(conn, request.data)
+                except Exception as exc:  # noqa: BLE001
+                    raise translate_engine_exception(exc) from exc
+            mirror_event(
+                request,
+                action='netops.telemetry.collector.add',
+                title=f'新增采集器 {result.get("name")}',
+                resource_type='netops.monitoring.collector',
+                resource_id=result.get('id', ''),
+                resource_name=result.get('name', ''),
+            )
+            return Response(result, status=status.HTTP_201_CREATED)
+        payload = _run(self._service().list_telemetry_collectors, self.netops_user())
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['patch', 'put', 'delete'],
+        url_path=r'collectors/(?P<collector_id>[^/]+)',
+    )
+    def collector_detail(self, request, collector_id=None):
+        _require_manage(request)
+        with engine_connection() as conn:
+            try:
+                if request.method == 'DELETE':
+                    result = snmp_service.delete_collector(conn, collector_id)
+                else:
+                    result = snmp_service.update_collector(conn, collector_id, request.data)
+            except Exception as exc:  # noqa: BLE001
+                raise translate_engine_exception(exc) from exc
+        deleted = request.method == 'DELETE'
+        mirror_event(
+            request,
+            action='netops.telemetry.collector.del' if deleted else 'netops.telemetry.collector.edit',
+            title='删除采集器' if deleted else f'更新采集器 {result.get("name")}',
+            resource_type='netops.monitoring.collector',
+            resource_id=collector_id,
+            resource_name=result.get('name', ''),
+        )
+        return Response(result)
 
     @action(
         detail=False, methods=['get'],
@@ -119,3 +354,145 @@ class TelemetryViewSet(NetopsServiceViewSet):
             self._service().collector_capacity, collector_id, self.netops_user(),
         )
         return Response(payload)
+
+    # ----- SNMP 模块与变体 -----
+
+    @action(detail=False, methods=['get', 'post'], url_path='modules')
+    def modules(self, request):
+        with engine_connection() as conn:
+            if request.method == 'POST':
+                _require_manage(request)
+                try:
+                    result = snmp_service.create_module(conn, request.data)
+                except Exception as exc:  # noqa: BLE001
+                    raise translate_engine_exception(exc) from exc
+                mirror_event(
+                    request,
+                    action='netops.snmp.module.add',
+                    title=f'新增 SNMP 采集模块 {result.get("module_key")}',
+                    resource_type='netops.monitoring.snmp_module',
+                    resource_id=result.get('id', ''),
+                    resource_name=result.get('module_key', ''),
+                )
+                return Response(result, status=status.HTTP_201_CREATED)
+            enabled_param = request.query_params.get('enabled')
+            enabled = None
+            if enabled_param not in (None, ''):
+                enabled = str(enabled_param).lower() in {'1', 'true', 'yes'}
+            payload = snmp_service.list_modules(
+                conn, str(request.query_params.get('search') or ''), enabled,
+            )
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['get', 'patch', 'put', 'delete'],
+        url_path=r'modules/(?P<module_id>[^/]+)',
+    )
+    def module_detail(self, request, module_id=None):
+        if request.method == 'GET':
+            with engine_connection() as conn:
+                result = snmp_service.get_module(conn, module_id)
+            if not result:
+                raise NotFound('SNMP 采集模块不存在。')
+            return Response(result)
+        _require_manage(request)
+        with engine_connection() as conn:
+            try:
+                if request.method == 'DELETE':
+                    result = snmp_service.delete_module(conn, module_id)
+                else:
+                    result = snmp_service.update_module(conn, module_id, request.data)
+            except Exception as exc:  # noqa: BLE001
+                raise translate_engine_exception(exc) from exc
+        deleted = request.method == 'DELETE'
+        mirror_event(
+            request,
+            action='netops.snmp.module.del' if deleted else 'netops.snmp.module.edit',
+            title='删除 SNMP 采集模块' if deleted else f'更新 SNMP 采集模块 {result.get("module_key")}',
+            resource_type='netops.monitoring.snmp_module',
+            resource_id=module_id,
+            resource_name=result.get('module_key', ''),
+        )
+        return Response(result)
+
+    @action(detail=False, methods=['get'], url_path='module-variants')
+    def module_variants(self, request):
+        with engine_connection() as conn:
+            payload = snmp_service.list_variants(
+                conn, str(request.query_params.get('module_id') or '') or None,
+            )
+        return Response(payload)
+
+    # ----- SNMP 采集计划 -----
+
+    @action(detail=False, methods=['get', 'post'], url_path='collection-plans')
+    def collection_plans(self, request):
+        if request.method == 'POST':
+            _require_manage(request)
+            with engine_connection() as conn:
+                try:
+                    result = snmp_service.create_plan(conn, request.data)
+                except Exception as exc:  # noqa: BLE001
+                    raise translate_engine_exception(exc) from exc
+            mirror_event(
+                request,
+                action='netops.snmp.plan.add',
+                title=f'新增 SNMP 采集计划 {result.get("name")}',
+                resource_type='netops.monitoring.collection_plan',
+                resource_id=result.get('id', ''),
+                resource_name=result.get('name', ''),
+                metadata={'module_count': result.get('module_count', 0)},
+            )
+            return Response(result, status=status.HTTP_201_CREATED)
+        with engine_connection() as conn:
+            items = snmp_service.list_plans(
+                conn, str(request.query_params.get('search') or ''),
+            )
+        return Response({'items': items, 'total': len(items)})
+
+    @action(
+        detail=False, methods=['get', 'patch', 'put', 'delete'],
+        url_path=r'collection-plans/(?P<plan_id>[^/]+)',
+    )
+    def plan_detail(self, request, plan_id=None):
+        if request.method == 'GET':
+            with engine_connection() as conn:
+                result = snmp_service.get_plan(conn, plan_id)
+            if not result:
+                raise NotFound('SNMP 采集计划不存在。')
+            return Response(result)
+        _require_manage(request)
+        with engine_connection() as conn:
+            try:
+                if request.method == 'DELETE':
+                    result = snmp_service.delete_plan(conn, plan_id)
+                else:
+                    result = snmp_service.update_plan(conn, plan_id, request.data)
+            except Exception as exc:  # noqa: BLE001
+                raise translate_engine_exception(exc) from exc
+        deleted = request.method == 'DELETE'
+        mirror_event(
+            request,
+            action='netops.snmp.plan.del' if deleted else 'netops.snmp.plan.edit',
+            title='删除 SNMP 采集计划' if deleted else f'更新 SNMP 采集计划 {result.get("name")}',
+            resource_type='netops.monitoring.collection_plan',
+            resource_id=plan_id,
+            resource_name=result.get('name', ''),
+            metadata={
+                'removed_assignment_count': result.get('removed_assignment_count', 0),
+                'module_count': result.get('module_count', 0),
+            },
+        )
+        return Response(result)
+
+    @action(
+        detail=False, methods=['get'],
+        url_path=r'collection-plans/(?P<plan_id>[^/]+)/preview',
+    )
+    def preview_plan(self, request, plan_id=None):
+        with engine_connection() as conn:
+            try:
+                result = snmp_service.preview_plan(conn, plan_id)
+            except Exception as exc:  # noqa: BLE001
+                raise translate_engine_exception(exc) from exc
+        return Response(result)

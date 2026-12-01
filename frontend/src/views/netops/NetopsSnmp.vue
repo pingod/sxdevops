@@ -1,0 +1,596 @@
+<template>
+  <div class="fade-in release-page workbench-page-shell">
+    <section class="hero panel">
+      <div class="release-hero-copy">
+        <div class="release-hero-title-row release-hero-title-inline">
+          <span class="release-header-icon"><el-icon><Connection /></el-icon></span>
+          <h2>SNMP 采集</h2>
+        </div>
+      </div>
+    </section>
+
+    <div class="audit-grid">
+      <div class="audit-card audit-card--inline">
+        <div class="stat-value">{{ plans.length }}</div>
+        <div class="stat-label">采集计划</div>
+      </div>
+      <div class="audit-card audit-card--inline audit-card--success">
+        <div class="stat-value">{{ enabledPlans }}</div>
+        <div class="stat-label">启用中</div>
+      </div>
+      <div class="audit-card audit-card--inline audit-card--warning">
+        <div class="stat-value">{{ modules.length }}</div>
+        <div class="stat-label">采集模块</div>
+      </div>
+      <div class="audit-card audit-card--inline audit-card--danger">
+        <div class="stat-value">{{ enabledModules }}</div>
+        <div class="stat-label">已启用模块</div>
+      </div>
+    </div>
+
+    <div class="workbench-card release-content-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
+          <span class="toolbar-title">SNMP 采集配置</span>
+          <span class="toolbar-desc">采集计划保存前会校验模块、变体与采集周期；预览按当前在线设备计算调度覆盖范围。</span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-button :loading="loading" @click="loadAll">
+            <el-icon><RefreshRight /></el-icon>
+            刷新
+          </el-button>
+          <el-button v-if="canManage" type="primary" @click="openPlanDialog()">
+            <el-icon><Plus /></el-icon>
+            新建计划
+          </el-button>
+          <el-button v-if="canManage" @click="openModuleDialog()">
+            <el-icon><Plus /></el-icon>
+            新建模块
+          </el-button>
+        </div>
+      </div>
+
+      <el-alert
+        v-if="errorMessage"
+        type="info"
+        :closable="false"
+        show-icon
+        :title="errorMessage"
+        style="margin-bottom: 12px"
+      />
+
+      <el-tabs v-model="activeTab">
+        <el-tab-pane label="采集计划" name="plans">
+          <el-table v-loading="loading" :data="plans" stripe>
+            <el-table-column label="计划" min-width="220">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.name }}</span>
+                  <span class="netops-device-sub">{{ row.description || '未填写说明' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="cli_platform" label="平台" width="140" />
+            <el-table-column label="模块数" width="90">
+              <template #default="{ row }">{{ row.module_count || 0 }}</template>
+            </el-table-column>
+            <el-table-column label="启用" width="80">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '是' : '否' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="基线" width="90">
+              <template #default="{ row }">
+                <el-tag v-if="row.is_canonical" size="small" type="warning">基线</el-tag>
+                <span v-else class="netops-muted">-</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="更新时间" width="170">
+              <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
+            </el-table-column>
+            <el-table-column label="操作" width="230" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="openPreview(row)">预览</el-button>
+                <template v-if="canManage">
+                  <el-button link type="primary" size="small" @click="openPlanDialog(row)">编辑</el-button>
+                  <el-button
+                    link
+                    type="danger"
+                    size="small"
+                    :disabled="row.is_canonical"
+                    @click="removePlan(row)"
+                  >删除</el-button>
+                </template>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无 SNMP 采集计划" :image-size="80" />
+            </template>
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane label="采集模块" name="modules">
+          <el-table v-loading="loading" :data="modules" stripe>
+            <el-table-column prop="module_key" label="模块键" min-width="190" />
+            <el-table-column prop="display_name" label="名称" min-width="180" />
+            <el-table-column prop="vendor" label="厂商" width="110" />
+            <el-table-column prop="cli_platform" label="平台" width="130" />
+            <el-table-column prop="metric_group" label="指标组" width="130" />
+            <el-table-column label="启用" width="80">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '是' : '否' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="内置" width="80">
+              <template #default="{ row }">{{ row.built_in ? '是' : '否' }}</template>
+            </el-table-column>
+            <el-table-column v-if="canManage" label="操作" width="130" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="openModuleDialog(row)">编辑</el-button>
+                <el-button
+                  link
+                  type="danger"
+                  size="small"
+                  :disabled="row.built_in"
+                  @click="removeModule(row)"
+                >删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无采集模块" :image-size="80" />
+            </template>
+          </el-table>
+        </el-tab-pane>
+      </el-tabs>
+    </div>
+
+    <el-dialog
+      v-model="planDialogVisible"
+      :title="planEditing ? '编辑 SNMP 采集计划' : '新建 SNMP 采集计划'"
+      width="960px"
+    >
+      <el-form label-width="100px">
+        <el-form-item label="名称" required>
+          <el-input v-model="planForm.name" maxlength="160" />
+        </el-form-item>
+        <el-form-item label="平台">
+          <el-input v-model="planForm.cli_platform" placeholder="例如 huawei_vrp、cisco_iosxe，留空表示通用" />
+        </el-form-item>
+        <el-form-item label="说明">
+          <el-input v-model="planForm.description" type="textarea" :rows="2" />
+        </el-form-item>
+        <el-form-item label="启用">
+          <el-switch v-model="planForm.enabled" />
+        </el-form-item>
+        <el-form-item label="采集模块">
+          <div class="netops-plan-modules">
+            <div v-for="(entry, index) in planForm.modules" :key="index" class="netops-plan-module-row">
+              <el-select v-model="entry.module" placeholder="模块" filterable style="width: 210px" @change="onPlanModuleChange(entry)">
+                <el-option
+                  v-for="module in enabledModulesList"
+                  :key="module.module_key"
+                  :label="`${module.module_key} · ${module.display_name}`"
+                  :value="module.module_key"
+                />
+              </el-select>
+              <el-select v-model="entry.variant" placeholder="变体（可选）" clearable filterable style="width: 190px">
+                <el-option
+                  v-for="variant in variantsFor(entry.module)"
+                  :key="variant.variant_key"
+                  :label="`${variant.variant_key} · ${variant.status || 'DRAFT'}`"
+                  :value="variant.variant_key"
+                />
+              </el-select>
+              <el-input v-model="entry.vendor" placeholder="厂商筛选" style="width: 130px" />
+              <el-input v-model="entry.platform" placeholder="平台筛选" style="width: 140px" />
+              <el-input-number v-model="entry.interval" :min="5" controls-position="right" style="width: 120px" />
+              <el-input-number v-model="entry.scrape_timeout" :min="1" controls-position="right" style="width: 120px" />
+              <el-switch v-model="entry.enabled" />
+              <el-button link type="danger" :disabled="planForm.modules.length === 1" @click="removePlanModule(index)">移除</el-button>
+            </div>
+            <el-button size="small" @click="addPlanModule">添加模块</el-button>
+            <div class="netops-form-hint">两个数字依次为采集间隔与超时（秒），超时必须小于间隔；筛选条件留空表示不限制。</div>
+          </div>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="planDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="planSaving" @click="savePlan">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="moduleDialogVisible"
+      :title="moduleEditing ? '编辑 SNMP 采集模块' : '新建 SNMP 采集模块'"
+      width="640px"
+    >
+      <el-form label-width="110px">
+        <el-form-item label="模块键" required>
+          <el-input v-model="moduleForm.module_key" :disabled="Boolean(moduleEditing)" maxlength="160" />
+        </el-form-item>
+        <el-form-item label="名称" required>
+          <el-input v-model="moduleForm.display_name" maxlength="200" />
+        </el-form-item>
+        <el-form-item label="厂商">
+          <el-input v-model="moduleForm.vendor" />
+        </el-form-item>
+        <el-form-item label="平台">
+          <el-input v-model="moduleForm.cli_platform" />
+        </el-form-item>
+        <el-form-item label="功能域">
+          <el-input v-model="moduleForm.feature_domain" />
+        </el-form-item>
+        <el-form-item label="指标组">
+          <el-input v-model="moduleForm.metric_group" />
+        </el-form-item>
+        <el-form-item label="WALK 指纹">
+          <el-input v-model="moduleForm.walk_fingerprint" />
+        </el-form-item>
+        <el-form-item label="说明">
+          <el-input v-model="moduleForm.description" type="textarea" :rows="3" />
+        </el-form-item>
+        <el-form-item label="启用">
+          <el-switch v-model="moduleForm.enabled" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="moduleDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="moduleSaving" @click="saveModule">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="previewVisible" title="采集计划预览" width="860px">
+      <div v-loading="previewLoading">
+        <el-descriptions v-if="preview" :column="3" border size="small">
+          <el-descriptions-item label="计划">{{ preview.plan?.name || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="命中设备">{{ preview.coverage?.target_count ?? 0 }}</el-descriptions-item>
+          <el-descriptions-item label="在线设备">{{ preview.coverage?.online_devices ?? 0 }}</el-descriptions-item>
+          <el-descriptions-item label="未命中">{{ preview.coverage?.unmatched_online_devices ?? 0 }}</el-descriptions-item>
+          <el-descriptions-item label="可用采集器">{{ preview.collectors_enabled ?? 0 }}</el-descriptions-item>
+          <el-descriptions-item label="模式">只读预览</el-descriptions-item>
+        </el-descriptions>
+        <el-table v-if="preview" :data="preview.devices || []" size="small" stripe style="margin-top: 12px">
+          <el-table-column prop="hostname" label="设备" min-width="160" />
+          <el-table-column prop="vendor" label="厂商" width="110" />
+          <el-table-column prop="platform" label="平台" width="130" />
+          <el-table-column label="变体" min-width="180">
+            <template #default="{ row }">{{ (row.variants || []).join(', ') || '-' }}</template>
+          </el-table-column>
+          <el-table-column label="命中原因" min-width="220">
+            <template #default="{ row }">{{ (row.match_reasons || []).join('; ') || '-' }}</template>
+          </el-table-column>
+          <template #empty>
+            <el-empty description="当前没有在线设备命中该计划" :image-size="70" />
+          </template>
+        </el-table>
+      </div>
+    </el-dialog>
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Connection, Plus, RefreshRight } from '@element-plus/icons-vue'
+import {
+  createSnmpModule,
+  createSnmpPlan,
+  deleteSnmpModule,
+  deleteSnmpPlan,
+  listSnmpModuleVariants,
+  listSnmpModules,
+  listSnmpPlans,
+  previewSnmpPlan,
+  updateSnmpModule,
+  updateSnmpPlan,
+} from '@/api/modules/netops'
+import { useAuthStore } from '@/stores/auth'
+
+const authStore = useAuthStore()
+const canManage = computed(() => authStore.hasPermission('netops.monitoring.manage'))
+
+const loading = ref(false)
+const errorMessage = ref('')
+const activeTab = ref('plans')
+const plans = ref([])
+const modules = ref([])
+const variants = ref([])
+
+const planDialogVisible = ref(false)
+const planSaving = ref(false)
+const planEditing = ref(null)
+const planForm = reactive({
+  name: '',
+  cli_platform: '',
+  description: '',
+  enabled: true,
+  modules: [],
+})
+
+const moduleDialogVisible = ref(false)
+const moduleSaving = ref(false)
+const moduleEditing = ref(null)
+const moduleForm = reactive({
+  module_key: '',
+  display_name: '',
+  vendor: '',
+  cli_platform: '',
+  feature_domain: '',
+  metric_group: '',
+  walk_fingerprint: '',
+  description: '',
+  enabled: true,
+})
+
+const previewVisible = ref(false)
+const previewLoading = ref(false)
+const preview = ref(null)
+
+const enabledPlans = computed(() => plans.value.filter(item => item.enabled).length)
+const enabledModulesList = computed(() => modules.value.filter(item => item.enabled))
+const enabledModules = computed(() => enabledModulesList.value.length)
+
+function formatTime(value) {
+  if (!value) return '-'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return String(value)
+  return date.toLocaleString('zh-CN', { hour12: false })
+}
+
+function errorText(error, fallback) {
+  const data = error?.response?.data
+  if (typeof data === 'string' && data) return data
+  if (Array.isArray(data) && data.length) return data.join('；')
+  if (data?.detail) return data.detail
+  return fallback
+}
+
+function variantsFor(moduleKey) {
+  const module = modules.value.find(item => item.module_key === moduleKey)
+  if (!module) return []
+  return variants.value.filter(item => item.module_id === module.id)
+}
+
+function onPlanModuleChange(entry) {
+  entry.variant = ''
+}
+
+async function loadAll() {
+  loading.value = true
+  errorMessage.value = ''
+  const results = await Promise.allSettled([
+    listSnmpPlans(),
+    listSnmpModules(),
+    listSnmpModuleVariants(),
+  ])
+  if (results[0].status === 'fulfilled') {
+    plans.value = results[0].value?.items || []
+  }
+  if (results[1].status === 'fulfilled') {
+    modules.value = results[1].value?.items || []
+  }
+  if (results[2].status === 'fulfilled') {
+    variants.value = results[2].value?.items || []
+  }
+  if (results.some(item => item.status === 'rejected')) {
+    errorMessage.value = '部分 SNMP 采集数据读取失败，请确认采集模块与计划已初始化。'
+  }
+  loading.value = false
+}
+
+function emptyPlanEntry() {
+  return {
+    module: '',
+    variant: '',
+    vendor: '',
+    platform: '',
+    interval: 60,
+    scrape_timeout: 20,
+    enabled: true,
+  }
+}
+
+function openPlanDialog(row = null) {
+  planEditing.value = row?.id || null
+  const entries = (row?.config?.modules || []).map(item => ({
+    module: item.module || item.module_key || '',
+    variant: item.variant || item.variant_key || '',
+    vendor: item.vendor || '',
+    platform: item.platform || '',
+    interval: item.interval || 60,
+    scrape_timeout: item.scrape_timeout || 20,
+    enabled: item.enabled !== false,
+  }))
+  Object.assign(planForm, {
+    name: row?.name || '',
+    cli_platform: row?.cli_platform || '',
+    description: row?.description || '',
+    enabled: row?.enabled !== false,
+    modules: entries.length ? entries : [emptyPlanEntry()],
+  })
+  planDialogVisible.value = true
+}
+
+function addPlanModule() {
+  planForm.modules.push(emptyPlanEntry())
+}
+
+function removePlanModule(index) {
+  if (planForm.modules.length > 1) {
+    planForm.modules.splice(index, 1)
+  }
+}
+
+async function savePlan() {
+  if (!planForm.name.trim()) {
+    ElMessage.warning('请输入计划名称')
+    return
+  }
+  if (!planForm.modules.length || planForm.modules.some(entry => !entry.module)) {
+    ElMessage.warning('请为每个采集条目选择模块')
+    return
+  }
+  const payload = {
+    name: planForm.name.trim(),
+    cli_platform: planForm.cli_platform,
+    description: planForm.description,
+    enabled: planForm.enabled,
+    config: {
+      modules: planForm.modules.map(entry => ({
+        module: entry.module,
+        variant: entry.variant || '',
+        vendor: entry.vendor || '',
+        platform: entry.platform || '',
+        interval: entry.interval,
+        scrape_timeout: entry.scrape_timeout,
+        enabled: entry.enabled,
+      })),
+    },
+  }
+  planSaving.value = true
+  try {
+    if (planEditing.value) {
+      await updateSnmpPlan(planEditing.value, payload)
+      ElMessage.success('采集计划已更新')
+    } else {
+      await createSnmpPlan(payload)
+      ElMessage.success('采集计划已创建')
+    }
+    planDialogVisible.value = false
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, '保存采集计划失败'))
+  } finally {
+    planSaving.value = false
+  }
+}
+
+async function removePlan(row) {
+  try {
+    await ElMessageBox.confirm(`删除采集计划 ${row.name}？会同时清理该计划编译出的采集分配。`, '删除计划', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteSnmpPlan(row.id)
+    ElMessage.success('采集计划已删除')
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, '删除采集计划失败'))
+  }
+}
+
+async function openPreview(row) {
+  preview.value = null
+  previewVisible.value = true
+  previewLoading.value = true
+  try {
+    preview.value = await previewSnmpPlan(row.id)
+  } catch (error) {
+    ElMessage.error(errorText(error, '读取采集计划预览失败'))
+    previewVisible.value = false
+  } finally {
+    previewLoading.value = false
+  }
+}
+
+function openModuleDialog(row = null) {
+  moduleEditing.value = row?.id || null
+  Object.assign(moduleForm, {
+    module_key: row?.module_key || '',
+    display_name: row?.display_name || '',
+    vendor: row?.vendor || '',
+    cli_platform: row?.cli_platform || '',
+    feature_domain: row?.feature_domain || '',
+    metric_group: row?.metric_group || '',
+    walk_fingerprint: row?.walk_fingerprint || '',
+    description: row?.description || '',
+    enabled: row?.enabled !== false,
+  })
+  moduleDialogVisible.value = true
+}
+
+async function saveModule() {
+  if (!moduleForm.module_key.trim() || !moduleForm.display_name.trim()) {
+    ElMessage.warning('请填写模块键与名称')
+    return
+  }
+  const payload = { ...moduleForm }
+  moduleSaving.value = true
+  try {
+    if (moduleEditing.value) {
+      delete payload.module_key
+      await updateSnmpModule(moduleEditing.value, payload)
+      ElMessage.success('采集模块已更新')
+    } else {
+      await createSnmpModule(payload)
+      ElMessage.success('采集模块已创建')
+    }
+    moduleDialogVisible.value = false
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, '保存采集模块失败'))
+  } finally {
+    moduleSaving.value = false
+  }
+}
+
+async function removeModule(row) {
+  try {
+    await ElMessageBox.confirm(`删除采集模块 ${row.module_key}？`, '删除模块', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteSnmpModule(row.id)
+    ElMessage.success('采集模块已删除')
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, '删除采集模块失败'))
+  }
+}
+
+onMounted(loadAll)
+</script>
+
+<style scoped>
+.netops-device-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.netops-device-name {
+  font-weight: 600;
+}
+
+.netops-device-sub {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.netops-plan-modules {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.netops-plan-module-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.netops-form-hint {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.netops-muted {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+</style>

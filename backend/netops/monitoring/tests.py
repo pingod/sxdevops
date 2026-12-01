@@ -6,7 +6,9 @@ from django.test import SimpleTestCase
 # 引擎模块在导入期读取 DATABASE_URL；设置占位值不会建立连接。
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
-from netops.monitoring import alert_service, capacity_service, services, topology_service
+from netops.monitoring import (
+    alert_service, capacity_service, services, snmp_service, topology_service,
+)
 from netops.monitoring.urls import router
 
 
@@ -118,3 +120,103 @@ class LayoutTests(SimpleTestCase):
         self.assertTrue(conn.committed)
         self.assertEqual(result['user_id'], 'sx-tester')
         self.assertEqual(result['layout']['node-1'], {'x': 1, 'y': 2})
+
+MODULES = [
+    {'id': 'module-if', 'module_key': 'if_mib', 'display_name': 'IF-MIB', 'enabled': 1},
+    {'id': 'module-sys', 'module_key': 'system', 'display_name': 'System', 'enabled': 0},
+]
+VARIANTS = [
+    {'id': 'variant-if', 'module_id': 'module-if', 'variant_key': 'if_std', 'enabled': 1},
+    {'id': 'variant-sys', 'module_id': 'module-sys', 'variant_key': 'sys_std', 'enabled': 1},
+]
+
+
+class SnmpPlanValidationTests(SimpleTestCase):
+    def test_plan_config_requires_at_least_one_module(self):
+        with self.assertRaisesRegex(ValueError, '至少选择一个'):
+            snmp_service.validate_plan_config({'modules': []}, MODULES, VARIANTS)
+
+    def test_plan_config_rejects_unknown_module(self):
+        with self.assertRaisesRegex(ValueError, '不存在'):
+            snmp_service.validate_plan_config(
+                {'modules': [{'module': 'unknown'}]}, MODULES, VARIANTS,
+            )
+
+    def test_plan_config_rejects_disabled_module(self):
+        with self.assertRaisesRegex(ValueError, '未启用'):
+            snmp_service.validate_plan_config(
+                {'modules': [{'module': 'system'}]}, MODULES, VARIANTS,
+            )
+
+    def test_plan_config_rejects_variant_from_other_module(self):
+        with self.assertRaisesRegex(ValueError, '不属于模块'):
+            snmp_service.validate_plan_config(
+                {'modules': [{'module': 'if_mib', 'variant': 'sys_std'}]},
+                MODULES, VARIANTS,
+            )
+
+    def test_plan_config_rejects_scrape_timeout_not_shorter_than_interval(self):
+        with self.assertRaisesRegex(ValueError, '必须小于'):
+            snmp_service.validate_plan_config(
+                {'modules': [{'module': 'if_mib', 'interval': 30, 'scrape_timeout': 30}]},
+                MODULES, VARIANTS,
+            )
+
+    def test_plan_config_normalizes_module_selection(self):
+        config = snmp_service.validate_plan_config(
+            {'modules': [{'module_key': 'if_mib', 'variant_key': 'if_std', 'interval': 60}]},
+            MODULES, VARIANTS,
+        )
+        self.assertEqual(config['modules'][0]['module'], 'if_mib')
+        self.assertEqual(config['modules'][0]['variant'], 'if_std')
+        self.assertTrue(config['modules'][0]['enabled'])
+
+    def test_normalize_plan_payload_requires_name(self):
+        with self.assertRaisesRegex(ValueError, '名称'):
+            snmp_service.normalize_plan_payload(
+                {'name': '  ', 'config': {'modules': [{'module': 'if_mib'}]}},
+                MODULES, VARIANTS,
+            )
+
+
+class SnmpPlanPreviewTests(SimpleTestCase):
+    def _plan(self, modules):
+        return {'modules': modules}
+
+    def test_preview_counts_matched_and_unmatched_devices(self):
+        devices = [
+            {'id': 'd1', 'hostname': 'core-1', 'vendor': 'Huawei', 'platform': 'vrp', 'status': 'online'},
+            {'id': 'd2', 'hostname': 'core-2', 'vendor': 'Cisco', 'platform': 'iosxe', 'status': 'online'},
+        ]
+        preview = snmp_service.build_plan_preview(
+            self._plan([{'module': 'if_mib', 'variant': 'if_std'}]),
+            devices, MODULES, VARIANTS,
+        )
+        self.assertEqual(preview['coverage']['target_count'], 2)
+        self.assertEqual(preview['coverage']['online_devices'], 2)
+        self.assertEqual(preview['coverage']['unmatched_online_devices'], 0)
+        self.assertEqual(preview['coverage']['variant_hits'], {'if_std': 2})
+
+    def test_preview_respects_vendor_selector(self):
+        devices = [
+            {'id': 'd1', 'hostname': 'hw-1', 'vendor': 'Huawei', 'platform': 'vrp'},
+            {'id': 'd2', 'hostname': 'cs-1', 'vendor': 'Cisco', 'platform': 'iosxe'},
+        ]
+        preview = snmp_service.build_plan_preview(
+            self._plan([{'module': 'if_mib', 'variant': 'if_std', 'vendor': 'Huawei'}]),
+            devices, MODULES, VARIANTS,
+        )
+        self.assertEqual(preview['coverage']['target_count'], 1)
+        self.assertEqual(preview['coverage']['unmatched_online_devices'], 1)
+        self.assertEqual(preview['devices'][0]['hostname'], 'hw-1')
+
+    def test_preview_skips_disabled_entries(self):
+        devices = [
+            {'id': 'd1', 'hostname': 'core-1', 'vendor': 'Huawei', 'platform': 'vrp'},
+        ]
+        preview = snmp_service.build_plan_preview(
+            self._plan([{'module': 'if_mib', 'variant': 'if_std', 'enabled': False}]),
+            devices, MODULES, VARIANTS,
+        )
+        self.assertEqual(preview['coverage']['target_count'], 0)
+        self.assertEqual(preview['coverage']['unmatched_online_devices'], 1)
