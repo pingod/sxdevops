@@ -66,6 +66,9 @@
 - [x] **全局通知渠道** — 已完成（本提交）：飞书、钉钉、企业微信 Webhook 渠道读取/保存/清除，接口只返回脱敏预览与 `has_secret`，Secret 永不回传；启用前必须有 Webhook，留空保留原值，可显式清除 Secret；`/netops/alert-config` 新增「通知渠道」页签；写操作要求 `netops.monitoring.manage`。
   范围：`global_notification_channels` 的三种平台配置与告警配置页签。
   验收：脱敏与启用校验测试通过；前端构建通过。
+- [x] **全局自动通知开关页面化** — 已完成（本提交）：开关持久化到 `system_settings.platform_settings`，新增 `alert-config/notification-settings` 读写接口；引擎自动投递同时受环境变量与页面开关约束，环境变量关闭时页面禁止开启；告警配置页「通知渠道」页签显示环境变量状态与生效结果。
+  范围：自动通知总开关的后端持久化、引擎读取与页面入口。
+  验收：页面关闭后引擎判定为关闭；环境变量关闭时不可开启；测试与构建通过。
 
 ## P3 · CMDB、IPAM 与对账
 
