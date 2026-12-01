@@ -13,7 +13,7 @@ from rest_framework.response import Response
 from netops.core.audit import mirror_event
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
-from . import control, jit, operations, remote_desktop, replay, risk, services, terminal, transfers
+from . import control, jit, operations, remote_desktop, replay, risk, services, tacacs, terminal, transfers
 
 
 def _run(function, *args, **kwargs):
@@ -822,7 +822,10 @@ class PamTacacsViewSet(NetopsServiceViewSet):
     netops_module = 'pam'
     rbac_permissions = {
         'list': 'netops.pam.view',
+        'records': 'netops.pam.view',
+        'collector': 'netops.pam.view',
         'reconcile': 'netops.pam.operate',
+        'collect': 'netops.pam.operate',
     }
 
     def list(self, request):
@@ -855,3 +858,42 @@ class PamTacacsViewSet(NetopsServiceViewSet):
             resource_id=str(payload.get('id') or ''),
         )
         return Response(payload, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=['get'])
+    def collector(self, request):
+        return Response(_run(tacacs.collector_status))
+
+    @action(detail=False, methods=['get'])
+    def records(self, request):
+        page, page_size = _paged(request)
+        payload = _run(
+            tacacs.list_records,
+            tenant_id=str(self.netops_user().get('tenant_id') or ''),
+            page=page,
+            page_size=page_size,
+            state=request.query_params.get('state') or '',
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['post'])
+    def collect(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        payload = _run(
+            tacacs.collect,
+            tenant_id=str(self.netops_user().get('tenant_id') or ''),
+            limit=data.get('limit') or tacacs.MAX_LINES_PER_RUN,
+            dry_run=bool(data.get('dry_run')),
+        )
+        mirror_event(
+            request=request,
+            action='pam.tacacs.collect',
+            title='TACACS 记账日志采集',
+            summary=(
+                f'导入 {payload.get("imported", 0)} 条 / 一致 {payload.get("matched", 0)} / '
+                f'不一致 {payload.get("mismatch", 0)} / 未匹配 {payload.get("unmatched", 0)}'
+            ),
+            severity='info' if not (payload.get('mismatch') or payload.get('unmatched')) else 'warning',
+            resource_type='netops_pam_tacacs_collection',
+            resource_id=str(payload.get('source') or ''),
+        )
+        return Response(payload)

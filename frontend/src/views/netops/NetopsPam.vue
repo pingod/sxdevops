@@ -297,7 +297,12 @@
               <el-input v-model="tacacsFilters.session_id" clearable placeholder="会话 ID" style="width: 220px" />
               <el-button type="primary" @click="loadTacacs">查询</el-button>
               <el-button v-if="canOperate" type="primary" plain @click="openTacacsDialog">手动对账</el-button>
-              <span class="netops-device-sub">不一致 {{ tacacs.mismatched }} 条</span>
+              <el-button v-if="canOperate" :loading="tacacsCollecting" @click="collectTacacs">自动采集</el-button>
+              <el-button @click="openTacacsRecords">采集记录</el-button>
+              <span class="netops-device-sub">
+                {{ tacacsCollector.configured ? `采集源 ${tacacsCollector.source}` : '未配置 TACACS 记账日志' }}
+                · 不一致 {{ tacacs.mismatched }} 条
+              </span>
             </div>
           </div>
           <el-table v-loading="loading.tacacs" :data="tacacs.items" stripe>
@@ -753,6 +758,48 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="tacacsRecords.visible" title="TACACS 采集记录" width="920px">
+      <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+        <div class="workbench-toolbar-left">
+          <el-select v-model="tacacsRecords.state" clearable placeholder="匹配状态" style="width: 140px" @change="resetTacacsRecords">
+            <el-option label="一致" value="matched" />
+            <el-option label="不一致" value="mismatch" />
+            <el-option label="未匹配" value="unmatched" />
+          </el-select>
+          <el-button @click="loadTacacsRecords">刷新</el-button>
+          <span class="netops-device-sub">未一致 {{ tacacsRecords.mismatched }} 条</span>
+        </div>
+      </div>
+      <el-table v-loading="tacacsRecords.loading" :data="tacacsRecords.items" stripe size="small" max-height="420">
+        <el-table-column label="时间" min-width="170">
+          <template #default="{ row }">{{ formatTime(row.occurred_at) }}</template>
+        </el-table-column>
+        <el-table-column prop="host" label="设备" min-width="120" />
+        <el-table-column prop="username" label="账号" width="110" />
+        <el-table-column prop="action" label="外部动作" min-width="220" />
+        <el-table-column label="状态" width="100">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.state === 'matched' ? 'success' : row.state === 'mismatch' ? 'danger' : 'info'">
+              {{ tacacsStateLabel(row.state) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="command_event_id" label="平台命令事件" min-width="160" />
+        <template #empty><el-empty description="暂无采集记录" :image-size="70" /></template>
+      </el-table>
+      <div class="netops-pagination">
+        <el-pagination
+          v-model:current-page="tacacsRecords.page"
+          v-model:page-size="tacacsRecords.page_size"
+          :total="tacacsRecords.total"
+          :page-sizes="[10, 20, 50]"
+          layout="total, sizes, prev, pager, next"
+          @current-change="loadTacacsRecords"
+          @size-change="resetTacacsRecords"
+        />
+      </div>
+    </el-dialog>
+
     <PamSessionReplayDialog v-model="replayDialog.visible" :session-id="replayDialog.sessionId" :title="replayDialog.title" />
     <PamTakeoverDialog v-model="takeoverDialog.visible" :session-id="takeoverDialog.sessionId" :title="takeoverDialog.title" />
     <PamSessionFilesDialog v-model="filesDialog.visible" :session-id="filesDialog.sessionId" :title="filesDialog.title" />
@@ -792,7 +839,10 @@ import {
   listPamJitGrants,
   listPamSessionInterventions,
   listPamSessions,
+  collectPamTacacs,
+  getPamTacacsCollector,
   listPamTacacs,
+  listPamTacacsRecords,
   reconcilePamTacacs,
   rejectPamAccessRequest,
   reviewPamBreakGlass,
@@ -896,6 +946,25 @@ const batchProgress = reactive({ visible: false, saving: false, row: null, compl
 
 const tacacsFilters = reactive({ matched: '', session_id: '', page: 1, page_size: 20 })
 const tacacs = reactive({ items: [], total: 0, mismatched: 0 })
+const tacacsCollector = reactive({
+  configured: false,
+  source: '',
+  offset_bytes: 0,
+  lines_read: 0,
+  last_run_at: '',
+  last_result: {},
+})
+const tacacsCollecting = ref(false)
+const tacacsRecords = reactive({
+  visible: false,
+  loading: false,
+  state: '',
+  page: 1,
+  page_size: 20,
+  items: [],
+  total: 0,
+  mismatched: 0,
+})
 const tacacsDialog = reactive({
   visible: false,
   saving: false,
@@ -1184,14 +1253,20 @@ function reloadActive() {
   loadRequests()
   loadJitGrants()
   if (activeTab.value === 'batch') loadBatchOperations()
-  if (activeTab.value === 'tacacs') loadTacacs()
+  if (activeTab.value === 'tacacs') {
+    loadTacacs()
+    loadTacacsCollector()
+  }
 }
 function onTabChange(name) {
   if (name === 'requests' && !requests.items.length) loadRequests()
   if (name === 'sessions' && !sessions.items.length) loadSessions()
   if (name === 'jit' && !jitGrants.items.length) loadJitGrants()
   if (name === 'batch' && !batchOperations.items.length) loadBatchOperations()
-  if (name === 'tacacs' && !tacacs.items.length) loadTacacs()
+  if (name === 'tacacs' && !tacacs.items.length) {
+    loadTacacs()
+    loadTacacsCollector()
+  }
 }
 
 async function openSession(row) {
@@ -1499,6 +1574,68 @@ async function submitTacacs() {
   } finally {
     tacacsDialog.saving = false
   }
+}
+
+function tacacsStateLabel(state) {
+  if (state === 'matched') return '一致'
+  if (state === 'mismatch') return '不一致'
+  return '未匹配'
+}
+
+async function loadTacacsCollector() {
+  try {
+    const data = await getPamTacacsCollector()
+    Object.assign(tacacsCollector, data || {})
+  } catch {
+    tacacsCollector.configured = false
+  }
+}
+
+async function collectTacacs() {
+  tacacsCollecting.value = true
+  try {
+    const payload = await collectPamTacacs()
+    ElMessage.success(
+      `采集完成：导入 ${payload?.imported ?? 0} 条，一致 ${payload?.matched ?? 0}，`
+      + `不一致 ${payload?.mismatch ?? 0}，未匹配 ${payload?.unmatched ?? 0}`,
+    )
+    await Promise.all([
+      loadTacacs(),
+      loadTacacsCollector(),
+      tacacsRecords.visible ? loadTacacsRecords() : Promise.resolve(),
+    ])
+  } catch (error) {
+    ElMessage.error(errorMessage(error, 'TACACS 采集失败，请检查 NETOPS_TACACS_ACCOUNTING_FILE'))
+  } finally {
+    tacacsCollecting.value = false
+  }
+}
+
+function openTacacsRecords() {
+  tacacsRecords.visible = true
+  tacacsRecords.page = 1
+  loadTacacsRecords()
+}
+
+async function loadTacacsRecords() {
+  tacacsRecords.loading = true
+  try {
+    const params = { page: tacacsRecords.page, page_size: tacacsRecords.page_size }
+    if (tacacsRecords.state) params.state = tacacsRecords.state
+    const data = await listPamTacacsRecords(params)
+    tacacsRecords.items = data?.items || []
+    tacacsRecords.total = data?.total || 0
+    tacacsRecords.mismatched = data?.mismatched || 0
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载 TACACS 采集记录失败'))
+  } finally {
+    tacacsRecords.loading = false
+  }
+}
+
+function resetTacacsRecords() {
+  tacacsRecords.page = 1
+  loadTacacsRecords()
 }
 
 async function exportSessions() {

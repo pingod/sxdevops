@@ -158,6 +158,28 @@ class Command(BaseCommand):
             misfire_grace_time=120,
         )
 
+    def _register_tacacs_collection(self, scheduler):
+        """按 cron 增量采集 TACACS 记账日志；未配置路径时任务自行跳过。"""
+        from apscheduler.triggers.cron import CronTrigger
+
+        from netops.pam.tacacs import scheduled_collect
+
+        expression = getattr(settings, 'NETOPS_TACACS_COLLECT_CRON', '*/5 * * * *')
+        try:
+            trigger = CronTrigger.from_crontab(expression, timezone=scheduler.timezone)
+        except (ValueError, KeyError):
+            self.stderr.write(f'TACACS 采集 cron 非法，使用每 5 分钟: {expression}')
+            trigger = CronTrigger(minute='*/5', timezone=scheduler.timezone)
+        scheduler.add_job(
+            scheduled_collect,
+            trigger,
+            id='netops_tacacs_collection',
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=240,
+        )
+
     def _register_report_subscriptions(self, scheduler):
         """每分钟创建到期报表订阅并执行待推送/待重试记录。"""
         from netops.reporting.subscriptions import dispatch
@@ -185,6 +207,7 @@ class Command(BaseCommand):
         self._register_capacity_snapshot(scheduler)
         self._register_sla_sweep(scheduler)
         self._register_incident_sync(scheduler)
+        self._register_tacacs_collection(scheduler)
         self._register_report_subscriptions(scheduler)
         job_count = len(scheduler.get_jobs())
         self.stdout.write(f'netops scheduler 同步完成，任务数: {job_count}')

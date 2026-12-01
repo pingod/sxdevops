@@ -558,6 +558,12 @@ NETOPS_INSPECTION_MASTER_CRON = os.getenv(
 # 故障事件按聚合规则从活动告警同步，并按通知联动投递新开/恢复事件。
 NETOPS_INCIDENT_SYNC_CRON = os.getenv(
     'NETOPS_INCIDENT_SYNC_CRON', '* * * * *'
+)
+NETOPS_TACACS_ACCOUNTING_FILE = os.getenv(
+    'NETOPS_TACACS_ACCOUNTING_FILE', ''
+).strip()
+NETOPS_TACACS_COLLECT_CRON = os.getenv(
+    'NETOPS_TACACS_COLLECT_CRON', '*/5 * * * *'
 ).strip() or '* * * * *'
 NETOPS_DATABASE_URL = os.getenv('NETOPS_DATABASE_URL', '').strip() or _postgresql_url(
     DATABASES['netops']

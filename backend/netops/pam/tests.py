@@ -2,6 +2,8 @@
 import hashlib
 import json
 import os
+import tempfile
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -13,7 +15,7 @@ from django.urls import reverse
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
-from netops.pam import control, jit, remote_desktop, replay, risk, services, terminal, transfers
+from netops.pam import control, jit, remote_desktop, replay, risk, services, tacacs, terminal, transfers
 from netops.pam.urls import router
 from netops.pam.views import (
     PamAccessRequestViewSet,
@@ -950,6 +952,199 @@ class PamChunkUploadTests(SimpleTestCase):
                 PamSessionViewSet.rbac_permissions[action_name], 'netops.pam.operate',
                 action_name,
             )
+
+
+class _FakeTacacsResult:
+    def __init__(self, row=None, rows=None):
+        self._row = row
+        self._rows = rows or []
+
+    def fetchone(self):
+        return self._row
+
+    def fetchall(self):
+        return self._rows
+
+
+class _FakeTacacsConn:
+    def __init__(self, events=None, state=None, duplicate=False):
+        self.events = list(events or [])
+        self.state = state
+        self.duplicate = duplicate
+        self.statements = []
+
+    def execute(self, sql, params=()):
+        text = sql.strip()
+        upper = text.upper()
+        self.statements.append((text, params))
+        if upper.startswith('SELECT') and 'PAM_TACACS_COLLECTOR_STATE' in upper:
+            return _FakeTacacsResult(self.state)
+        if upper.startswith('SELECT ID FROM PAM_TACACS_ACCOUNTING_RECORDS'):
+            return _FakeTacacsResult({'id': 'tacr_existing'} if self.duplicate else None)
+        if 'FROM PAM_COMMAND_EVENTS' in upper:
+            return _FakeTacacsResult(rows=self.events)
+        if upper.startswith('UPDATE PAM_TACACS_COLLECTOR_STATE'):
+            self.state = {
+                'source': params[4], 'offset_bytes': params[0],
+                'lines_read': params[1], 'last_run_at': params[2],
+            }
+        if upper.startswith('INSERT INTO PAM_TACACS_COLLECTOR_STATE'):
+            self.state = {
+                'source': params[0], 'offset_bytes': params[1],
+                'lines_read': params[2], 'last_run_at': params[3],
+            }
+        return _FakeTacacsResult()
+
+    def commit(self):
+        pass
+
+
+class PamTacacsCollectionTests(SimpleTestCase):
+    def test_parse_accounting_line(self):
+        record = tacacs.parse_accounting_line(
+            'Dec  1 10:00:00 2026\tsw1\talice\ttty0\tstart\t'
+            'task_id=42 service=shell priv-lvl=15 cmd=show version'
+        )
+        self.assertEqual(record['occurred_at'], '2026-12-01T10:00:00+00:00')
+        self.assertEqual(record['host'], 'sw1')
+        self.assertEqual(record['username'], 'alice')
+        self.assertEqual(record['record_type'], 'start')
+        self.assertEqual(record['task_id'], '42')
+        self.assertEqual(record['privilege'], '15')
+        self.assertEqual(record['action'], 'show version')
+
+    def test_parse_accounting_line_defaults_year_and_quotes(self):
+        record = tacacs.parse_accounting_line(
+            'Jul  1 08:00:00 host user tty update cmd="configure terminal"'
+        )
+        self.assertEqual(record['occurred_at'][:10],
+                         f'{datetime.now(timezone.utc).year}-07-01')
+        self.assertEqual(record['action'], 'configure terminal')
+        self.assertIsNone(tacacs.parse_accounting_line('not a tacacs line'))
+        self.assertEqual(tacacs.parse_accounting_line(
+            'Jul  1 08:00:00 host user tty start task_id=1')['action'], '')
+
+    def test_collect_matches_command_event(self):
+        conn = _FakeTacacsConn(events=[{
+            'id': 'e1', 'session_id': 's1', 'command_safe': 'show version',
+            'target_ip': 'sw1', 'target_hostname': 'sw1',
+            'session_tenant': 'tenant-default',
+        }])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'accounting.log')
+            with open(path, 'w', encoding='utf-8') as handle:
+                handle.write('Dec  1 10:00:00 2026 sw1 alice tty0 start cmd=show version\n')
+            with patch.object(tacacs, 'engine_connection', return_value=_FakeConnContext(conn)), \
+                    patch('netops.engine.services.pam_audit_service.reconcile_tacacs_event',
+                          return_value={'id': 'tac_1', 'matched': True}) as reconcile:
+                summary = tacacs.collect(path, tenant_id='tenant-default')
+        self.assertEqual(summary['imported'], 1)
+        self.assertEqual(summary['matched'], 1)
+        self.assertEqual(summary['unmatched'], 0)
+        self.assertEqual(reconcile.call_args.kwargs['nexora_action'], 'show version')
+        self.assertEqual(reconcile.call_args.kwargs['external_action'], 'show version')
+        self.assertTrue(any(sql.startswith('UPDATE') and 'reconciliation_id' in sql
+                            for sql, _ in conn.statements))
+
+    def test_collect_records_unmatched_without_event(self):
+        conn = _FakeTacacsConn(events=[])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'accounting.log')
+            with open(path, 'w', encoding='utf-8') as handle:
+                handle.write('Dec  1 10:00:00 2026 sw1 alice tty0 start cmd=reload\n')
+            with patch.object(tacacs, 'engine_connection', return_value=_FakeConnContext(conn)), \
+                    patch('netops.engine.services.pam_audit_service.reconcile_tacacs_event') as reconcile:
+                summary = tacacs.collect(path, tenant_id='tenant-default')
+        self.assertEqual(summary['unmatched'], 1)
+        self.assertEqual(summary['matched'], 0)
+        reconcile.assert_not_called()
+
+    def test_collect_skips_duplicate_lines(self):
+        conn = _FakeTacacsConn(duplicate=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'accounting.log')
+            with open(path, 'w', encoding='utf-8') as handle:
+                handle.write('Dec  1 10:00:00 2026 sw1 alice tty0 start cmd=show version\n')
+            with patch.object(tacacs, 'engine_connection', return_value=_FakeConnContext(conn)):
+                summary = tacacs.collect(path, tenant_id='tenant-default')
+        self.assertEqual(summary['duplicates'], 1)
+        self.assertEqual(summary['imported'], 0)
+
+    def test_collect_dry_run_does_not_write(self):
+        conn = _FakeTacacsConn()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'accounting.log')
+            with open(path, 'w', encoding='utf-8') as handle:
+                handle.write('Dec  1 10:00:00 2026 sw1 alice tty0 start cmd=show ip route\n')
+            with patch.object(tacacs, 'engine_connection', return_value=_FakeConnContext(conn)):
+                summary = tacacs.collect(path, tenant_id='tenant-default', dry_run=True)
+        self.assertEqual(summary['imported'], 1)
+        self.assertTrue(summary['dry_run'])
+        self.assertFalse(any(sql.startswith(('INSERT', 'UPDATE')) for sql, _ in conn.statements))
+
+    def test_collect_continues_from_saved_offset(self):
+        conn = _FakeTacacsConn()
+        first = 'Dec  1 10:00:00 2026 sw1 alice tty0 start cmd=show version\n'
+        second = 'Dec  1 10:00:05 2026 sw1 alice tty0 stop cmd=show version\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'accounting.log')
+            with open(path, 'w', encoding='utf-8') as handle:
+                handle.write(first + second)
+            with patch.object(tacacs, 'engine_connection', return_value=_FakeConnContext(conn)):
+                head = tacacs.collect(path, tenant_id='tenant-default', limit=1)
+                tail = tacacs.collect(path, tenant_id='tenant-default', limit=1)
+        self.assertEqual(head['read'], 1)
+        self.assertEqual(head['offset'], len(first.encode('utf-8')))
+        self.assertEqual(tail['read'], 1)
+        self.assertEqual(tail['offset'], len((first + second).encode('utf-8')))
+
+    def test_collect_resets_offset_when_log_rotated(self):
+        conn = _FakeTacacsConn(state={
+            'source': 'accounting.log', 'offset_bytes': 9999,
+            'lines_read': 3, 'last_run_at': '2026-12-01T09:00:00+00:00',
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'accounting.log')
+            with open(path, 'w', encoding='utf-8') as handle:
+                handle.write('Dec  1 10:00:00 2026 sw1 alice tty0 start cmd=show version\n')
+            with patch.object(tacacs, 'engine_connection', return_value=_FakeConnContext(conn)):
+                summary = tacacs.collect(path, tenant_id='tenant-default')
+        self.assertEqual(summary['read'], 1)
+        self.assertEqual(summary['imported'], 1)
+
+    def test_collect_requires_configured_source(self):
+        with patch.object(tacacs, 'configured_source', return_value=''):
+            with self.assertRaisesMessage(ValueError, 'NETOPS_TACACS_ACCOUNTING_FILE'):
+                tacacs.collect()
+
+    def test_collector_status_and_schedule_skip_without_config(self):
+        with patch.object(tacacs, 'configured_source', return_value=''):
+            self.assertFalse(tacacs.collector_status()['configured'])
+            self.assertEqual(tacacs.scheduled_collect(),
+                             {'enabled': False, 'reason': 'not_configured'})
+
+    def test_list_records_rejects_unknown_state(self):
+        with self.assertRaisesMessage(ValueError, '采集状态筛选无效'):
+            tacacs.list_records(state='broken')
+
+    def test_routes_and_permissions(self):
+        self.assertEqual(
+            reverse('netops-pam-tacacs-collect'), '/api/netops/pam/tacacs/collect/'
+        )
+        self.assertEqual(
+            reverse('netops-pam-tacacs-records'), '/api/netops/pam/tacacs/records/'
+        )
+        self.assertEqual(
+            reverse('netops-pam-tacacs-collector'), '/api/netops/pam/tacacs/collector/'
+        )
+        for action_name in ('records', 'collector'):
+            self.assertEqual(
+                PamTacacsViewSet.rbac_permissions[action_name], 'netops.pam.view',
+                action_name,
+            )
+        self.assertEqual(
+            PamTacacsViewSet.rbac_permissions['collect'], 'netops.pam.operate'
+        )
 
 
 class PamTransferTests(SimpleTestCase):
