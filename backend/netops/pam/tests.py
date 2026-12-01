@@ -12,7 +12,7 @@ from django.urls import reverse
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
-from netops.pam import control, jit, remote_desktop, replay, services, terminal, transfers
+from netops.pam import control, jit, remote_desktop, replay, risk, services, terminal, transfers
 from netops.pam.urls import router
 from netops.pam.views import (
     PamAccessRequestViewSet,
@@ -594,6 +594,97 @@ class PamReplayTests(SimpleTestCase):
         self.assertEqual(fmt, 'guacamole')
         self.assertEqual(header['width'], '80')
         self.assertEqual(events, [])
+
+
+class PamCommandRiskTests(SimpleTestCase):
+    @staticmethod
+    def _row(index, text, action, level, *, policy='ALLOW', confirmation=0,
+             accepted='accepted', dims=None):
+        return {
+            'command_index': index,
+            'command_safe': text,
+            'canonical_action': action,
+            'risk_level': level,
+            'risk_dimensions_json': json.dumps(dims or {}),
+            'policy_decision': policy,
+            'confirmation_required': confirmation,
+            'accepted_state': accepted,
+            'execution_status': 'recorded',
+            'created_at': '2026-12-01T00:00:00+00:00',
+        }
+
+    @staticmethod
+    def _session():
+        return {
+            'id': 's1', 'target_hostname': 'core-sw', 'status': 'closed',
+            'risk_level': 'L4', 'risk_summary': 'blocked command', 'command_count': 6,
+            'created_at': '2026-12-01T00:00:00+00:00',
+            'connected_at': '2026-12-01T00:00:01+00:00',
+            'closed_at': '2026-12-01T00:10:00+00:00',
+        }
+
+    def test_explanations_include_dimensions(self):
+        text = risk.explain_command('CONFIG_CHANGE', {
+            'history_repeats': 2, 'asset_criticality': 'high', 'context': 'change_window',
+        })
+        self.assertIn('配置变更', text)
+        self.assertIn('重复 2 次', text)
+        self.assertIn('资产重要度 high', text)
+        self.assertIn('变更窗口', text)
+        self.assertIn('凭据', risk.explain_command('CREDENTIAL_INPUT'))
+
+    def test_invalid_dimensions_are_ignored(self):
+        row = self._row(1, 'show version', 'READ_OPERATIONAL_STATE', 'L1')
+        row['risk_dimensions_json'] = '{broken'
+        payload = risk.build_analysis(self._session(), [row])
+        self.assertEqual(payload['commands'][0]['dimensions'], {})
+        self.assertIn('只读运维', payload['commands'][0]['explanation'])
+
+    def test_analysis_counts_and_severity_order(self):
+        rows = [
+            self._row(1, 'configure terminal', 'CONFIG_CHANGE', 'L3',
+                      policy='CONFIRM', confirmation=1, accepted='pending'),
+            self._row(2, 'reload', 'DESTRUCTIVE_CHANGE', 'L4', policy='BLOCK'),
+            self._row(3, 'password 123', 'CREDENTIAL_INPUT', 'L4', policy='BLOCK'),
+            self._row(4, 'show version', 'READ_OPERATIONAL_STATE', 'L1'),
+            self._row(5, 'save', 'CONFIG_CHANGE', 'L3'),
+            self._row(6, '', 'OTHER_COMMAND', 'L2'),
+        ]
+        payload = risk.build_analysis(self._session(), rows)
+        summary = payload['summary']
+        self.assertEqual(summary['total'], 5)
+        self.assertEqual(summary['levels'], {'L1': 1, 'L2': 0, 'L3': 2, 'L4': 2})
+        self.assertEqual(summary['blocked'], 2)
+        self.assertEqual(summary['pending_confirmation'], 1)
+        self.assertEqual(summary['risky'], 4)
+        kinds = [item['kind'] for item in payload['findings']]
+        self.assertIn('blocked_commands', kinds)
+        self.assertIn('credential_input', kinds)
+        self.assertIn('destructive_commands', kinds)
+        self.assertIn('pending_confirmation', kinds)
+        self.assertIn('risky_ratio', kinds)
+        self.assertEqual(payload['findings'][0]['severity'], 'critical')
+
+    def test_repeated_and_config_burst_findings(self):
+        rows = [
+            self._row(index, 'interface Gi0/1', 'CONFIG_CHANGE', 'L3')
+            for index in range(1, 6)
+        ]
+        payload = risk.build_analysis(self._session(), rows)
+        kinds = [item['kind'] for item in payload['findings']]
+        self.assertIn('config_burst', kinds)
+        self.assertIn('repeated_commands', kinds)
+        repeated = next(item for item in payload['findings'] if item['kind'] == 'repeated_commands')
+        self.assertIn('5 次', repeated['detail'])
+
+    def test_route_and_permissions(self):
+        self.assertEqual(
+            reverse('netops-pam-session-command-risk', kwargs={'pk': 's1'}),
+            '/api/netops/pam/sessions/s1/command-risk/',
+        )
+        self.assertEqual(
+            PamSessionViewSet.rbac_permissions['command_risk'], 'netops.pam.view',
+        )
 
 
 class PamTransferTests(SimpleTestCase):

@@ -13,7 +13,7 @@ from rest_framework.response import Response
 from netops.core.audit import mirror_event
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
-from . import control, jit, operations, remote_desktop, replay, services, terminal, transfers
+from . import control, jit, operations, remote_desktop, replay, risk, services, terminal, transfers
 
 
 def _run(function, *args, **kwargs):
@@ -61,6 +61,7 @@ class PamSessionViewSet(NetopsServiceViewSet):
         'interventions': 'netops.pam.view',
         'files': 'netops.pam.view',
         'transfers': 'netops.pam.view',
+        'command_risk': 'netops.pam.view',
         'file_download': 'netops.pam.operate',
         'file_upload': 'netops.pam.operate',
         'takeover': 'netops.pam.operate',
@@ -127,6 +128,11 @@ class PamSessionViewSet(NetopsServiceViewSet):
     @action(detail=True, methods=['get'])
     def commands(self, request, pk=None):
         return Response(_run(services.list_session_commands, pk))
+
+    @action(detail=True, methods=['get'], url_path='command-risk')
+    def command_risk(self, request, pk=None):
+        """命令风险解释与行为分析：只读聚合，不改变会话状态。"""
+        return Response(_run(risk.analyze_session, pk))
 
     @action(detail=True, methods=['get'])
     def recording(self, request, pk=None):

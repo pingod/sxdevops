@@ -411,6 +411,50 @@
             </el-timeline-item>
           </el-timeline>
           <el-empty v-else description="暂无结构化命令流水" :image-size="60" />
+
+          <div class="netops-drawer-section-title">
+            <span>命令风险与行为分析</span>
+            <span class="netops-device-sub">按风险等级、策略判定与重复模式解释</span>
+          </div>
+          <template v-if="detail.risk">
+            <div class="pam-risk-summary">
+              <el-tag size="small" type="info">命令 {{ detail.risk.summary.total }}</el-tag>
+              <el-tag size="small" type="danger">高风险 {{ detail.risk.summary.risky }}</el-tag>
+              <el-tag size="small" type="warning">阻断 {{ detail.risk.summary.blocked }}</el-tag>
+              <el-tag size="small" type="warning">待确认 {{ detail.risk.summary.pending_confirmation }}</el-tag>
+              <span class="netops-device-sub">
+                高风险占比 {{ Math.round((detail.risk.summary.risky_ratio || 0) * 100) }}%
+              </span>
+            </div>
+            <el-alert
+              v-for="finding in detail.risk.findings"
+              :key="finding.kind"
+              :type="findingAlertType(finding.severity)"
+              :closable="false"
+              show-icon
+              :title="finding.title"
+              style="margin-bottom: 8px"
+            >
+              <div>{{ finding.detail }}</div>
+              <div v-if="finding.command_samples.length" class="netops-device-sub">
+                示例：{{ finding.command_samples.join('；') }}
+              </div>
+            </el-alert>
+            <el-table v-if="riskyCommands.length" :data="riskyCommands" size="small" stripe max-height="260">
+              <el-table-column prop="index" label="#" width="55" />
+              <el-table-column prop="text" label="命令" min-width="220" show-overflow-tooltip />
+              <el-table-column prop="action_label" label="动作" width="110" />
+              <el-table-column label="风险" width="80">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="riskBandType(row.level)">{{ riskBandLabel(row.level) }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="policy_decision" label="策略" width="90" />
+              <el-table-column prop="explanation" label="解释" min-width="280" />
+            </el-table>
+            <el-empty v-else description="未发现高风险命令" :image-size="60" />
+          </template>
+          <el-empty v-else description="暂无风险分析" :image-size="60" />
         </template>
         <el-empty v-else description="未加载到会话详情" :image-size="70" />
       </div>
@@ -737,6 +781,7 @@ import {
   exportPamSessions,
   getPamRemoteDesktopProfiles,
   getPamSession,
+  getPamSessionCommandRisk,
   getPamSessionCommands,
   getPamSessionRecording,
   intervenePamSession,
@@ -800,7 +845,10 @@ function emptyJitForm() {
   }
 }
 
-const detail = reactive({ visible: false, loading: false, session: null, commands: [], interventions: [] })
+const detail = reactive({ visible: false, loading: false, session: null, commands: [], interventions: [], risk: null })
+const riskyCommands = computed(() => (detail.risk?.commands || []).filter(
+  (item) => item.level === 'high' || item.level === 'critical',
+))
 const recordingLoading = ref(false)
 const requestDialog = reactive({ visible: false, saving: false, assetLoading: false, assets: [], form: { asset_id: '', access_level: 'normal', reason: '' } })
 const reviewDialog = reactive({ visible: false, saving: false, mode: 'approve', row: null, form: { ttl_minutes: 5, comment: '' } })
@@ -1030,6 +1078,17 @@ function riskTagType(value) {
   if (isMediumRisk(value)) return 'warning'
   return 'success'
 }
+function riskBandLabel(value) {
+  return { low: '低', medium: '中', high: '高', critical: '严重' }[value] || value || '-'
+}
+function riskBandType(value) {
+  return { low: 'success', medium: 'warning', high: 'danger', critical: 'danger' }[value] || 'info'
+}
+function findingAlertType(value) {
+  if (value === 'critical' || value === 'high') return 'error'
+  if (value === 'medium') return 'warning'
+  return 'info'
+}
 function requestStatusLabel(value) {
   const labels = { pending: '待审批', approved: '已通过', rejected: '已驳回', expired: '已过期' }
   return labels[value] || value || '-'
@@ -1141,15 +1200,18 @@ async function openSession(row) {
   detail.session = null
   detail.commands = []
   detail.interventions = []
+  detail.risk = null
   try {
-    const [session, commandData, interventionData] = await Promise.all([
+    const [session, commandData, interventionData, riskData] = await Promise.all([
       getPamSession(row.id),
       getPamSessionCommands(row.id),
       listPamSessionInterventions(row.id),
+      getPamSessionCommandRisk(row.id),
     ])
     detail.session = session || null
     detail.commands = commandData?.commands || []
     detail.interventions = interventionData?.items || []
+    detail.risk = riskData || null
   } catch (error) {
     ElMessage.error(errorMessage(error, '加载会话详情失败'))
   } finally {
@@ -1696,5 +1758,12 @@ onMounted(() => {
   flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 12px;
+}
+.pam-risk-summary {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
 }
 </style>
