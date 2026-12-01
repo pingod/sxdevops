@@ -103,7 +103,7 @@ COPY planning/backend/idcbox/ /app/planning/backend/idcbox/
 # 以及 site-packages 内扩展模块的调试符号。
 RUN set -eux; \
     apt-get update; \
-    apt-get install -y --no-install-recommends binutils; \
+    apt-get install -y --no-install-recommends binutils gcc libc6-dev; \
     pip install --no-cache-dir -r /app/backend/requirements.lock.txt; \
     pip install --no-cache-dir "/app/planning/backend[serve]"; \
     SP=/usr/local/lib/python3.12/site-packages; \
@@ -117,7 +117,7 @@ RUN set -eux; \
     rm -rf /usr/local/lib/python3.12/ensurepip /usr/local/lib/python3.12/idlelib \
         /usr/local/lib/python3.12/tkinter /usr/local/lib/python3.12/lib2to3 \
         /usr/local/lib/python3.12/turtledemo /usr/local/lib/python3.12/test; \
-    apt-get purge -y binutils; \
+    apt-get purge -y binutils gcc libc6-dev; \
     apt-get autoremove -y; \
     rm -rf /var/lib/apt/lists/* /root/.cache
 
