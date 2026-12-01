@@ -168,6 +168,10 @@ export const listAlertMaintenanceWindows = (params = {}) => request.get('/netops
 export const createAlertMaintenanceWindow = (data) => request.post('/netops/alert-config/maintenance-windows/', data)
 export const cancelAlertMaintenanceWindow = (id) => request.post(`/netops/alert-config/maintenance-windows/${id}/cancel/`)
 export const deleteAlertMaintenanceWindow = (id) => request.delete(`/netops/alert-config/maintenance-windows/${id}/`)
+export const listNotificationChannels = () => request.get('/netops/notification-channels/')
+export const getNotificationChannel = (platform) => request.get(`/netops/notification-channels/${platform}/`)
+export const saveNotificationChannel = (platform, data) => request.put(`/netops/notification-channels/${platform}/`, data)
+export const deleteNotificationChannel = (platform) => request.delete(`/netops/notification-channels/${platform}/`)
 
 export const getTopologyGraph = (params = {}) => request.get('/netops/topology/', { params })
 export const getTopologyLayout = () => request.get('/netops/topology/layout/')

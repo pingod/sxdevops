@@ -10,7 +10,7 @@ from netops.core.audit import mirror_event
 from netops.core.db import engine_connection
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
-from . import alert_config_service
+from . import alert_config_service, notification_channels
 
 
 def _run(function, *args, **kwargs):
@@ -57,6 +57,73 @@ def _windows_service():
     from netops.engine.services import alert_maintenance_service
 
     return alert_maintenance_service
+
+
+class NotificationChannelViewSet(NetopsServiceViewSet):
+    """全局通知渠道配置：飞书、钉钉、企业微信 Webhook。"""
+
+    netops_module = 'monitoring'
+    lookup_field = 'platform'
+    lookup_value_regex = r'[a-z0-9_-]+'
+    rbac_permissions = {
+        'list': 'netops.monitoring.view',
+        'retrieve': 'netops.monitoring.view',
+        'create': 'netops.monitoring.manage',
+        'update': 'netops.monitoring.manage',
+        'partial_update': 'netops.monitoring.manage',
+        'destroy': 'netops.monitoring.manage',
+    }
+
+    def list(self, request):
+        return Response(_run(notification_channels.list_channels))
+
+    def retrieve(self, request, platform=None):
+        return Response(_run(notification_channels.get_channel, platform))
+
+    def create(self, request):
+        platform = (request.data or {}).get('platform')
+        payload = _run(
+            notification_channels.save_channel,
+            platform, request.data or {}, request.user,
+        )
+        mirror_event(
+            request,
+            action='notification.channel.save',
+            title=f"保存通知渠道 {payload.get('label') or platform}",
+            resource_type='netops_notification_channel',
+            resource_id=str(payload.get('platform') or ''),
+            metadata={'enabled': bool(payload.get('enabled'))},
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    def update(self, request, platform=None):
+        payload = _run(
+            notification_channels.save_channel,
+            platform, request.data or {}, request.user,
+        )
+        mirror_event(
+            request,
+            action='notification.channel.save',
+            title=f"保存通知渠道 {payload.get('label') or platform}",
+            resource_type='netops_notification_channel',
+            resource_id=str(payload.get('platform') or ''),
+            metadata={'enabled': bool(payload.get('enabled'))},
+        )
+        return Response(payload)
+
+    def partial_update(self, request, platform=None):
+        return self.update(request, platform=platform)
+
+    def destroy(self, request, platform=None):
+        _run(notification_channels.delete_channel, platform)
+        mirror_event(
+            request,
+            action='notification.channel.delete',
+            title=f'删除通知渠道 {platform}',
+            resource_type='netops_notification_channel',
+            resource_id=str(platform or ''),
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class AlertConfigViewSet(NetopsServiceViewSet):

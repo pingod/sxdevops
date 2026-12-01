@@ -166,6 +166,48 @@
             </template>
           </el-table>
         </el-tab-pane>
+
+        <el-tab-pane label="通知渠道" name="channels">
+          <el-alert
+            type="info"
+            :closable="false"
+            show-icon
+            title="全局通知渠道用于告警通知出站；Webhook 地址与 Secret 只保存不完整回显，留空表示保持原值。"
+            style="margin-bottom: 12px"
+          />
+          <el-table v-loading="loading" :data="channels" stripe>
+            <el-table-column prop="label" label="渠道" min-width="160" />
+            <el-table-column label="启用" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '已启用' : '未启用' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="Webhook" min-width="240">
+              <template #default="{ row }">
+                <span v-if="row.webhook_configured">{{ row.webhook_preview }}</span>
+                <span v-else class="netops-muted">未配置</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="Secret" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.has_secret ? 'warning' : 'info'">{{ row.has_secret ? '已配置' : '无' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="updated_by" label="更新人" width="120" />
+            <el-table-column label="更新时间" width="170">
+              <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
+            </el-table-column>
+            <el-table-column v-if="canManageChannels" label="操作" width="130" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="openChannelDialog(row)">配置</el-button>
+                <el-button link type="danger" size="small" :disabled="!row.webhook_configured" @click="removeChannel(row)">清除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无通知渠道" :image-size="80" />
+            </template>
+          </el-table>
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -271,6 +313,38 @@
         <el-button type="primary" :loading="windowSaving" @click="saveWindow">保存</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="channelDialogVisible" :title="`配置${channelForm.label || '通知渠道'}`" width="600px">
+      <el-form label-width="110px">
+        <el-form-item label="Webhook 地址">
+          <el-input
+            v-model="channelForm.webhook_url"
+            :placeholder="channelForm.webhook_configured ? '已配置，留空保持不变' : 'https://...'"
+            maxlength="2000"
+          />
+          <div class="netops-field-hint">{{ channelForm.webhook_preview || '尚未配置 Webhook' }}</div>
+        </el-form-item>
+        <el-form-item label="Secret">
+          <el-input
+            v-model="channelForm.secret"
+            :placeholder="channelForm.has_secret ? '已配置，留空保持不变' : '可选，用于签名校验'"
+            maxlength="512"
+            show-password
+          />
+        </el-form-item>
+        <el-form-item label="清除 Secret">
+          <el-switch v-model="channelForm.clear_secret" :disabled="!channelForm.has_secret" />
+        </el-form-item>
+        <el-form-item label="启用">
+          <el-switch v-model="channelForm.enabled" />
+        </el-form-item>
+        <div class="netops-form-hint">启用前必须配置 Webhook 地址；接口不会回显完整地址与 Secret。</div>
+      </el-form>
+      <template #footer>
+        <el-button @click="channelDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="channelSaving" @click="saveChannel">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -285,16 +359,20 @@ import {
   createAlertSilence,
   deleteAlertMaintenanceWindow,
   deleteAlertRule,
+  deleteNotificationChannel,
   expireAlertSilence,
   listAlertMaintenanceWindows,
   listAlertRules,
   listAlertSilences,
+  listNotificationChannels,
+  saveNotificationChannel,
   updateAlertRule,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
 const canManage = computed(() => authStore.hasPermission('netops.alert.manage'))
+const canManageChannels = computed(() => authStore.hasPermission('netops.monitoring.manage'))
 
 const loading = ref(false)
 const errorMessage = ref('')
@@ -303,6 +381,7 @@ const rules = ref({ items: [], total: 0, supported_metric_types: [] })
 const rulePage = ref(1)
 const silences = ref([])
 const windows = ref([])
+const channels = ref([])
 
 const ruleDialogVisible = ref(false)
 const ruleSaving = ref(false)
@@ -339,6 +418,20 @@ const windowForm = reactive({
   ends_at: '',
   reason: '',
   title_pattern: '',
+})
+
+const channelDialogVisible = ref(false)
+const channelSaving = ref(false)
+const channelForm = reactive({
+  platform: '',
+  label: '',
+  webhook_url: '',
+  secret: '',
+  clear_secret: false,
+  enabled: false,
+  webhook_configured: false,
+  webhook_preview: '',
+  has_secret: false,
 })
 
 const metricTypes = computed(() => {
@@ -416,6 +509,11 @@ async function loadRules() {
   rules.value = data || { items: [], total: 0, supported_metric_types: [] }
 }
 
+async function loadChannels() {
+  const data = await listNotificationChannels()
+  channels.value = data?.items || []
+}
+
 async function loadAll() {
   loading.value = true
   errorMessage.value = ''
@@ -423,6 +521,7 @@ async function loadAll() {
     loadRules(),
     listAlertSilences({ status: 'active', limit: 200 }),
     listAlertMaintenanceWindows({ status: 'all', page: 1, page_size: 100 }),
+    loadChannels(),
   ])
   if (results[1].status === 'fulfilled') {
     silences.value = results[1].value?.items || []
@@ -651,6 +750,61 @@ async function removeWindow(row) {
   }
 }
 
+function openChannelDialog(row) {
+  Object.assign(channelForm, {
+    platform: row.platform,
+    label: row.label,
+    webhook_url: '',
+    secret: '',
+    clear_secret: false,
+    enabled: Boolean(row.enabled),
+    webhook_configured: Boolean(row.webhook_configured),
+    webhook_preview: row.webhook_preview || '',
+    has_secret: Boolean(row.has_secret),
+  })
+  channelDialogVisible.value = true
+}
+
+async function saveChannel() {
+  if (!channelForm.platform) return
+  if (channelForm.enabled && !channelForm.webhook_configured && !channelForm.webhook_url.trim()) {
+    ElMessage.warning('启用通知渠道前必须配置 Webhook 地址')
+    return
+  }
+  channelSaving.value = true
+  try {
+    const payload = {
+      enabled: channelForm.enabled,
+      clear_secret: channelForm.clear_secret,
+    }
+    if (channelForm.webhook_url.trim()) payload.webhook_url = channelForm.webhook_url.trim()
+    if (channelForm.secret.trim()) payload.secret = channelForm.secret.trim()
+    await saveNotificationChannel(channelForm.platform, payload)
+    ElMessage.success('通知渠道已保存')
+    channelDialogVisible.value = false
+    await loadChannels()
+  } catch (error) {
+    ElMessage.error(errorText(error, '保存通知渠道失败'))
+  } finally {
+    channelSaving.value = false
+  }
+}
+
+async function removeChannel(row) {
+  try {
+    await ElMessageBox.confirm(`清除 ${row.label} 的 Webhook 与 Secret？`, '清除通知渠道', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteNotificationChannel(row.platform)
+    ElMessage.success('通知渠道已清除')
+    await loadChannels()
+  } catch (error) {
+    ElMessage.error(errorText(error, '清除通知渠道失败'))
+  }
+}
+
 onMounted(loadAll)
 </script>
 
@@ -673,5 +827,9 @@ onMounted(loadAll)
   font-size: 12px;
   line-height: 1.5;
   margin-top: 4px;
+}
+
+.netops-muted {
+  color: var(--el-text-color-secondary);
 }
 </style>

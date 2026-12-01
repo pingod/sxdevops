@@ -9,7 +9,8 @@ os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops.monitoring import (
     alert_config_service, alert_service, capacity_history_service, capacity_service,
-    incident_service, services, snmp_service, topology_service,
+    incident_service, notification_channels, services, snmp_service,
+    topology_service,
 )
 from netops.monitoring.urls import router
 
@@ -19,7 +20,7 @@ class MonitoringRouteTests(SimpleTestCase):
         prefixes = {prefix for prefix, _viewset, _basename in router.registry}
         self.assertEqual(prefixes, {
             'monitoring', 'alerts', 'incidents', 'topology', 'wan-links', 'capacity',
-            'telemetry', 'alert-config',
+            'telemetry', 'alert-config', 'notification-channels',
         })
 
 
@@ -570,3 +571,123 @@ class IncidentLinkedTicketTests(SimpleTestCase):
         self.assertIn('source_incident_id = ?', conn.sql)
         self.assertEqual(conn.params, ('incident-1', 20))
         self.assertEqual(tickets[0]['ticket_number'], 'INC-1')
+
+
+
+class _ChannelCursor:
+    def __init__(self, rows=None):
+        self.rows = list(rows or [])
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def fetchall(self):
+        return list(self.rows)
+
+
+class _ChannelConn:
+    def __init__(self, rows=None):
+        self.rows = list(rows or [])
+        self.statements = []
+        self.commits = 0
+
+    def execute(self, sql, params=()):
+        self.statements.append((' '.join(sql.split()), params))
+        if 'FROM global_notification_channels' in sql:
+            platform = params[0] if params else None
+            rows = self.rows
+            if platform:
+                rows = [row for row in rows if row.get('platform') == platform]
+            return _ChannelCursor(rows)
+        if sql.startswith('INSERT INTO global_notification_channels'):
+            platform, webhook, enabled, secret, username, updated_at = params
+            self.rows = [row for row in self.rows if row.get('platform') != platform]
+            self.rows.append({
+                'platform': platform, 'webhook_url': webhook, 'enabled': enabled,
+                'secret': secret, 'creator_username': username,
+                'updated_at': updated_at,
+            })
+        elif sql.startswith('DELETE FROM global_notification_channels'):
+            self.rows = [row for row in self.rows if row.get('platform') != params[0]]
+        return _ChannelCursor([])
+
+    def commit(self):
+        self.commits += 1
+
+
+class NotificationChannelTests(SimpleTestCase):
+    def test_list_masks_webhook_and_secret(self):
+        conn = _ChannelConn([{
+            'platform': 'feishu', 'webhook_url': 'https://open.feishu.cn/open-apis/bot/v2/hook/token',
+            'enabled': 1, 'secret': 'top-secret', 'creator_username': 'admin',
+            'updated_at': '2026-12-01T08:00:00+00:00',
+        }])
+        payload = notification_channels.list_channels(conn)
+        items = {item['platform']: item for item in payload['items']}
+        self.assertEqual(set(items), set(notification_channels.CHANNELS))
+        self.assertTrue(items['feishu']['enabled'])
+        self.assertTrue(items['feishu']['has_secret'])
+        self.assertEqual(items['feishu']['webhook_preview'], 'https://open.feishu.cn/***')
+        self.assertNotIn('token', str(payload))
+        self.assertNotIn('top-secret', str(payload))
+        self.assertFalse(items['dingtalk']['webhook_configured'])
+
+    def test_save_requires_valid_platform_and_webhook(self):
+        conn = _ChannelConn()
+        with self.assertRaisesMessage(ValueError, '不支持的通知渠道'):
+            notification_channels.save_channel('slack', {'enabled': True}, {}, conn)
+        with self.assertRaisesMessage(ValueError, 'Webhook 地址'):
+            notification_channels.save_channel(
+                'feishu', {'enabled': True, 'webhook_url': 'file:///etc/passwd'}, {}, conn,
+            )
+        with self.assertRaisesMessage(ValueError, 'Webhook 地址'):
+            notification_channels.save_channel('feishu', {'enabled': True}, {}, conn)
+
+    def test_save_keeps_existing_secret_and_webhook(self):
+        conn = _ChannelConn([{
+            'platform': 'feishu', 'webhook_url': 'https://open.feishu.cn/hook/existing',
+            'enabled': 0, 'secret': 'old-secret', 'creator_username': 'admin',
+            'updated_at': '2026-12-01T08:00:00+00:00',
+        }])
+        payload = notification_channels.save_channel(
+            'feishu', {'enabled': True, 'secret': ''}, {'username': 'tester'}, conn,
+        )
+        self.assertTrue(payload['enabled'])
+        self.assertTrue(payload['has_secret'])
+        insert = [item for item in conn.statements if item[0].startswith('INSERT INTO global_notification_channels')]
+        self.assertEqual(len(insert), 1)
+        self.assertIn('old-secret', insert[0][1])
+        self.assertEqual(insert[0][1][4], 'tester')
+        self.assertEqual(conn.commits, 1)
+
+    def test_clear_secret_removes_stored_secret(self):
+        conn = _ChannelConn([{
+            'platform': 'dingtalk', 'webhook_url': 'https://oapi.dingtalk.com/robot/send',
+            'enabled': 1, 'secret': 'old-secret', 'creator_username': 'admin',
+            'updated_at': '2026-12-01T08:00:00+00:00',
+        }])
+        payload = notification_channels.save_channel(
+            'dingtalk', {'enabled': True, 'clear_secret': True}, {}, conn,
+        )
+        self.assertFalse(payload['has_secret'])
+        insert = [item for item in conn.statements if item[0].startswith('INSERT INTO global_notification_channels')]
+        self.assertEqual(insert[0][1][3], '')
+
+    def test_delete_channel(self):
+        conn = _ChannelConn()
+        payload = notification_channels.delete_channel('wechat', conn)
+        self.assertEqual(payload, {'platform': 'wechat', 'deleted': True})
+        self.assertEqual(conn.commits, 1)
+
+    def test_channel_permissions(self):
+        from netops.monitoring.alert_config_views import NotificationChannelViewSet
+
+        self.assertEqual(
+            NotificationChannelViewSet.rbac_permissions['list'], 'netops.monitoring.view',
+        )
+        self.assertEqual(
+            NotificationChannelViewSet.rbac_permissions['create'], 'netops.monitoring.manage',
+        )
+        self.assertEqual(
+            NotificationChannelViewSet.rbac_permissions['destroy'], 'netops.monitoring.manage',
+        )
