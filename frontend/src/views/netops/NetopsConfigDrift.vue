@@ -39,6 +39,10 @@
             <el-icon><RefreshRight /></el-icon>
             刷新
           </el-button>
+          <el-button v-if="canManage" @click="openPolicy">
+            <el-icon><Bell /></el-icon>
+            通知设置
+          </el-button>
           <el-button v-if="canBackup" type="primary" :loading="scanning" @click="runScan">
             <el-icon><Search /></el-icon>
             立即扫描
@@ -190,21 +194,84 @@
         </template>
       </el-table>
     </el-dialog>
+
+    <el-drawer v-model="policyVisible" title="配置漂移通知设置" size="600px">
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        title="仅在新出现漂移或恢复时发送；同设备同类型在冷却时间内不重复通知。复用平台已配置的通知渠道。"
+        style="margin-bottom: 14px"
+      />
+      <el-form label-width="120px">
+        <el-form-item label="启用漂移通知">
+          <el-switch v-model="policy.enabled" />
+        </el-form-item>
+        <el-form-item label="冷却时间">
+          <el-input-number v-model="policy.cooldown_minutes" :min="5" :max="10080" :step="30" />
+          <span class="netops-policy-unit">分钟</span>
+        </el-form-item>
+        <el-form-item label="恢复时通知">
+          <el-switch v-model="policy.notify_on_recovery" />
+        </el-form-item>
+      </el-form>
+      <div class="netops-detail-toolbar">
+        <el-button type="primary" :loading="policySaving" @click="savePolicy">保存策略</el-button>
+        <el-button :loading="logLoading" @click="loadNotificationLog">
+          <el-icon><RefreshRight /></el-icon>
+          刷新记录
+        </el-button>
+      </div>
+      <div class="netops-section-title">最近通知</div>
+      <el-table v-loading="logLoading" :data="notificationLog" stripe size="small" max-height="380">
+        <el-table-column label="时间" width="170">
+          <template #default="{ row }">{{ formatTime(row.notified_at) }}</template>
+        </el-table-column>
+        <el-table-column label="设备" min-width="150" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.hostname || row.device_id }}</template>
+        </el-table-column>
+        <el-table-column label="类型" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.event_type === 'recovered' ? 'success' : 'warning'">
+              {{ row.event_type === 'recovered' ? '恢复' : '漂移' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="发送结果" min-width="180">
+          <template #default="{ row }">
+            <span v-if="!row.results?.length" class="netops-policy-muted">未返回渠道结果</span>
+            <el-tag
+              v-for="(result, index) in row.results"
+              :key="index"
+              size="small"
+              :type="result.success ? 'success' : 'danger'"
+              style="margin-right: 6px"
+            >{{ result.platform || 'channel' }}{{ result.success ? '成功' : '失败' }}</el-tag>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="暂无通知记录" :image-size="70" />
+        </template>
+      </el-table>
+    </el-drawer>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { BellFilled, RefreshRight, Search } from '@element-plus/icons-vue'
+import { Bell, BellFilled, RefreshRight, Search } from '@element-plus/icons-vue'
 import {
   clearDriftDeviceBaseline,
   getConfigDrift,
   getConfigDriftHistory,
+  getConfigDriftNotificationPolicy,
   getDriftDeviceDiff,
+  listConfigDriftNotifications,
   listDriftDeviceSnapshots,
   scanConfigDrift,
   setDriftDeviceBaseline,
+  updateConfigDriftNotificationPolicy,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
 
@@ -233,6 +300,12 @@ const historyVisible = ref(false)
 const historyLoading = ref(false)
 const historyRows = ref([])
 const historyDeviceName = ref('')
+
+const policyVisible = ref(false)
+const policySaving = ref(false)
+const policy = ref({ enabled: false, cooldown_minutes: 360, notify_on_recovery: false })
+const notificationLog = ref([])
+const logLoading = ref(false)
 
 const DRIFT_LABELS = { drifted: '存在漂移', compliant: '一致', no_baseline: '无基线', error: '读取失败', unknown: '未知' }
 const SOURCE_LABELS = { designated: '指定基线', previous: '上一份快照', explicit: '手动选择' }
@@ -360,6 +433,36 @@ async function loadHistory(row) {
   }
 }
 
+async function openPolicy() {
+  policyVisible.value = true
+  policy.value = await getConfigDriftNotificationPolicy()
+  await loadNotificationLog()
+}
+
+async function savePolicy() {
+  policySaving.value = true
+  try {
+    policy.value = await updateConfigDriftNotificationPolicy({
+      enabled: policy.value.enabled,
+      cooldown_minutes: policy.value.cooldown_minutes,
+      notify_on_recovery: policy.value.notify_on_recovery,
+    })
+    ElMessage.success('漂移通知策略已保存')
+  } finally {
+    policySaving.value = false
+  }
+}
+
+async function loadNotificationLog() {
+  logLoading.value = true
+  try {
+    const data = await listConfigDriftNotifications({ limit: 50 })
+    notificationLog.value = data?.items || []
+  } finally {
+    logLoading.value = false
+  }
+}
+
 onMounted(load)
 onUnmounted(() => clearTimeout(pollTimer))
 </script>
@@ -443,5 +546,16 @@ onUnmounted(() => clearTimeout(pollTimer))
 
 .netops-drift-pre .is-hunk {
   color: var(--el-color-primary);
+}
+
+.netops-policy-unit {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.netops-policy-muted {
+  font-size: 12px;
+  color: var(--el-text-color-placeholder);
 }
 </style>

@@ -40,6 +40,14 @@ def _read_content(snapshot):
 
 def _scan_device(conn, device, now_iso):
     device_id = device['device_id']
+    previous = conn.execute(
+        '''
+        SELECT drift_status FROM config_drift_results
+        WHERE device_id = ? ORDER BY checked_at DESC LIMIT 1
+        ''',
+        (device_id,),
+    ).fetchone()
+    previous_status = (previous['drift_status'] if previous else '') or ''
     snaps = conn.execute(
         '''
         SELECT * FROM config_snapshots
@@ -49,7 +57,7 @@ def _scan_device(conn, device, now_iso):
         (device_id,),
     ).fetchall()
     if not snaps:
-        return
+        return None
     current_snap = dict(snaps[0])
     designated = conn.execute(
         '''
@@ -79,7 +87,7 @@ def _scan_device(conn, device, now_iso):
                 device['hostname'] or '', current_snap['id'], now_iso,
             ),
         )
-        return
+        return None
     current_content = _read_content(current_snap)
     baseline_content = _read_content(baseline_snap)
     if not current_content or not baseline_content:
@@ -108,6 +116,24 @@ def _scan_device(conn, device, now_iso):
             now_iso, baseline_source,
         ),
     )
+    event_type = ''
+    if drift_status == 'drifted' and previous_status != 'drifted':
+        event_type = 'drifted'
+    elif drift_status == 'compliant' and previous_status == 'drifted':
+        event_type = 'recovered'
+    if not event_type:
+        return None
+    return {
+        'event_type': event_type,
+        'device_id': device_id,
+        'hostname': device.get('hostname') or '',
+        'ip_address': device.get('ip_address') or '',
+        'added_lines': added,
+        'removed_lines': removed,
+        'changed_lines': changed,
+        'baseline_source': baseline_source,
+        'checked_at': now_iso,
+    }
 
 
 def _scan_once():
@@ -125,14 +151,27 @@ def _scan_once():
                 '''
             ).fetchall()
             now_iso = _now()
+            events = []
             for device in devices:
                 try:
-                    _scan_device(conn, device, now_iso)
+                    event = _scan_device(conn, device, now_iso)
+                    if event:
+                        events.append(event)
                 except Exception:  # noqa: BLE001 - 单设备失败不阻塞整轮扫描
                     logger.exception(
                         '配置漂移扫描失败: device=%s', device.get('device_id'),
                     )
             conn.commit()
+            if events:
+                from . import drift_notifications
+
+                for event in events:
+                    try:
+                        drift_notifications.notify_event(conn, event)
+                    except Exception:  # noqa: BLE001 - 通知失败不阻塞扫描结果
+                        logger.exception(
+                            '配置漂移通知失败: device=%s', event.get('device_id'),
+                        )
     except Exception as exc:  # noqa: BLE001 - 后台扫描失败只记录
         logger.exception('配置漂移扫描失败')
         with _scan_lock:

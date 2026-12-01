@@ -77,6 +77,11 @@
             </div>
           </template>
         </el-table-column>
+        <el-table-column label="状态" width="110">
+          <template #default="{ row }">
+            <el-tag size="small" :type="statusTagType(row.status)">{{ statusLabel(row.status) }}</el-tag>
+          </template>
+        </el-table-column>
         <el-table-column label="风险" width="90">
           <template #default="{ row }">
             <el-tag size="small" :type="riskTagType(row.risk_level)">{{ riskLabel(row.risk_level) }}</el-tag>
@@ -88,12 +93,27 @@
         <el-table-column label="更新时间" width="170">
           <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="250" fixed="right">
+        <el-table-column label="操作" width="230" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openDetail(row)">详情</el-button>
             <el-button v-if="canManage" link type="primary" size="small" @click="openRender(row)">渲染</el-button>
-            <el-button v-if="canManage && !isOfficial(row)" link type="primary" size="small" @click="openEditor(row)">编辑</el-button>
-            <el-button v-if="canManage && !isOfficial(row)" link type="danger" size="small" @click="remove(row)">删除</el-button>
+            <el-dropdown v-if="lifecycleActions(row).length" trigger="click" @command="(command) => handleLifecycle(command, row)">
+              <el-button link type="primary" size="small">
+                更多<el-icon class="el-icon--right"><ArrowDown /></el-icon>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item
+                    v-for="action in lifecycleActions(row)"
+                    :key="action.command"
+                    :command="action.command"
+                    :class="{ 'netops-dropdown-danger': action.danger }"
+                  >
+                    {{ action.label }}
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </template>
         </el-table-column>
         <template #empty>
@@ -168,6 +188,7 @@
     <el-drawer v-model="detailVisible" :title="`模板详情 · ${activeTemplate?.name || ''}`" size="62%">
       <div v-if="activeTemplate" v-loading="detailLoading">
         <div class="netops-detail-meta">
+          <el-tag size="small" :type="statusTagType(activeTemplate.status)">{{ statusLabel(activeTemplate.status) }}</el-tag>
           <el-tag size="small" :type="riskTagType(activeTemplate.risk_level)">{{ riskLabel(activeTemplate.risk_level) }}</el-tag>
           <span>{{ activeTemplate.vendor || '-' }} / {{ activeTemplate.platform_family || '-' }}</span>
           <span>版本 {{ activeTemplate.current_version || '1.0' }}</span>
@@ -244,19 +265,91 @@
         </div>
       </div>
     </el-dialog>
+
+    <el-dialog v-model="reviewVisible" :title="`模板审批 · ${reviewTarget?.name || ''}`" width="560px" destroy-on-close>
+      <el-form label-width="90px">
+        <el-form-item label="审批结论">
+          <el-radio-group v-model="reviewAction">
+            <el-radio-button label="approve">通过</el-radio-button>
+            <el-radio-button label="reject">驳回</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="审批意见">
+          <el-input
+            v-model="reviewNote"
+            type="textarea"
+            :rows="4"
+            maxlength="1000"
+            :placeholder="reviewAction === 'reject' ? '驳回必须填写原因' : '可选，填写审批说明'"
+          />
+        </el-form-item>
+      </el-form>
+      <el-alert type="info" :closable="false" show-icon title="审批人不能是模板创建人；驳回后模板回到草稿状态。" />
+      <template #footer>
+        <el-button @click="reviewVisible = false">取消</el-button>
+        <el-button type="primary" :loading="reviewing" @click="submitReview">提交审批意见</el-button>
+      </template>
+    </el-dialog>
+
+    <el-drawer v-model="versionsVisible" :title="`版本历史 · ${versionsTemplate?.name || ''}`" size="62%">
+      <div v-loading="versionsLoading">
+        <div class="netops-detail-meta">
+          <el-tag size="small" :type="statusTagType(versionsTemplate?.status)">{{ statusLabel(versionsTemplate?.status) }}</el-tag>
+          <span>当前版本 {{ versionsTemplate?.current_version || '-' }}</span>
+          <span>共 {{ versions.length }} 个版本</span>
+        </div>
+        <el-table :data="versions" size="small" stripe>
+          <el-table-column type="expand">
+            <template #default="{ row }">
+              <div class="netops-version-expand">
+                <pre class="netops-template-pre">{{ row.content || '该版本未保存模板内容快照' }}</pre>
+                <pre v-if="row.rollback" class="netops-template-pre">{{ row.rollback }}</pre>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column prop="version" label="版本" width="90" />
+          <el-table-column label="状态" width="110">
+            <template #default="{ row }">
+              <el-tag size="small" :type="statusTagType(row.status)">{{ statusLabel(row.status) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="source" label="来源" width="120" />
+          <el-table-column label="创建人" width="110">
+            <template #default="{ row }">{{ row.created_by || '-' }}</template>
+          </el-table-column>
+          <el-table-column label="创建时间" width="170">
+            <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+          </el-table-column>
+          <el-table-column label="发布信息" min-width="180">
+            <template #default="{ row }">
+              <span v-if="row.published_at">{{ row.published_by || '-' }} · {{ formatTime(row.published_at) }}</span>
+              <span v-else>-</span>
+            </template>
+          </el-table-column>
+          <template #empty>
+            <el-empty description="暂无版本记录" :image-size="70" />
+          </template>
+        </el-table>
+      </div>
+    </el-drawer>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, RefreshRight, Tickets } from '@element-plus/icons-vue'
+import { ArrowDown, Plus, RefreshRight, Tickets } from '@element-plus/icons-vue'
 import {
   createConfigTemplate,
+  createConfigTemplateVersion,
   deleteConfigTemplate,
   getConfigTemplate,
   listConfigTemplates,
+  listConfigTemplateVersions,
+  publishConfigTemplate,
   renderConfigTemplate,
+  reviewConfigTemplate,
+  submitConfigTemplate,
   updateConfigTemplate,
   validateConfigTemplate,
 } from '@/api/modules/netops'
@@ -294,7 +387,27 @@ const renderTemplateData = ref(null)
 const renderValues = ref({})
 const renderResult = ref({})
 
+const reviewVisible = ref(false)
+const reviewing = ref(false)
+const reviewTarget = ref(null)
+const reviewAction = ref('approve')
+const reviewNote = ref('')
+
+const versionsVisible = ref(false)
+const versionsLoading = ref(false)
+const versionsTemplate = ref(null)
+const versions = ref([])
+
 const RISK_LABELS = { critical: '严重', high: '高', medium: '中', low: '低', none: '无' }
+const STATUS_LABELS = {
+  draft: '草稿',
+  pending_review: '待审批',
+  approved: '已通过',
+  published: '已发布',
+  rejected: '已驳回',
+  superseded: '已替代',
+  archived: '已归档',
+}
 
 const officialCount = computed(() => rows.value.filter(isOfficial).length)
 const customCount = computed(() => rows.value.length - officialCount.value)
@@ -317,6 +430,59 @@ function riskLabel(value) {
 
 function riskTagType(value) {
   return { critical: 'danger', high: 'danger', medium: 'warning', low: 'info', none: 'info' }[value] || 'info'
+}
+
+function statusLabel(value) {
+  return STATUS_LABELS[value] || value || '草稿'
+}
+
+function statusTagType(value) {
+  return {
+    draft: 'info',
+    pending_review: 'warning',
+    approved: 'success',
+    published: 'success',
+    rejected: 'danger',
+    superseded: 'info',
+    archived: 'info',
+  }[value] || 'info'
+}
+
+function lifecycleActions(row) {
+  if (!canManage.value) return []
+  const status = row.status || 'draft'
+  const official = isOfficial(row)
+  if (official) return []
+  const actions = []
+  if (status === 'draft') {
+    actions.push({ command: 'edit', label: '编辑' })
+    actions.push({ command: 'submit', label: '提交审批' })
+    actions.push({ command: 'delete', label: '删除', danger: true })
+  }
+  if (status === 'pending_review') {
+    actions.push({ command: 'review', label: '审批' })
+  }
+  if (status === 'approved') {
+    actions.push({ command: 'publish', label: '发布' })
+  }
+  if (status === 'approved' || status === 'published') {
+    actions.push({ command: 'new_version', label: '创建新版本' })
+  }
+  actions.push({ command: 'versions', label: '版本历史' })
+  return actions
+}
+
+function handleLifecycle(command, row) {
+  const handlers = {
+    edit: () => openEditor(row),
+    submit: () => submitTemplate(row),
+    review: () => openReview(row),
+    publish: () => publishTemplate(row),
+    new_version: () => createVersion(row),
+    versions: () => openVersions(row),
+    delete: () => remove(row),
+  }
+  handlers[command]?.()
 }
 
 function formatTime(value) {
@@ -362,6 +528,10 @@ function reload() {
 }
 
 async function openEditor(row = null) {
+  if (row && (row.status || 'draft') !== 'draft') {
+    ElMessage.warning('仅草稿状态模板可编辑，请先创建新版本')
+    return
+  }
   editingId.value = row?.id || ''
   form.value = row
     ? {
@@ -462,10 +632,84 @@ async function submit() {
 }
 
 async function remove(row) {
-  await ElMessageBox.confirm(`确认删除模板「${row.name}」？`, '删除模板', { type: 'warning' })
+  await ElMessageBox.confirm(`确认删除草稿模板「${row.name}」？删除后该模板的版本历史不再保留。`, '删除模板', { type: 'warning' })
   await deleteConfigTemplate(row.id)
   ElMessage.success('模板已删除')
   await load()
+}
+
+async function submitTemplate(row) {
+  await ElMessageBox.confirm(`提交模板「${row.name}」进入审批？提交后模板不可直接修改。`, '提交审批', { type: 'warning' })
+  await submitConfigTemplate(row.id)
+  ElMessage.success('已提交审批')
+  await load()
+}
+
+function openReview(row) {
+  reviewTarget.value = row
+  reviewAction.value = 'approve'
+  reviewNote.value = ''
+  reviewVisible.value = true
+}
+
+async function submitReview() {
+  if (reviewAction.value === 'reject' && !reviewNote.value.trim()) {
+    ElMessage.error('驳回必须填写原因')
+    return
+  }
+  reviewing.value = true
+  try {
+    await reviewConfigTemplate(reviewTarget.value.id, {
+      action: reviewAction.value,
+      note: reviewNote.value.trim(),
+    })
+    ElMessage.success(reviewAction.value === 'approve' ? '模板已审批通过' : '模板已驳回并回到草稿')
+    reviewVisible.value = false
+    await load()
+  } finally {
+    reviewing.value = false
+  }
+}
+
+async function publishTemplate(row) {
+  await ElMessageBox.confirm(
+    `发布模板「${row.name}」当前版本？发布后旧版本会标记为已替代。`,
+    '发布模板',
+    { type: 'warning' },
+  )
+  await publishConfigTemplate(row.id)
+  ElMessage.success('模板已发布')
+  await load()
+}
+
+async function createVersion(row) {
+  let changeSummary = ''
+  try {
+    const { value } = await ElMessageBox.prompt('填写新版本的变更说明（可选）', '创建新版本', {
+      confirmButtonText: '创建',
+      cancelButtonText: '取消',
+      inputPlaceholder: '如 调整 VLAN 配置命令',
+    })
+    changeSummary = String(value || '')
+  } catch {
+    return
+  }
+  const result = await createConfigTemplateVersion(row.id, { change_summary: changeSummary })
+  ElMessage.success(`已创建版本 ${result?.version || ''}，模板回到草稿状态`)
+  await load()
+}
+
+async function openVersions(row) {
+  versionsVisible.value = true
+  versionsLoading.value = true
+  versionsTemplate.value = row
+  versions.value = []
+  try {
+    const data = await listConfigTemplateVersions(row.id)
+    versions.value = data?.items || []
+  } finally {
+    versionsLoading.value = false
+  }
 }
 
 async function openDetail(row) {
@@ -615,6 +859,21 @@ onMounted(load)
   font-size: 12px;
   line-height: 1.5;
   color: var(--el-text-color-secondary);
+}
+
+.netops-dropdown-danger {
+  color: var(--el-color-danger);
+}
+
+.netops-version-expand {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px;
+}
+
+.netops-version-expand .netops-template-pre {
+  max-height: 240px;
 }
 
 @media (max-width: 960px) {

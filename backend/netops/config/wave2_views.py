@@ -14,6 +14,7 @@ from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 from . import (
     diff_reports,
     diff_service,
+    drift_notifications,
     drift_service,
     search_service,
     template_service,
@@ -273,6 +274,8 @@ class ConfigDriftViewSet(NetopsServiceViewSet):
         'device_snapshots': 'netops.config.view',
         'device_diff': 'netops.config.view',
         'set_baseline': 'netops.config.manage',
+        'notification_policy': 'netops.config.view',
+        'notification_log': 'netops.config.view',
     }
 
     def list(self, request):
@@ -359,6 +362,48 @@ class ConfigDriftViewSet(NetopsServiceViewSet):
         )
         return Response(result)
 
+    @action(detail=False, methods=['get', 'put'], url_path='notification-policy')
+    def notification_policy(self, request):
+        if request.method == 'PUT':
+            self._require_manage(request)
+        with engine_connection() as conn:
+            if request.method == 'PUT':
+                result = _run(
+                    drift_notifications.update_policy,
+                    conn, request.data, actor=request.user.username,
+                )
+            else:
+                result = _run(drift_notifications.get_policy, conn)
+        if request.method == 'PUT':
+            mirror_event(
+                request,
+                action='netops.drift.notify_policy',
+                title='更新配置漂移通知策略',
+                resource_type='netops.config.drift_policy',
+                resource_id='default',
+                metadata={
+                    'enabled': result.get('enabled'),
+                    'cooldown_minutes': result.get('cooldown_minutes'),
+                    'notify_on_recovery': result.get('notify_on_recovery'),
+                },
+            )
+        return Response(result)
+
+    @action(detail=False, methods=['get'], url_path='notification-log')
+    def notification_log(self, request):
+        with engine_connection() as conn:
+            items = _run(
+                drift_notifications.list_log,
+                conn, limit=request.query_params.get('limit') or 50,
+            )
+        return Response({'items': items, 'total': len(items)})
+
+    def _require_manage(self, request):
+        from rbac.services import user_has_permissions
+
+        if not user_has_permissions(request.user, ['netops.config.manage']):
+            raise PermissionDenied('缺少 netops.config.manage 权限。')
+
 
 class ConfigTemplateViewSet(NetopsServiceViewSet):
     netops_module = 'config'
@@ -373,6 +418,11 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
         'validate': 'netops.config.view',
         'validate_parameters': 'netops.config.view',
         'render': 'netops.config.manage',
+        'versions': 'netops.config.view',
+        'version_detail': 'netops.config.view',
+        'submit': 'netops.config.manage',
+        'review': 'netops.config.manage',
+        'publish': 'netops.config.manage',
     }
 
     def list(self, request):
@@ -473,6 +523,97 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
             resource_id=pk,
         )
         return Response(result)
+
+    @action(detail=True, methods=['get', 'post'])
+    def versions(self, request, pk=None):
+        if request.method == 'POST':
+            self._require_manage(request)
+            with engine_connection() as conn:
+                result = _run(
+                    template_service.create_version,
+                    conn, pk, request.data, actor=request.user.username,
+                )
+            mirror_event(
+                request,
+                action='netops.config.template.version',
+                title=f'创建配置模板新版本 {pk}',
+                resource_type='netops.config.template',
+                resource_id=pk,
+                metadata={'version': result.get('version')},
+            )
+            return Response(result, status=status.HTTP_201_CREATED)
+        with engine_connection() as conn:
+            items = _run(template_service.list_versions, conn, pk)
+        return Response({'items': items, 'total': len(items)})
+
+    @action(
+        detail=True, methods=['get'],
+        url_path=r'versions/(?P<version>[^/]+)',
+    )
+    def version_detail(self, request, pk=None, version=None):
+        with engine_connection() as conn:
+            result = _run(template_service.get_version, conn, pk, version)
+        return Response(result)
+
+    @action(detail=True, methods=['post'])
+    def submit(self, request, pk=None):
+        with engine_connection() as conn:
+            result = _run(
+                template_service.submit_template,
+                conn, pk, actor=request.user.username,
+            )
+        mirror_event(
+            request,
+            action='netops.config.template.submit',
+            title=f'提交配置模板审批 {pk}',
+            resource_type='netops.config.template',
+            resource_id=pk,
+            metadata={'version': result.get('version')},
+        )
+        return Response(result)
+
+    @action(detail=True, methods=['post'])
+    def review(self, request, pk=None):
+        with engine_connection() as conn:
+            result = _run(
+                template_service.review_template,
+                conn, pk,
+                request.data.get('action') or '',
+                note=request.data.get('note') or '',
+                actor=request.user.username,
+            )
+        mirror_event(
+            request,
+            action='netops.config.template.review',
+            title=f"审批配置模板 {pk}（{result.get('version_status')}）",
+            resource_type='netops.config.template',
+            resource_id=pk,
+            metadata={'version': result.get('version'), 'note': request.data.get('note') or ''},
+        )
+        return Response(result)
+
+    @action(detail=True, methods=['post'])
+    def publish(self, request, pk=None):
+        with engine_connection() as conn:
+            result = _run(
+                template_service.publish_template,
+                conn, pk, actor=request.user.username,
+            )
+        mirror_event(
+            request,
+            action='netops.config.template.publish',
+            title=f'发布配置模板 {pk}',
+            resource_type='netops.config.template',
+            resource_id=pk,
+            metadata={'version': result.get('version')},
+        )
+        return Response(result)
+
+    def _require_manage(self, request):
+        from rbac.services import user_has_permissions
+
+        if not user_has_permissions(request.user, ['netops.config.manage']):
+            raise PermissionDenied('缺少 netops.config.manage 权限。')
 
 
 class ConfigSearchViewSet(NetopsServiceViewSet):
@@ -647,6 +788,15 @@ class TextfsmTemplateViewSet(NetopsServiceViewSet):
         return self._update(request, pk)
 
     def destroy(self, request, pk=None):
+        confirm = (
+            request.data.get('confirm')
+            or request.query_params.get('confirm')
+            or ''
+        )
+        if str(confirm).strip() != str(pk):
+            raise ValidationError(
+                '删除 TextFSM 模板需要二次确认：confirm 必须与模板文件名一致。'
+            )
         _run(textfsm_service.delete_template, pk)
         mirror_event(
             request,

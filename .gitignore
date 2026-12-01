@@ -49,6 +49,9 @@ frontend/cmdb-cost-check*.json
 frontend/screenshots/
 docs/screenshots/*-smoke.png
 
+# Netops runtime data (custom TextFSM templates, recordings, spool)
+backend/netops/data/
+
 # Local dev runtime
 .codex/*
 !.codex/skills/

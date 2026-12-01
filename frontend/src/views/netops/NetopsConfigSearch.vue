@@ -102,6 +102,18 @@
         </el-select>
       </div>
 
+      <div v-if="isAdmin" class="netops-sensitive-bar">
+        <el-checkbox v-model="includeSensitive">查看敏感原文</el-checkbox>
+        <el-input
+          v-if="includeSensitive"
+          v-model="sensitiveReason"
+          maxlength="200"
+          placeholder="查看原因（必填，写入审计）"
+          style="width: 300px"
+        />
+        <span class="netops-sensitive-hint">敏感原文仅对管理员开放；每次查询都会写入配置搜索审计。</span>
+      </div>
+
       <el-alert v-if="searchResult.interpretation" type="info" :closable="false" show-icon style="margin-bottom: 12px">
         <template #title>
           {{ searchResult.interpretation.title }}：{{ searchResult.interpretation.description }}
@@ -275,6 +287,8 @@ const searchResult = ref({})
 const indexStatus = ref({})
 const rebuilding = ref(false)
 const filters = ref({ vendors: [], platforms: [], roles: [], config_types: [] })
+const includeSensitive = ref(false)
+const sensitiveReason = ref('')
 const platformOptions = ref([])
 const roleOptions = ref([])
 
@@ -337,12 +351,19 @@ function searchPayload() {
     page: page.value,
     page_size: pageSize.value,
     context_lines: contextLines.value,
+    include_sensitive: includeSensitive.value,
+    sensitive_confirmed: includeSensitive.value,
+    sensitive_reason: includeSensitive.value ? sensitiveReason.value.trim() : '',
   }
 }
 
 async function runSearch(targetPage = page.value) {
   if (!queryText.value.trim()) {
     ElMessage.warning('请输入查询条件')
+    return
+  }
+  if (includeSensitive.value && !sensitiveReason.value.trim()) {
+    ElMessage.warning('查看敏感原文必须填写原因')
     return
   }
   page.value = targetPage
@@ -501,6 +522,23 @@ onMounted(async () => {
   flex-wrap: wrap;
   gap: 10px;
   margin-bottom: 14px;
+}
+
+.netops-sensitive-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 8px 12px;
+  border: 1px solid var(--el-color-warning-light-5);
+  border-radius: 10px;
+  background: var(--el-color-warning-light-9);
+}
+
+.netops-sensitive-hint {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 
 .netops-suggestion {

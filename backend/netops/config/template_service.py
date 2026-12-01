@@ -59,6 +59,110 @@ def _parse_json(raw, fallback):
     return value if isinstance(value, type(fallback)) else fallback
 
 
+def _bump_version(version):
+    parts = str(version or '1.0').split('.')
+    try:
+        major = int(parts[0])
+        minor = int(parts[1]) if len(parts) > 1 else 0
+    except (TypeError, ValueError):
+        major, minor = 1, 0
+    return f'{major}.{minor + 1}'
+
+
+def _next_version(conn, template_id, current_version):
+    rows = conn.execute(
+        'SELECT version FROM config_template_versions WHERE template_id = ?',
+        (template_id,),
+    ).fetchall()
+    used = {str(row['version']) for row in rows}
+    version = _bump_version(current_version)
+    while version in used:
+        version = _bump_version(version)
+    return version
+
+
+def _template_row(conn, template_id):
+    row = conn.execute('SELECT * FROM templates WHERE id = ?', (template_id,)).fetchone()
+    if not row:
+        raise LookupError('配置模板不存在')
+    return dict(row)
+
+
+def _serialize_version(row):
+    item = dict(row)
+    item['variable_schema'] = _parse_json(item.get('variable_schema_json'), [])
+    item['example_values'] = _parse_json(item.get('example_values_json'), {})
+    item.pop('variable_schema_json', None)
+    item.pop('example_values_json', None)
+    item.pop('render_options_json', None)
+    return item
+
+
+def _upsert_version(conn, template, version, actor, *, status='draft',
+                    source='editor', change_summary='', published_at='',
+                    published_by=''):
+    """写入或更新模板版本快照；同一模板同一版本只保留一行。"""
+    center = _center()
+    content = str(template.get('content') or '')
+    rollback = str(template.get('rollback') or '')
+    now = _now()
+    conn.execute(
+        '''
+        INSERT INTO config_template_versions (
+            id, template_id, version, source, rollback_source,
+            variable_schema_json, example_values_json, render_options_json,
+            change_summary, checksum, status, created_by, created_at,
+            published_at, name, content, rollback, published_by
+        ) VALUES (?, ?, ?, ?, '', ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (template_id, version) DO UPDATE SET
+          source = excluded.source,
+          variable_schema_json = excluded.variable_schema_json,
+          example_values_json = excluded.example_values_json,
+          change_summary = excluded.change_summary,
+          checksum = excluded.checksum,
+          status = excluded.status,
+          published_at = excluded.published_at,
+          published_by = excluded.published_by,
+          name = excluded.name,
+          content = excluded.content,
+          rollback = excluded.rollback
+        ''',
+        (
+            str(uuid.uuid4()), template.get('id'), version, source,
+            template.get('variable_schema_json') or '[]',
+            template.get('example_values_json') or '{}',
+            str(change_summary or '')[:1000],
+            center['checksum'](content), status, actor, now,
+            published_at, str(template.get('name') or ''),
+            content, rollback, published_by,
+        ),
+    )
+
+
+def _version_row(conn, template_id, version):
+    row = conn.execute(
+        '''
+        SELECT * FROM config_template_versions
+        WHERE template_id = ? AND version = ?
+        ''',
+        (template_id, version),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def _ensure_version(conn, template, actor=''):
+    version = str(template.get('current_version') or '1.0')
+    row = _version_row(conn, template['id'], version)
+    if row:
+        return row
+    _upsert_version(
+        conn, template, version, actor,
+        status='draft' if (template.get('status') or 'draft') == 'draft'
+        else (template.get('status') or 'draft'),
+    )
+    return _version_row(conn, template['id'], version)
+
+
 def _serialize(row, include_content=True):
     item = dict(row)
     item['variable_schema'] = _parse_json(item.get('variable_schema_json'), [])
@@ -181,7 +285,7 @@ def create_template(conn, payload, actor=''):
     template_id = str(payload.get('id') or uuid.uuid4())
     now = _now()
     code = payload.get('code') or f'custom-{template_id[:8]}'
-    quality = center['template_quality_score'](definition, definition['schema'])['score']
+    quality = center['template_quality_score'](definition, definition['variable_schema'])['score']
     conn.execute(
         f'''
         INSERT INTO templates ({LIST_COLUMNS})
@@ -200,6 +304,14 @@ def create_template(conn, payload, actor=''):
             definition['tags_json'], 0, 0, quality,
         ),
     )
+    _upsert_version(conn, {
+        'id': template_id,
+        'name': payload.get('name') or '',
+        'content': definition['content'],
+        'rollback': payload.get('rollback') or '',
+        'variable_schema_json': definition['variable_schema_json'],
+        'example_values_json': definition['example_values_json'],
+    }, '1.0', actor, status='draft', source='create')
     conn.commit()
     return {'success': True, 'id': template_id, 'version': '1.0'}
 
@@ -213,6 +325,8 @@ def update_template(conn, template_id, payload, actor=''):
     existing = dict(existing_row)
     if bool(existing.get('is_official')) or existing.get('source_type') == 'official':
         raise PermissionError('官方模板只读；请先复制为自定义模板再编辑')
+    if (existing.get('status') or 'draft') != 'draft':
+        raise PermissionError('模板非草稿状态不可修改；请先创建新版本')
     merged = dict(existing)
     merged.update({key: value for key, value in payload.items() if value is not None})
     if 'variable_schema' not in payload and 'variable_schema_json' not in payload:
@@ -223,7 +337,7 @@ def update_template(conn, template_id, payload, actor=''):
     vendor, platform, validation = _validate_definition(definition, merged)
     now = _now()
     center = _center()
-    quality = center['template_quality_score'](definition, definition['schema'])['score']
+    quality = center['template_quality_score'](definition, definition['variable_schema'])['score']
     conn.execute(
         '''
         UPDATE templates SET
@@ -245,22 +359,211 @@ def update_template(conn, template_id, payload, actor=''):
             definition['tags_json'], quality, template_id,
         ),
     )
+    version = str(existing.get('current_version') or '1.0')
+    _upsert_version(conn, {
+        **existing,
+        **merged,
+        'content': definition['content'],
+        'variable_schema_json': definition['variable_schema_json'],
+        'example_values_json': definition['example_values_json'],
+    }, version, actor, status='draft', source='editor')
     conn.commit()
-    return {'success': True, 'id': template_id, 'updated_by': actor}
+    return {'success': True, 'id': template_id, 'updated_by': actor, 'version': version}
 
 
 def delete_template(conn, template_id):
     row = conn.execute(
-        'SELECT id, is_official, source_type FROM templates WHERE id = ?',
+        'SELECT id, is_official, source_type, status FROM templates WHERE id = ?',
         (template_id,),
     ).fetchone()
     if not row:
         raise LookupError('配置模板不存在')
     if bool(row['is_official']) or row['source_type'] == 'official':
         raise PermissionError('官方模板只读，不能删除')
+    if (row['status'] or 'draft') != 'draft':
+        raise PermissionError('非草稿模板不能删除；请先归档或保留版本历史')
+    conn.execute(
+        'DELETE FROM config_template_versions WHERE template_id = ?', (template_id,),
+    )
     conn.execute('DELETE FROM templates WHERE id = ?', (template_id,))
     conn.commit()
     return {'success': True}
+
+
+def list_versions(conn, template_id):
+    _template_row(conn, template_id)
+    rows = conn.execute(
+        '''
+        SELECT * FROM config_template_versions
+        WHERE template_id = ?
+        ORDER BY created_at DESC, version DESC
+        ''',
+        (template_id,),
+    ).fetchall()
+    return [_serialize_version(row) for row in rows]
+
+
+def get_version(conn, template_id, version):
+    _template_row(conn, template_id)
+    row = _version_row(conn, template_id, version)
+    if not row:
+        raise LookupError('模板版本不存在')
+    return _serialize_version(row)
+
+
+def create_version(conn, template_id, payload=None, actor=''):
+    payload = payload or {}
+    row = _template_row(conn, template_id)
+    if bool(row.get('is_official')) or row.get('source_type') == 'official':
+        raise PermissionError('官方模板只读，不能创建版本')
+    status = row.get('status') or 'draft'
+    if status in {'draft', 'pending_review'}:
+        raise ValueError('模板已有草稿或待审批版本，请先完成审批或发布')
+    version = _next_version(conn, template_id, row.get('current_version'))
+    now = _now()
+    _upsert_version(
+        conn, row, version, actor,
+        status='draft', source='new_version',
+        change_summary=payload.get('change_summary') or '',
+    )
+    conn.execute(
+        '''
+        UPDATE templates
+        SET current_version = ?, status = 'draft', updated_at = ?
+        WHERE id = ?
+        ''',
+        (version, now, template_id),
+    )
+    conn.commit()
+    return {'success': True, 'id': template_id, 'version': version}
+
+
+def submit_template(conn, template_id, actor=''):
+    row = _template_row(conn, template_id)
+    if bool(row.get('is_official')) or row.get('source_type') == 'official':
+        raise PermissionError('官方模板只读，不能提交审批')
+    if (row.get('status') or 'draft') != 'draft':
+        raise ValueError('只有草稿状态的模板可以提交审批')
+    definition = _definition({
+        'content': row.get('content') or '',
+        'variable_schema_json': row.get('variable_schema_json'),
+        'example_values_json': row.get('example_values_json'),
+        'tags_json': row.get('tags_json'),
+    }, existing=row)
+    _, _, validation = _validate_definition(definition, row)
+    version = str(row.get('current_version') or '1.0')
+    now = _now()
+    _upsert_version(conn, {
+        **row,
+        'content': definition['content'],
+        'variable_schema_json': definition['variable_schema_json'],
+        'example_values_json': definition['example_values_json'],
+    }, version, actor, status='pending_review', source='submission')
+    conn.execute(
+        '''
+        UPDATE templates
+        SET status = 'pending_review', validation_status = 'valid',
+            risk_level = ?, updated_at = ?
+        WHERE id = ?
+        ''',
+        (validation.get('risk_level') or 'low', now, template_id),
+    )
+    conn.commit()
+    result = get_template(conn, template_id)
+    return {
+        'success': True, 'id': template_id, 'version': version,
+        'status': result.get('status'),
+        'risk_level': result.get('risk_level'),
+    }
+
+
+def review_template(conn, template_id, action, note='', actor=''):
+    row = _template_row(conn, template_id)
+    if bool(row.get('is_official')) or row.get('source_type') == 'official':
+        raise PermissionError('官方模板只读，不能审批')
+    if (row.get('status') or 'draft') != 'pending_review':
+        raise ValueError('只有待审批状态的模板可以审批')
+    if actor and row.get('created_by') and actor == row.get('created_by'):
+        raise PermissionError('审批人不能是模板创建人')
+    normalized = {
+        'approve': 'approved', 'approved': 'approved',
+        'reject': 'rejected', 'rejected': 'rejected',
+    }.get(str(action or '').strip().lower())
+    if not normalized:
+        raise ValueError('action 只能是 approve 或 reject')
+    note = str(note or '').strip()[:1000]
+    if normalized == 'rejected' and not note:
+        raise ValueError('驳回模板必须填写原因')
+    version = str(row.get('current_version') or '1.0')
+    now = _now()
+    conn.execute(
+        '''
+        INSERT INTO config_template_reviews (
+            id, template_id, template_version, action, note, reviewer, reviewed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ''',
+        (str(uuid.uuid4()), template_id, version, normalized, note, actor, now),
+    )
+    template_status = 'approved' if normalized == 'approved' else 'draft'
+    conn.execute(
+        'UPDATE templates SET status = ?, updated_at = ? WHERE id = ?',
+        (template_status, now, template_id),
+    )
+    conn.execute(
+        '''
+        UPDATE config_template_versions SET status = ?
+        WHERE template_id = ? AND version = ?
+        ''',
+        (normalized, template_id, version),
+    )
+    conn.commit()
+    return {
+        'success': True,
+        'id': template_id,
+        'version': version,
+        'status': template_status,
+        'version_status': normalized,
+        'reviewed_by': actor,
+        'reviewed_at': now,
+    }
+
+
+def publish_template(conn, template_id, actor=''):
+    row = _template_row(conn, template_id)
+    if bool(row.get('is_official')) or row.get('source_type') == 'official':
+        raise PermissionError('官方模板只读，不能发布')
+    if (row.get('status') or 'draft') != 'approved':
+        raise ValueError('只有审批通过的模板可以发布')
+    version = str(row.get('current_version') or '1.0')
+    now = _now()
+    _ensure_version(conn, row, actor)
+    conn.execute(
+        '''
+        UPDATE config_template_versions SET status = 'superseded'
+        WHERE template_id = ? AND status = 'published' AND version <> ?
+        ''',
+        (template_id, version),
+    )
+    conn.execute(
+        '''
+        UPDATE config_template_versions
+        SET status = 'published', published_at = ?, published_by = ?
+        WHERE template_id = ? AND version = ?
+        ''',
+        (now, actor, template_id, version),
+    )
+    conn.execute(
+        '''
+        UPDATE templates SET status = 'published', updated_at = ?
+        WHERE id = ?
+        ''',
+        (now, template_id),
+    )
+    conn.commit()
+    return {
+        'success': True, 'id': template_id, 'version': version,
+        'status': 'published', 'published_at': now, 'published_by': actor,
+    }
 
 
 def validate_inline(payload):

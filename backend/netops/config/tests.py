@@ -13,6 +13,7 @@ os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 from netops.config import (
     diff_reports,
     diff_service,
+    drift_notifications,
     drift_service,
     search_service,
     template_service,
@@ -419,6 +420,342 @@ class TemplateServiceTests(SimpleTestCase):
     def test_inline_validation_requires_content(self):
         with self.assertRaisesRegex(ValueError, '不能为空'):
             template_service.validate_inline({})
+
+    def test_create_template_passes_variable_schema_to_quality_score(self):
+        schema = [{'name': 'vlan_id', 'label': 'VLAN ID'}]
+        captured = {}
+
+        class Conn:
+            def execute(self, sql, params=()):
+                return None
+
+            def commit(self):
+                pass
+
+        def score(definition, value):
+            captured['schema'] = value
+            return {'score': 90}
+
+        center = {
+            'normalize_template_definition': lambda content, variable_schema=None, example_values=None: (
+                schema, {'vlan_id': 100},
+            ),
+            'json_value': lambda raw, fallback: fallback,
+            'checksum': lambda content: 'hash',
+            'template_quality_score': score,
+        }
+        with mock.patch.object(template_service, '_center', return_value=center), \
+                mock.patch.object(
+                    template_service, '_validate_definition',
+                    return_value=('cisco', 'cisco_ios', {'risk_level': 'low'}),
+                ):
+            result = template_service.create_template(Conn(), {
+                'name': 'vlan',
+                'description': 'VLAN 模板',
+                'content': 'vlan {{ vlan_id }}',
+                'example_values': {'vlan_id': 100},
+            }, actor='tester')
+
+        self.assertEqual(result['version'], '1.0')
+        self.assertEqual(captured['schema'], schema)
+
+
+def _template_row(**overrides):
+    row = {
+        'id': 'template-1',
+        'name': 'vlan',
+        'type': 'Jinja2',
+        'category': 'custom',
+        'vendor': 'cisco',
+        'content': 'vlan {{ vlan_id }}',
+        'rollback': 'no vlan {{ vlan_id }}',
+        'last_used': '',
+        'description': '',
+        'platform_family': 'cisco_ios',
+        'software_version': '',
+        'official_reference': '',
+        'validation_status': 'draft',
+        'code': 'custom-1',
+        'source_type': 'custom',
+        'risk_level': 'low',
+        'status': 'draft',
+        'current_version': '1.0',
+        'is_official': 0,
+        'created_by': 'alice',
+        'created_at': '2026-11-30T00:00:00+00:00',
+        'updated_at': '2026-11-30T00:00:00+00:00',
+        'variable_schema_json': '[{"name": "vlan_id"}]',
+        'example_values_json': '{"vlan_id": 100}',
+        'usage_notes': '',
+        'risk_notes': '',
+        'tags_json': '[]',
+        'favorite_count': 0,
+        'use_count': 0,
+        'quality_score': 80,
+    }
+    row.update(overrides)
+    return row
+
+
+def _version_row(**overrides):
+    row = {
+        'id': 'version-1',
+        'template_id': 'template-1',
+        'version': '1.0',
+        'source': 'create',
+        'rollback_source': '',
+        'variable_schema_json': '[{"name": "vlan_id"}]',
+        'example_values_json': '{"vlan_id": 100}',
+        'render_options_json': '{}',
+        'change_summary': '',
+        'checksum': 'abc',
+        'status': 'draft',
+        'created_by': 'alice',
+        'created_at': '2026-11-30T00:00:00+00:00',
+        'published_at': '',
+        'name': 'vlan',
+        'content': 'vlan {{ vlan_id }}',
+        'rollback': 'no vlan {{ vlan_id }}',
+        'published_by': '',
+    }
+    row.update(overrides)
+    return row
+
+
+class TemplateVersionTests(SimpleTestCase):
+    def test_create_version_bumps_minor_and_returns_to_draft(self):
+        conn = ReportConn(
+            _template_row(status='published', current_version='1.0'),
+            [{'version': '1.0'}],
+            None,
+            None,
+        )
+        result = template_service.create_version(conn, 'template-1', {}, actor='bob')
+        self.assertEqual(result['version'], '1.1')
+        insert_sql, insert_params = conn.statements[2]
+        self.assertIn('config_template_versions', insert_sql)
+        self.assertIn('draft', insert_params)
+        update_sql, update_params = conn.statements[3]
+        self.assertIn("status = 'draft'", update_sql)
+        self.assertEqual(update_params[0], '1.1')
+        self.assertEqual(update_params[2], 'template-1')
+        self.assertEqual(conn.committed, 1)
+
+    def test_create_version_rejects_pending_template(self):
+        conn = ReportConn(_template_row(status='pending_review'))
+        with self.assertRaisesRegex(ValueError, '草稿或待审批'):
+            template_service.create_version(conn, 'template-1', {}, actor='bob')
+        self.assertEqual(len(conn.statements), 1)
+
+    def test_editor_update_requires_draft_status(self):
+        conn = ReportConn(_template_row(status='published'))
+        with self.assertRaisesRegex(PermissionError, '非草稿'):
+            template_service.update_template(conn, 'template-1', {'name': 'new'}, actor='bob')
+        self.assertEqual(len(conn.statements), 1)
+
+    def test_submit_moves_draft_to_pending_review(self):
+        conn = ReportConn(
+            _template_row(),
+            None,
+            None,
+            _template_row(status='pending_review'),
+        )
+        definition = {
+            'content': 'vlan {{ vlan_id }}',
+            'variable_schema_json': '[]',
+            'example_values_json': '{}',
+            'tags_json': '[]',
+        }
+        with mock.patch.object(template_service, '_definition', return_value=definition), \
+             mock.patch.object(
+                 template_service, '_validate_definition',
+                 return_value=('cisco', 'cisco_ios', {'risk_level': 'low'}),
+             ):
+            result = template_service.submit_template(conn, 'template-1', actor='alice')
+        self.assertEqual(result['status'], 'pending_review')
+        self.assertEqual(result['version'], '1.0')
+        version_sql, version_params = conn.statements[1]
+        self.assertIn('config_template_versions', version_sql)
+        self.assertIn('pending_review', version_params)
+        update_sql, update_params = conn.statements[2]
+        self.assertIn("status = 'pending_review'", update_sql)
+        self.assertEqual(update_params[0], 'low')
+
+    def test_review_approves_and_records_reviewer(self):
+        conn = ReportConn(
+            _template_row(status='pending_review'),
+            None,
+            None,
+            None,
+        )
+        result = template_service.review_template(
+            conn, 'template-1', 'approve', note='通过', actor='bob',
+        )
+        self.assertEqual(result['status'], 'approved')
+        self.assertEqual(result['version_status'], 'approved')
+        review_sql, review_params = conn.statements[1]
+        self.assertIn('config_template_reviews', review_sql)
+        self.assertEqual(review_params[3], 'approved')
+        self.assertEqual(review_params[5], 'bob')
+        self.assertEqual(conn.committed, 1)
+
+    def test_review_blocks_creator_and_requires_reject_reason(self):
+        conn = ReportConn(_template_row(status='pending_review'))
+        with self.assertRaisesRegex(PermissionError, '不能是模板创建人'):
+            template_service.review_template(conn, 'template-1', 'approve', actor='alice')
+        self.assertEqual(len(conn.statements), 1)
+        reject_conn = ReportConn(_template_row(status='pending_review'))
+        with self.assertRaisesRegex(ValueError, '填写原因'):
+            template_service.review_template(reject_conn, 'template-1', 'reject', actor='bob')
+
+    def test_reject_returns_template_to_draft(self):
+        conn = ReportConn(
+            _template_row(status='pending_review'),
+            None,
+            None,
+            None,
+        )
+        result = template_service.review_template(
+            conn, 'template-1', 'reject', note='变量命名不规范', actor='bob',
+        )
+        self.assertEqual(result['status'], 'draft')
+        self.assertEqual(result['version_status'], 'rejected')
+
+    def test_publish_marks_version_and_supersedes_previous(self):
+        conn = ReportConn(
+            _template_row(status='approved'),
+            _version_row(status='approved'),
+            None,
+            None,
+            None,
+        )
+        result = template_service.publish_template(conn, 'template-1', actor='bob')
+        self.assertEqual(result['status'], 'published')
+        supersede_sql = conn.statements[2][0]
+        self.assertIn("status = 'superseded'", supersede_sql)
+        publish_sql, publish_params = conn.statements[3]
+        self.assertIn("status = 'published'", publish_sql)
+        self.assertEqual(publish_params[1], 'bob')
+        self.assertEqual(publish_params[2:], ('template-1', '1.0'))
+        self.assertEqual(conn.committed, 1)
+
+    def test_publish_requires_approved_status(self):
+        conn = ReportConn(_template_row(status='pending_review'))
+        with self.assertRaisesRegex(ValueError, '审批通过'):
+            template_service.publish_template(conn, 'template-1', actor='bob')
+
+    def test_list_versions_serializes_schema_and_content(self):
+        conn = ReportConn(
+            _template_row(),
+            [
+                _version_row(version='1.1', status='draft'),
+                _version_row(version='1.0', status='published'),
+            ],
+        )
+        items = template_service.list_versions(conn, 'template-1')
+        self.assertEqual([item['version'] for item in items], ['1.1', '1.0'])
+        self.assertEqual(items[0]['variable_schema'][0]['name'], 'vlan_id')
+        self.assertIn('vlan', items[0]['content'])
+        self.assertNotIn('variable_schema_json', items[0])
+
+
+class DriftNotificationTests(SimpleTestCase):
+    def test_policy_defaults_to_disabled(self):
+        policy = drift_notifications.get_policy(ReportConn())
+        self.assertFalse(policy['enabled'])
+        self.assertEqual(policy['cooldown_minutes'], 360)
+
+    def test_policy_rejects_out_of_range_cooldown(self):
+        with self.assertRaisesRegex(ValueError, 'cooldown_minutes'):
+            drift_notifications.update_policy(ReportConn(), {'cooldown_minutes': 1}, actor='bob')
+
+    def test_update_policy_persists_flags(self):
+        conn = ReportConn(
+            None,
+            {
+                'enabled': 1, 'cooldown_minutes': 120, 'notify_on_recovery': 1,
+                'updated_by': 'bob', 'updated_at': '2026-11-30T04:00:00+00:00',
+            },
+        )
+        policy = drift_notifications.update_policy(
+            conn, {'enabled': True, 'cooldown_minutes': 120, 'notify_on_recovery': True},
+            actor='bob',
+        )
+        self.assertTrue(policy['enabled'])
+        self.assertTrue(policy['notify_on_recovery'])
+        insert_sql, insert_params = conn.statements[0]
+        self.assertIn('config_drift_notification_policy', insert_sql)
+        self.assertEqual(insert_params[:3], (1, 120, 1))
+        self.assertEqual(conn.committed, 1)
+
+    def test_notify_event_skips_when_disabled(self):
+        result = drift_notifications.notify_event(ReportConn({'enabled': 0}), {
+            'event_type': 'drifted', 'device_id': 'device-1',
+        })
+        self.assertEqual(result['reason'], 'disabled')
+
+    def test_notify_event_skips_recovery_when_disabled(self):
+        conn = ReportConn({
+            'enabled': 1, 'cooldown_minutes': 60, 'notify_on_recovery': 0,
+        })
+        result = drift_notifications.notify_event(conn, {
+            'event_type': 'recovered', 'device_id': 'device-1',
+        })
+        self.assertEqual(result['reason'], 'recovery_disabled')
+
+    def test_notify_event_respects_cooldown(self):
+        recent = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        conn = ReportConn(
+            {'enabled': 1, 'cooldown_minutes': 60, 'notify_on_recovery': 0},
+            {'notified_at': recent},
+        )
+        result = drift_notifications.notify_event(conn, {
+            'event_type': 'drifted', 'device_id': 'device-1',
+        })
+        self.assertEqual(result['reason'], 'cooldown')
+        self.assertEqual(len(conn.statements), 2)
+
+    def test_notify_event_sends_and_logs(self):
+        conn = ReportConn(
+            {'enabled': 1, 'cooldown_minutes': 60, 'notify_on_recovery': 0},
+            None,
+            None,
+        )
+        with mock.patch(
+            'netops.engine.services.notification_service.automatic_notifications_enabled',
+            return_value=True,
+        ), mock.patch(
+            'netops.engine.services.notification_service.dispatch_to_all_users',
+            return_value=[{'platform': 'feishu', 'success': True}],
+        ):
+            result = drift_notifications.notify_event(conn, {
+                'event_type': 'drifted', 'device_id': 'device-1',
+                'hostname': 'sw01', 'added_lines': 1, 'removed_lines': 2,
+                'changed_lines': 3, 'baseline_source': 'previous',
+            })
+        self.assertTrue(result['sent'])
+        log_sql, log_params = conn.statements[-1]
+        self.assertIn('config_drift_notification_log', log_sql)
+        self.assertEqual(log_params[1:4], ('device-1', 'sw01', 'drifted'))
+        self.assertEqual(conn.committed, 1)
+
+    def test_build_alert_marks_recovery(self):
+        alert = drift_notifications.build_alert({
+            'event_type': 'recovered', 'device_id': 'device-1', 'hostname': 'sw01',
+        })
+        self.assertIn('已恢复', alert['title'])
+        self.assertEqual(alert['severity'], 'info')
+        self.assertEqual(alert['link'], '/netops/config/drift')
+
+    def test_list_log_parses_results(self):
+        conn = ReportConn([{
+            'id': 'log-1', 'device_id': 'device-1', 'hostname': 'sw01',
+            'event_type': 'drifted', 'notified_at': '2026-11-30T04:00:00+00:00',
+            'results_json': '[{"platform": "feishu", "success": true}]',
+        }])
+        items = drift_notifications.list_log(conn)
+        self.assertEqual(items[0]['results'][0]['platform'], 'feishu')
+        self.assertNotIn('results_json', items[0])
 
 
 class SearchServiceTests(SimpleTestCase):

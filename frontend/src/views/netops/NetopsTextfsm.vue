@@ -338,10 +338,26 @@ async function submit() {
 }
 
 async function remove(row) {
-  await ElMessageBox.confirm(`确认删除自定义模板「${row.filename}」？`, '删除模板', { type: 'warning' })
-  await deleteTextfsmTemplate(row.filename)
+  let confirm = ''
+  try {
+    const { value } = await ElMessageBox.prompt(
+      `删除后同名内置模板会重新生效。请输入模板文件名「${row.filename}」确认删除：`,
+      '删除 TextFSM 模板',
+      {
+        confirmButtonText: '删除',
+        cancelButtonText: '取消',
+        inputPlaceholder: row.filename,
+        inputValidator: (value) => value === row.filename || '文件名不一致，无法删除',
+      },
+    )
+    confirm = String(value || '')
+  } catch {
+    return
+  }
+  await deleteTextfsmTemplate(row.filename, { confirm })
   ElMessage.success('模板已删除')
   await load()
+  await loadPlatforms()
 }
 
 async function openDetail(row) {
