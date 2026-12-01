@@ -2,6 +2,7 @@
 import json
 import os
 from datetime import datetime
+from unittest.mock import patch
 
 from django.apps import apps as django_apps
 from django.test import SimpleTestCase, override_settings
@@ -11,15 +12,19 @@ from django.urls import reverse
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
-from netops.reporting import exports, services, subscriptions
+from netops.reporting import custom_reports, exports, services, subscriptions
 from netops.reporting.urls import router
-from netops.reporting.views import ReportSubscriptionViewSet, ReportsViewSet
+from netops.reporting.views import (
+    CustomReportViewSet,
+    ReportSubscriptionViewSet,
+    ReportsViewSet,
+)
 
 
 class ReportingRouteTests(SimpleTestCase):
     def test_wave8_routes_are_registered(self):
         prefixes = {prefix for prefix, _viewset, _basename in router.registry}
-        self.assertEqual(prefixes, {'reports', 'report-subscriptions'})
+        self.assertEqual(prefixes, {'reports', 'custom-reports', 'report-subscriptions'})
 
     def test_app_is_installed(self):
         config = django_apps.get_app_config('netops_reporting')
@@ -200,3 +205,148 @@ class ReportScheduleTests(SimpleTestCase):
                 self._subscription(enabled=False), datetime(2026, 12, 1, 10, 0),
             )
         )
+
+
+class _FakeReportResult:
+    def __init__(self, row=None, rows=None):
+        self._row = row
+        self._rows = rows or []
+
+    def fetchone(self):
+        return self._row
+
+    def fetchall(self):
+        return self._rows
+
+
+class _FakeReportContext:
+    def __init__(self, conn):
+        self.conn = conn
+
+    def __enter__(self):
+        return self.conn
+
+    def __exit__(self, *args):
+        return False
+
+
+class _FakeReportConn:
+    def __init__(self, definition, rows=None):
+        self.definition = definition
+        self.rows = rows or []
+
+    def execute(self, sql, params=()):
+        upper = sql.strip().upper()
+        if upper.startswith('SELECT * FROM NETOPS_CUSTOM_REPORTS'):
+            return _FakeReportResult(row=self.definition)
+        if 'FROM DEVICES' in upper:
+            return _FakeReportResult(rows=self.rows)
+        return _FakeReportResult()
+
+    def commit(self):
+        pass
+
+
+class CustomReportTests(SimpleTestCase):
+    def _definition(self, **overrides):
+        payload = {
+            'id': 'cr_1',
+            'name': '设备清单',
+            'description': '',
+            'dataset': 'devices',
+            'columns_json': json.dumps(['hostname', 'status']),
+            'filters_json': '{}',
+            'owner_id': 'ops',
+            'shared': 0,
+            'created_at': '2026-12-01T00:00:00+00:00',
+            'updated_at': '2026-12-01T00:00:00+00:00',
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_catalog_lists_datasets_and_columns(self):
+        payload = custom_reports.catalog()
+        keys = {item['key'] for item in payload['datasets']}
+        self.assertEqual(keys, {'devices', 'alerts', 'changes', 'capacity'})
+        devices = next(item for item in payload['datasets'] if item['key'] == 'devices')
+        column_keys = {item['key'] for item in devices['columns']}
+        self.assertIn('hostname', column_keys)
+        self.assertIn('cpu_usage', column_keys)
+        self.assertEqual(payload['max_rows'], 5000)
+
+    def test_payload_validation(self):
+        with self.assertRaisesMessage(ValueError, '报表名称不能为空'):
+            custom_reports.normalize_payload({'dataset': 'devices'})
+        with self.assertRaisesMessage(ValueError, '数据集无效'):
+            custom_reports.normalize_payload({'name': 'x', 'dataset': 'nope'})
+        with self.assertRaisesMessage(ValueError, '报表列无效'):
+            custom_reports.normalize_payload(
+                {'name': 'x', 'dataset': 'devices', 'columns': ['password']}
+            )
+        with self.assertRaisesMessage(ValueError, '不支持的筛选条件'):
+            custom_reports.normalize_payload(
+                {'name': 'x', 'dataset': 'devices', 'filters': {'sql': '1=1'}}
+            )
+        with self.assertRaisesMessage(ValueError, '筛选值无效'):
+            custom_reports.normalize_payload(
+                {'name': 'x', 'dataset': 'alerts', 'filters': {'severity': 'nope'}}
+            )
+        payload = custom_reports.normalize_payload({
+            'name': ' 告警 ', 'dataset': 'alerts',
+            'filters': {'days': 999, 'severity': 'major'},
+            'columns': ['severity', 'severity', 'title'],
+        })
+        self.assertEqual(payload['name'], '告警')
+        self.assertEqual(payload['filters'], {'days': 365, 'severity': 'major'})
+        self.assertEqual(payload['columns'], ['severity', 'title'])
+
+    def test_run_returns_scoped_columns(self):
+        conn = _FakeReportConn(
+            self._definition(),
+            rows=[{'hostname': 'r1', 'status': 'online'}],
+        )
+        with patch.object(custom_reports, 'engine_connection', return_value=_FakeReportContext(conn)):
+            payload = custom_reports.run_definition('cr_1')
+        self.assertEqual(payload['total'], 1)
+        self.assertFalse(payload['truncated'])
+        self.assertEqual([item['key'] for item in payload['columns']], ['hostname', 'status'])
+        self.assertEqual(payload['columns'][0]['label'], '主机名')
+        self.assertEqual(payload['items'][0]['hostname'], 'r1')
+
+    def test_csv_export_has_bom_and_escapes_formula_cells(self):
+        conn = _FakeReportConn(
+            self._definition(columns_json=json.dumps(['hostname'])),
+            rows=[{'hostname': '=EVIL()'}],
+        )
+        with patch.object(custom_reports, 'engine_connection', return_value=_FakeReportContext(conn)):
+            payload = custom_reports.export_definition('cr_1', 'csv')
+        self.assertTrue(payload['content'].startswith(b'\xef\xbb\xbf'))
+        text = payload['content'].decode('utf-8-sig')
+        self.assertIn('主机名', text)
+        self.assertIn("'=EVIL()", text)
+        with self.assertRaisesMessage(ValueError, 'csv 或 json'):
+            custom_reports.export_definition('cr_1', 'pdf')
+
+    def test_routes_and_permissions(self):
+        self.assertEqual(reverse('netops-custom-report-list'), '/api/netops/custom-reports/')
+        self.assertEqual(
+            reverse('netops-custom-report-datasets'), '/api/netops/custom-reports/datasets/'
+        )
+        self.assertEqual(
+            reverse('netops-custom-report-run', kwargs={'pk': 'cr_1'}),
+            '/api/netops/custom-reports/cr_1/run/',
+        )
+        self.assertEqual(
+            reverse('netops-custom-report-export', kwargs={'pk': 'cr_1'}),
+            '/api/netops/custom-reports/cr_1/export/',
+        )
+        for action_name in ('list', 'retrieve', 'datasets', 'run', 'export'):
+            self.assertEqual(
+                CustomReportViewSet.rbac_permissions[action_name], 'netops.report.view',
+                action_name,
+            )
+        for action_name in ('create', 'update', 'partial_update', 'destroy'):
+            self.assertEqual(
+                CustomReportViewSet.rbac_permissions[action_name], 'netops.report.manage',
+                action_name,
+            )

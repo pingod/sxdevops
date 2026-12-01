@@ -9,7 +9,7 @@ from rest_framework.response import Response
 from netops.core.audit import mirror_event
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
-from . import exports, services, subscriptions
+from . import custom_reports, exports, services, subscriptions
 
 
 def _run(function, *args, **kwargs):
@@ -47,6 +47,104 @@ class ReportsViewSet(NetopsServiceViewSet):
         time_range = request.query_params.get('range') or '7d'
         fmt = request.query_params.get('format') or 'csv'
         payload = _run(exports.build_export, time_range, fmt)
+        response = HttpResponse(payload['content'], content_type=payload['content_type'])
+        response['Content-Disposition'] = f'attachment; filename="{payload["filename"]}"'
+        response['Cache-Control'] = 'no-store'
+        response['X-Content-Type-Options'] = 'nosniff'
+        return response
+
+
+class CustomReportViewSet(NetopsServiceViewSet):
+    """自定义报表：数据集目录、定义 CRUD、运行取数与导出。"""
+
+    netops_module = 'reporting'
+    rbac_permissions = {
+        'list': 'netops.report.view',
+        'retrieve': 'netops.report.view',
+        'datasets': 'netops.report.view',
+        'run': 'netops.report.view',
+        'export': 'netops.report.view',
+        'create': 'netops.report.manage',
+        'update': 'netops.report.manage',
+        'partial_update': 'netops.report.manage',
+        'destroy': 'netops.report.manage',
+    }
+
+    def list(self, request):
+        return Response(_run(custom_reports.list_definitions))
+
+    def retrieve(self, request, pk=None):
+        return Response(_run(custom_reports.get_definition, pk))
+
+    def create(self, request):
+        payload = _run(
+            custom_reports.create_definition,
+            request.data or {},
+            owner_id=request.user.get_username(),
+        )
+        mirror_event(
+            request=request,
+            action='report.custom.create',
+            title=f'新建自定义报表 {payload.get("name")}',
+            summary=f'数据集 {payload.get("dataset_label")} / {len(payload.get("columns") or [])} 列',
+            severity='info',
+            resource_type='netops_custom_report',
+            resource_id=str(payload.get('id') or ''),
+        )
+        return Response(payload, status=http_status.HTTP_201_CREATED)
+
+    def update(self, request, pk=None):
+        payload = _run(custom_reports.update_definition, pk, request.data or {})
+        mirror_event(
+            request=request,
+            action='report.custom.update',
+            title=f'更新自定义报表 {payload.get("name")}',
+            summary=f'数据集 {payload.get("dataset_label")}',
+            severity='info',
+            resource_type='netops_custom_report',
+            resource_id=str(payload.get('id') or ''),
+        )
+        return Response(payload)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    def destroy(self, request, pk=None):
+        payload = _run(custom_reports.delete_definition, pk)
+        mirror_event(
+            request=request,
+            action='report.custom.delete',
+            title='删除自定义报表',
+            summary=str(pk),
+            severity='warning',
+            resource_type='netops_custom_report',
+            resource_id=str(pk),
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['get'])
+    def datasets(self, request):
+        return Response(_run(custom_reports.catalog))
+
+    @action(detail=True, methods=['post'])
+    def run(self, request):
+        payload = _run(custom_reports.run_definition, pk)
+        mirror_event(
+            request=request,
+            action='report.custom.run',
+            title=f'运行自定义报表 {payload["definition"].get("name")}',
+            summary=f'{payload.get("total", 0)} 行'
+                    f'{"（已截断）" if payload.get("truncated") else ""}',
+            severity='info',
+            resource_type='netops_custom_report',
+            resource_id=str(pk),
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['get'])
+    def export(self, request, pk=None):
+        fmt = request.query_params.get('format') or 'csv'
+        payload = _run(custom_reports.export_definition, pk, fmt)
         response = HttpResponse(payload['content'], content_type=payload['content_type'])
         response['Content-Disposition'] = f'attachment; filename="{payload["filename"]}"'
         response['Cache-Control'] = 'no-store'

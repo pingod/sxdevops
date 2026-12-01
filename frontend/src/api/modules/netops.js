@@ -568,6 +568,13 @@ export const listPamAssets = (params = {}) => request.get('/netops/pam/assets/',
 // ── Wave 8 运行报表 ──
 export const getReportsDashboard = (params = {}) => request.get('/netops/reports/dashboard/', { params })
 export const exportReports = (params = {}) => request.get('/netops/reports/export/', { params, responseType: 'blob' })
+export const listCustomReports = () => request.get('/netops/custom-reports/')
+export const getCustomReportDatasets = () => request.get('/netops/custom-reports/datasets/')
+export const createCustomReport = (data) => request.post('/netops/custom-reports/', data)
+export const updateCustomReport = (id, data) => request.put(`/netops/custom-reports/${id}/`, data)
+export const deleteCustomReport = (id) => request.delete(`/netops/custom-reports/${id}/`)
+export const runCustomReport = (id) => request.post(`/netops/custom-reports/${id}/run/`)
+export const exportCustomReport = (id, params = {}) => request.get(`/netops/custom-reports/${id}/export/`, { params, responseType: 'blob' })
 export const listReportSubscriptions = () => request.get('/netops/report-subscriptions/')
 export const getReportSubscription = (id) => request.get(`/netops/report-subscriptions/${id}/`)
 export const createReportSubscription = (data) => request.post('/netops/report-subscriptions/', data)

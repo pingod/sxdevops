@@ -180,6 +180,113 @@
       </el-table>
     </div>
 
+    <div class="workbench-card release-content-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
+          <span class="toolbar-title">自定义报表</span>
+          <span class="toolbar-desc">选择数据集、列与筛选条件后保存，可随时运行并导出 CSV/JSON；单次最多返回 5000 行。</span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-button :loading="custom.loading" @click="loadCustomReports">刷新</el-button>
+          <el-button v-if="canManage" type="primary" @click="openCustomDialog()">
+            <el-icon><Plus /></el-icon>
+            新建报表
+          </el-button>
+        </div>
+      </div>
+      <el-table v-loading="custom.loading" :data="custom.items" size="small" empty-text="尚未创建自定义报表">
+        <el-table-column label="报表" min-width="220">
+          <template #default="{ row }">
+            <div class="netops-device-cell">
+              <span class="netops-device-name">{{ row.name }}</span>
+              <span class="netops-device-sub">{{ row.description || '未填写说明' }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column prop="dataset_label" label="数据集" width="120" />
+        <el-table-column label="列" width="90">
+          <template #default="{ row }">{{ (row.columns || []).length }} 列</template>
+        </el-table-column>
+        <el-table-column label="更新" min-width="160">
+          <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="270" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="runCustomReportRow(row)">运行</el-button>
+            <el-button link type="primary" size="small" @click="exportCustomReportRow(row)">导出</el-button>
+            <el-button v-if="canManage" link type="primary" size="small" @click="openCustomDialog(row)">编辑</el-button>
+            <el-button v-if="canManage" link type="danger" size="small" @click="removeCustomReport(row)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+
+    <el-dialog v-model="customDialog.visible" :title="customDialog.id ? '编辑自定义报表' : '新建自定义报表'" width="760px">
+      <el-form label-width="96px">
+        <el-form-item label="名称" required>
+          <el-input v-model="customDialog.name" maxlength="80" placeholder="例如 核心设备 CPU 清单" />
+        </el-form-item>
+        <el-form-item label="说明">
+          <el-input v-model="customDialog.description" maxlength="200" placeholder="可选" />
+        </el-form-item>
+        <el-form-item label="数据集">
+          <el-select v-model="customDialog.dataset" style="width: 220px" @change="onCustomDatasetChange">
+            <el-option v-for="item in custom.datasets" :key="item.key" :label="item.label" :value="item.key" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="列">
+          <el-checkbox-group v-model="customDialog.columns">
+            <el-checkbox v-for="column in customColumns" :key="column.key" :value="column.key">
+              {{ column.label }}
+            </el-checkbox>
+          </el-checkbox-group>
+        </el-form-item>
+        <el-form-item v-for="filter in customFilters" :key="filter.key" :label="filter.label">
+          <el-select v-if="filter.type === 'enum'" v-model="customDialog.filters[filter.key]" clearable style="width: 220px">
+            <el-option v-for="option in filter.options" :key="option" :label="option" :value="option" />
+          </el-select>
+          <el-input-number
+            v-else-if="filter.type === 'number'"
+            v-model="customDialog.filters[filter.key]"
+            :min="filter.min || 1"
+            :max="filter.max || 365"
+          />
+          <el-input
+            v-else
+            v-model="customDialog.filters[filter.key]"
+            :placeholder="filter.placeholder || ''"
+            style="width: 280px"
+          />
+        </el-form-item>
+        <el-form-item label="共享">
+          <el-switch v-model="customDialog.shared" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="customDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="customDialog.saving" @click="saveCustomReport">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="customRun.visible" :title="`运行结果 · ${customRun.name}`" width="78%" top="6vh">
+      <div class="netops-report-runs">
+        <div class="netops-device-sub">
+          {{ customRun.total }} 行{{ customRun.truncated ? '（已达到 5000 行上限）' : '' }}
+          · {{ formatTime(customRun.generated_at) }}
+        </div>
+        <el-table :data="customRun.items" size="small" max-height="440">
+          <el-table-column
+            v-for="column in customRun.columns"
+            :key="column.key"
+            :prop="column.key"
+            :label="column.label"
+            min-width="140"
+          />
+          <template #empty><el-empty description="没有符合条件的记录" :image-size="70" /></template>
+        </el-table>
+      </div>
+    </el-dialog>
+
     <el-dialog v-model="subscriptionDialog.visible" :title="subscriptionDialog.id ? '编辑报表订阅' : '新建报表订阅'" width="620px">
       <el-form label-width="110px">
         <el-form-item label="名称" required>
@@ -306,15 +413,22 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'v
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { DataAnalysis, Download, Plus, RefreshRight } from '@element-plus/icons-vue'
 import {
+  createCustomReport,
   createReportSubscription,
+  deleteCustomReport,
   deleteReportSubscription,
+  exportCustomReport,
   exportReports,
+  getCustomReportDatasets,
   getReportsDashboard,
+  listCustomReports,
   listReportSubscriptionRuns,
   listReportSubscriptions,
   retryReportSubscriptionRun,
+  runCustomReport,
   runReportSubscription,
   searchReportRecipients,
+  updateCustomReport,
   updateReportSubscription,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
@@ -373,6 +487,33 @@ const runsDrawer = reactive({
   name: '',
   items: [],
 })
+
+const custom = reactive({ loading: false, items: [], datasets: [] })
+const customDialog = reactive({
+  visible: false,
+  saving: false,
+  id: '',
+  name: '',
+  description: '',
+  dataset: 'devices',
+  columns: [],
+  filters: {},
+  shared: false,
+})
+const customRun = reactive({
+  visible: false,
+  name: '',
+  columns: [],
+  items: [],
+  total: 0,
+  truncated: false,
+  generated_at: '',
+})
+const activeDataset = computed(
+  () => custom.datasets.find((item) => item.key === customDialog.dataset) || null,
+)
+const customColumns = computed(() => activeDataset.value?.columns || [])
+const customFilters = computed(() => activeDataset.value?.filters || [])
 
 const trendIncidents = computed(() => dashboard.incident_trend.reduce((total, item) => total + (Number(item.incidents) || 0), 0))
 
@@ -666,6 +807,153 @@ async function retryRun(row) {
   }
 }
 
+function applyCustomDataset(key) {
+  const dataset = custom.datasets.find((item) => item.key === key)
+  if (!dataset) return
+  customDialog.columns = [...(dataset.default_columns || [])]
+  const filters = {}
+  for (const filter of dataset.filters || []) {
+    if (filter.type === 'number') {
+      filters[filter.key] = Number(filter.default ?? filter.min ?? 1)
+    } else {
+      filters[filter.key] = ''
+    }
+  }
+  customDialog.filters = filters
+}
+
+function onCustomDatasetChange(key) {
+  applyCustomDataset(key)
+}
+
+function openCustomDialog(row) {
+  customDialog.visible = true
+  customDialog.saving = false
+  if (row) {
+    customDialog.id = row.id
+    customDialog.name = row.name
+    customDialog.description = row.description || ''
+    customDialog.dataset = row.dataset
+    customDialog.columns = [...(row.columns || [])]
+    customDialog.filters = { ...(row.filters || {}) }
+    customDialog.shared = Boolean(row.shared)
+    return
+  }
+  customDialog.id = ''
+  customDialog.name = ''
+  customDialog.description = ''
+  customDialog.dataset = 'devices'
+  customDialog.shared = false
+  applyCustomDataset('devices')
+}
+
+async function saveCustomReport() {
+  if (!customDialog.name.trim()) {
+    ElMessage.warning('请填写报表名称')
+    return
+  }
+  if (!customDialog.columns.length) {
+    ElMessage.warning('请至少选择一列')
+    return
+  }
+  const filters = {}
+  for (const [key, value] of Object.entries(customDialog.filters || {})) {
+    if (value !== '' && value !== null && value !== undefined) filters[key] = value
+  }
+  const payload = {
+    name: customDialog.name.trim(),
+    description: customDialog.description.trim(),
+    dataset: customDialog.dataset,
+    columns: [...customDialog.columns],
+    filters,
+    shared: customDialog.shared,
+  }
+  customDialog.saving = true
+  try {
+    if (customDialog.id) {
+      await updateCustomReport(customDialog.id, payload)
+    } else {
+      await createCustomReport(payload)
+    }
+    ElMessage.success(customDialog.id ? '报表已更新' : '报表已创建')
+    customDialog.visible = false
+    await loadCustomReports()
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '保存自定义报表失败')
+  } finally {
+    customDialog.saving = false
+  }
+}
+
+async function runCustomReportRow(row) {
+  try {
+    const payload = await runCustomReport(row.id)
+    Object.assign(customRun, {
+      visible: true,
+      name: payload?.definition?.name || row.name,
+      columns: payload?.columns || [],
+      items: payload?.items || [],
+      total: payload?.total || 0,
+      truncated: Boolean(payload?.truncated),
+      generated_at: payload?.generated_at || '',
+    })
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '运行自定义报表失败')
+  }
+}
+
+async function exportCustomReportRow(row) {
+  try {
+    const blob = await exportCustomReport(row.id, { format: 'csv' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `custom-report-${row.id}.csv`
+    link.click()
+    URL.revokeObjectURL(url)
+    ElMessage.success('导出已开始')
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '导出自定义报表失败')
+  }
+}
+
+async function removeCustomReport(row) {
+  try {
+    await ElMessageBox.confirm(`确认删除自定义报表「${row.name}」？`, '删除报表', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteCustomReport(row.id)
+    ElMessage.success('报表已删除')
+    await loadCustomReports()
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '删除自定义报表失败')
+  }
+}
+
+async function loadCustomReports() {
+  custom.loading = true
+  try {
+    const data = await listCustomReports()
+    custom.items = data?.items || []
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '加载自定义报表失败')
+  } finally {
+    custom.loading = false
+  }
+}
+
+async function loadCustomDatasets() {
+  try {
+    const data = await getCustomReportDatasets()
+    custom.datasets = data?.datasets || []
+  } catch (error) {
+    custom.datasets = []
+    ElMessage.error(error?.response?.data?.detail || '加载报表数据集失败')
+  }
+}
+
 onMounted(() => {
   if (trendRef.value) {
     chart = echarts.init(trendRef.value)
@@ -673,6 +961,8 @@ onMounted(() => {
   window.addEventListener('resize', handleResize)
   load()
   loadSubscriptions()
+  loadCustomReports()
+  loadCustomDatasets()
 })
 
 onBeforeUnmount(() => {
