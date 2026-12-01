@@ -31,8 +31,8 @@
     <div class="workbench-card release-content-card">
       <div class="section-toolbar">
         <div class="toolbar-head">
-          <span class="toolbar-title">知识库治理</span>
-          <span class="toolbar-desc">浏览文档与分块、维护目录树；首期只做治理，不触发解析与向量化。</span>
+          <span class="toolbar-title">知识库与 AI 中心</span>
+          <span class="toolbar-desc">文档治理、智能问答、诊断案例、模型配置与 UAT 验收；模型默认关闭，需显式启用。</span>
         </div>
         <div class="workbench-card-actions">
           <el-button :loading="loading.stats && loading.documents" @click="refreshAll">
@@ -56,6 +56,8 @@
             :disabled="!selectedDocuments.length"
             @click="batchDeleteDocuments"
           >批量删除{{ selectedDocuments.length ? `（${selectedDocuments.length}）` : '' }}</el-button>
+          <el-button v-if="canManage && activeTab === 'diagnostic'" type="primary" @click="openCreateDiagnostic">新建案例</el-button>
+          <el-button v-if="canManage && activeTab === 'assistant'" :loading="loading.assistant" @click="loadAssistantContext">刷新模型状态</el-button>
         </div>
       </div>
 
@@ -359,6 +361,14 @@
           </div>
         </el-tab-pane>
       <el-tab-pane v-if="canManage" label="智能问答" name="assistant">
+          <el-alert
+            v-if="assistantStatus.message"
+            class="netops-ai-alert"
+            :title="assistantStatus.message"
+            :type="assistantStatus.ready ? 'success' : 'warning'"
+            :closable="false"
+            show-icon
+          />
           <div class="netops-chat-layout">
             <div class="netops-chat-list" v-loading="loading.conversations">
               <div class="netops-chat-list-head">
@@ -380,15 +390,83 @@
             </div>
 
             <div class="netops-chat-panel">
-              <div class="netops-chat-messages" v-loading="loading.messages">
-                <el-empty v-if="!chatMessages.length" description="选择或新建对话后开始提问" :image-size="80" />
-                <div v-for="(message, index) in chatMessages" :key="index" class="netops-chat-message" :class="`is-${message.role}`">
+              <div class="netops-chat-toolbar">
+                <span class="netops-device-sub">对话模型</span>
+                <el-select
+                  v-model="selectedModelId"
+                  clearable
+                  size="small"
+                  placeholder="默认模型（按配置路由）"
+                  style="width: 230px"
+                  @change="applyConversationModel"
+                >
+                  <el-option
+                    v-for="item in chatModels.items"
+                    :key="item.id"
+                    :label="`${item.display_name || item.name || item.model_code} · ${item.provider_name || item.provider_type}`"
+                    :value="item.id"
+                  />
+                </el-select>
+                <span class="netops-device-sub">模型默认关闭；无密钥时仅返回明确提示。</span>
+              </div>
+              <div ref="chatMessagesRef" class="netops-chat-messages" v-loading="loading.messages">
+                <el-empty v-if="!chatMessages.length && !streamState.active" description="选择或新建对话后开始提问" :image-size="80" />
+                <div v-for="(message, index) in chatMessages" :key="message.id || index" class="netops-chat-message" :class="`is-${message.role}`">
                   <div class="netops-chat-role">{{ message.role === 'assistant' ? '助手' : '我' }}</div>
                   <div class="netops-chat-content">{{ message.content }}</div>
                   <div v-if="message.citations?.length" class="netops-tag-row">
                     <el-tag v-for="(cite, citeIndex) in message.citations" :key="citeIndex" size="small" effect="plain">
                       {{ cite.document_name || cite.name || cite.source || '引用' }}
                     </el-tag>
+                  </div>
+                  <div v-if="message.role === 'assistant' && message.id" class="netops-chat-message-actions">
+                    <el-tag v-if="feedbackMap[message.id]" size="small" :type="feedbackMap[message.id].rating === 'positive' ? 'success' : 'danger'" effect="plain">
+                      {{ feedbackMap[message.id].rating === 'positive' ? '已标记有用' : '已标记需改进' }}
+                    </el-tag>
+                    <el-button link type="success" size="small" @click="openFeedback(message, 'positive')">有用</el-button>
+                    <el-button link type="warning" size="small" @click="openFeedback(message, 'negative')">需改进</el-button>
+                    <el-button link type="primary" size="small" @click="openDiagnosticFromMessage(message)">转诊断案例</el-button>
+                  </div>
+                </div>
+                <div v-if="streamState.active || streamState.answer || streamState.error" class="netops-chat-message is-assistant">
+                  <div class="netops-chat-role">助手 · 流式</div>
+                  <div v-if="streamState.progress.length" class="netops-tag-row">
+                    <el-tag v-for="step in streamState.progress" :key="step.id" size="small" effect="plain" :type="step.status === 'error' ? 'danger' : 'info'">
+                      {{ step.label }} · {{ step.status }}
+                    </el-tag>
+                  </div>
+                  <div class="netops-chat-content">{{ streamState.answer || (streamState.error ? '' : '正在生成…') }}</div>
+                  <el-alert v-if="streamState.error" :title="streamState.error" type="error" :closable="false" show-icon />
+                  <div v-if="streamState.citations.length" class="netops-tag-row">
+                    <el-tag v-for="(cite, citeIndex) in streamState.citations" :key="citeIndex" size="small" effect="plain">
+                      {{ cite.document_name || cite.name || cite.source || '引用' }}
+                    </el-tag>
+                  </div>
+                </div>
+                <div v-if="pendingClarification" class="netops-clarification-card">
+                  <div class="netops-clarification-title">需要补充信息</div>
+                  <div class="netops-device-sub">{{ pendingClarification.question || '请补充以下信息后继续。' }}</div>
+                  <div v-if="pendingClarification.options?.length" class="netops-tag-row">
+                    <el-button
+                      v-for="option in pendingClarification.options"
+                      :key="`${option.field}-${option.value}`"
+                      size="small"
+                      plain
+                      @click="answerClarification(option.field, option.value)"
+                    >{{ option.label || option.value }}</el-button>
+                  </div>
+                  <div v-if="clarificationFields.length" class="netops-clarification-fields">
+                    <el-input
+                      v-for="field in clarificationFields"
+                      :key="field"
+                      v-model="clarificationValues[field]"
+                      size="small"
+                      :placeholder="field"
+                    />
+                  </div>
+                  <div class="netops-chat-actions">
+                    <el-button size="small" @click="cancelClarification">取消引导</el-button>
+                    <el-button type="primary" size="small" :disabled="!clarificationHasValue" @click="submitClarification">提交补充</el-button>
                   </div>
                 </div>
               </div>
@@ -399,14 +477,208 @@
                   :rows="3"
                   maxlength="8000"
                   placeholder="描述问题，例如：S5735 如何查看接口光模块信息？"
+                  @keydown.enter.exact.prevent="sendChat"
                 />
                 <div class="netops-chat-actions">
-                  <span class="netops-device-sub">Enter 发送；未配置对话模型时由引擎返回本地降级结果。</span>
-                  <el-button type="primary" :loading="sending" :disabled="!chatMessage.trim()" @click="sendChat">发送</el-button>
+                  <span class="netops-device-sub">Enter 发送；Shift+Enter 换行。流式回答会实时写入对话记录。</span>
+                  <div class="netops-tag-row">
+                    <el-button v-if="sending" size="small" @click="stopStreaming">停止</el-button>
+                    <el-button type="primary" :loading="sending" :disabled="!chatMessage.trim() || sending" @click="sendChat">发送</el-button>
+                  </div>
                 </div>
               </div>
             </div>
           </div>
+        </el-tab-pane>
+
+        <el-tab-pane label="诊断案例" name="diagnostic">
+          <div class="netops-diagnostic-stats">
+            <div class="netops-diagnostic-stat" v-for="item in diagnosticStatusCards" :key="item.value">
+              <span class="stat-value">{{ diagnosticCases.counts[item.value] || 0 }}</span>
+              <span class="stat-label">{{ item.label }}</span>
+            </div>
+          </div>
+          <div class="netops-toolbar">
+            <el-select v-model="diagnosticStatus" style="width: 150px" @change="loadDiagnosticCases">
+              <el-option label="全部状态" value="all" />
+              <el-option v-for="item in diagnosticStatusCards" :key="item.value" :label="item.label" :value="item.value" />
+            </el-select>
+            <el-input v-model="diagnosticSearch" clearable placeholder="搜索标题 / 现象 / 编号" style="width: 240px" @keyup.enter="loadDiagnosticCases" />
+            <el-button :loading="loading.diagnostic" @click="loadDiagnosticCases">查询</el-button>
+          </div>
+          <el-table v-loading="loading.diagnostic" :data="diagnosticCases.items" size="small" empty-text="暂无诊断案例">
+            <el-table-column prop="title" label="案例" min-width="200">
+              <template #default="{ row }">
+                <span class="netops-device-name">{{ row.title }}</span>
+                <span class="netops-device-sub">{{ row.id }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="symptom" label="现象" min-width="220" show-overflow-tooltip />
+            <el-table-column label="状态" width="110">
+              <template #default="{ row }">
+                <el-tag size="small" :type="diagnosticStatusType(row.status)">{{ diagnosticStatusLabel(row.status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="conversation_id" label="关联对话" width="180" show-overflow-tooltip />
+            <el-table-column label="更新时间" width="170">
+              <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
+            </el-table-column>
+            <el-table-column label="流转" width="250" fixed="right">
+              <template #default="{ row }">
+                <el-button
+                  v-for="next in diagnosticTransitions(row.status)"
+                  :key="next.value"
+                  link
+                  type="primary"
+                  size="small"
+                  @click="transitionDiagnostic(row, next.value)"
+                >{{ next.label }}</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <div class="netops-knowledge-pager">
+            <span class="netops-device-sub">共 {{ diagnosticCases.total }} 个案例</span>
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane v-if="canManage" label="模型配置" name="modelConfig">
+          <el-alert
+            v-if="assistantStatus.message"
+            class="netops-ai-alert"
+            :title="assistantStatus.message"
+            :type="assistantStatus.ready ? 'success' : 'warning'"
+            :closable="false"
+            show-icon
+          />
+          <div class="netops-ai-config-grid">
+            <div class="netops-ai-config-card">
+              <div class="netops-ai-config-head">
+                <div>
+                  <div class="toolbar-title">Provider</div>
+                  <span class="netops-device-sub">新建 Provider 默认关闭，完成安全评估后才能启用。</span>
+                </div>
+                <el-button type="primary" size="small" @click="openProviderDialog()">新增 Provider</el-button>
+              </div>
+              <el-table v-loading="loading.providers" :data="providers.items" size="small" empty-text="尚未配置 Provider">
+                <el-table-column label="名称" min-width="150">
+                  <template #default="{ row }">
+                    <span class="netops-device-name">{{ row.name }}</span>
+                    <span class="netops-device-sub">{{ row.provider_type }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="状态" width="140">
+                  <template #default="{ row }">
+                    <el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '已启用' : '默认关闭' }}</el-tag>
+                    <el-tag size="small" :type="row.has_api_key ? 'success' : 'warning'" effect="plain">{{ row.has_api_key ? '已配置密钥' : '无密钥' }}</el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="安全评估" width="130">
+                  <template #default="{ row }">
+                    <el-tag size="small" :type="row.security?.complete ? 'success' : 'warning'">
+                      {{ row.security?.complete ? '已完成' : '待补充' }}
+                    </el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="操作" width="240" fixed="right">
+                  <template #default="{ row }">
+                    <el-button link type="primary" size="small" @click="openProviderDialog(row)">编辑</el-button>
+                    <el-button link type="primary" size="small" @click="openSecurityDialog(row)">安全评估</el-button>
+                    <el-button link :type="row.enabled ? 'warning' : 'success'" size="small" @click="toggleProvider(row)">{{ row.enabled ? '停用' : '启用' }}</el-button>
+                    <el-button link type="danger" size="small" @click="removeProvider(row)">删除</el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </div>
+            <div class="netops-ai-config-card">
+              <div class="netops-ai-config-head">
+                <div>
+                  <div class="toolbar-title">模型</div>
+                  <span class="netops-device-sub">新模型默认关闭；启用后可被对话选择或在安全评估后设为默认。</span>
+                </div>
+                <el-button type="primary" size="small" :disabled="!providers.items.length" @click="openModelDialog()">新增模型</el-button>
+              </div>
+              <el-table v-loading="loading.aiModels" :data="aiModels.items" size="small" empty-text="尚未配置模型">
+                <el-table-column label="模型" min-width="170">
+                  <template #default="{ row }">
+                    <span class="netops-device-name">{{ row.display_name || row.name || row.model_code }}</span>
+                    <span class="netops-device-sub">{{ row.model_code }} · {{ row.model_type }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="provider_name" label="Provider" width="150" show-overflow-tooltip />
+                <el-table-column label="状态" width="160">
+                  <template #default="{ row }">
+                    <el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '已启用' : '默认关闭' }}</el-tag>
+                    <el-tag v-if="row.is_default" size="small" type="warning" effect="plain">默认</el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="操作" width="250" fixed="right">
+                  <template #default="{ row }">
+                    <el-button link type="primary" size="small" @click="openModelDialog(row)">编辑</el-button>
+                    <el-button link :type="row.enabled ? 'warning' : 'success'" size="small" @click="toggleModel(row)">{{ row.enabled ? '停用' : '启用' }}</el-button>
+                    <el-button link type="primary" size="small" :disabled="!row.enabled || row.is_default" @click="makeDefaultModel(row)">设为默认</el-button>
+                    <el-button link type="danger" size="small" @click="removeAiModel(row)">删除</el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </div>
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane label="UAT 验收" name="uat">
+          <div class="netops-diagnostic-stats">
+            <div class="netops-diagnostic-stat">
+              <span class="stat-value">{{ uat.summary?.approved || 0 }}</span>
+              <span class="stat-label">已通过</span>
+            </div>
+            <div class="netops-diagnostic-stat">
+              <span class="stat-value">{{ uat.summary?.partial || 0 }}</span>
+              <span class="stat-label">部分通过</span>
+            </div>
+            <div class="netops-diagnostic-stat">
+              <span class="stat-value">{{ uat.summary?.rejected || 0 }}</span>
+              <span class="stat-label">未通过</span>
+            </div>
+            <div class="netops-diagnostic-stat">
+              <span class="stat-value">{{ uat.summary?.pending || 0 }}</span>
+              <span class="stat-label">待签署</span>
+            </div>
+          </div>
+          <div class="netops-toolbar">
+            <span class="netops-device-sub">{{ uat.campaign_label || '浏览器 UAT' }} · {{ uat.evidence_ref || '证据包' }}</span>
+            <el-select v-model="uatFilters.suite" clearable placeholder="套件" style="width: 130px" @change="loadUat">
+              <el-option v-for="item in uat.suites || []" :key="item.id" :label="item.label" :value="item.id" />
+            </el-select>
+            <el-select v-model="uatFilters.vendor" clearable placeholder="厂商" style="width: 130px" @change="loadUat">
+              <el-option v-for="item in uat.vendors || []" :key="item" :label="item" :value="item" />
+            </el-select>
+            <el-select v-model="uatFilters.status" style="width: 130px" @change="loadUat">
+              <el-option label="全部" value="all" />
+              <el-option label="待签署" value="pending" />
+              <el-option label="已通过" value="approved" />
+              <el-option label="部分通过" value="partial" />
+              <el-option label="未通过" value="rejected" />
+            </el-select>
+            <el-input v-model="uatFilters.search" clearable placeholder="搜索用例 / 范围" style="width: 220px" @keyup.enter="loadUat" />
+            <el-button :loading="loading.uat" @click="loadUat">查询</el-button>
+          </div>
+          <el-table v-loading="loading.uat" :data="uat.items" size="small" empty-text="暂无 UAT 用例">
+            <el-table-column prop="case_id" label="用例" width="160" />
+            <el-table-column prop="suite" label="套件" width="90" />
+            <el-table-column prop="vendor" label="厂商" width="100" />
+            <el-table-column prop="scope_summary" label="范围" min-width="220" show-overflow-tooltip />
+            <el-table-column prop="observed_status" label="观察结果" width="130" />
+            <el-table-column label="签署状态" width="110">
+              <template #default="{ row }">
+                <el-tag size="small" :type="uatStatusType(row.signoff_status)">{{ uatStatusLabel(row.signoff_status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="180" fixed="right">
+              <template #default="{ row }">
+                <el-button v-if="canManage" link type="primary" size="small" @click="openUatSign(row)">签署</el-button>
+                <el-button link type="primary" size="small" @click="openUatHistory(row)">历史</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
         </el-tab-pane>
       </el-tabs>
     </div>
@@ -636,6 +908,233 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="feedbackDialog.visible" title="回答反馈" width="520px">
+      <el-form label-width="90px">
+        <el-form-item label="评价">
+          <el-radio-group v-model="feedbackDialog.rating">
+            <el-radio value="positive">有用</el-radio>
+            <el-radio value="negative">需改进</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="原因">
+          <el-checkbox-group v-model="feedbackDialog.reasons">
+            <el-checkbox value="incorrect">内容不准确</el-checkbox>
+            <el-checkbox value="outdated">内容过时</el-checkbox>
+            <el-checkbox value="unsafe">安全风险</el-checkbox>
+            <el-checkbox value="unclear">表述不清</el-checkbox>
+            <el-checkbox value="missing_citation">缺少引用</el-checkbox>
+            <el-checkbox value="other">其他</el-checkbox>
+          </el-checkbox-group>
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="feedbackDialog.comment" type="textarea" :rows="3" maxlength="2000" show-word-limit placeholder="可补充具体问题；敏感凭据不会写入反馈。" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="feedbackDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="feedbackDialog.saving" @click="submitFeedback">提交反馈</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="diagnosisDialog.visible" :title="diagnosisDialog.id ? '编辑诊断案例' : '新建诊断案例'" width="560px">
+      <el-form label-width="90px">
+        <el-form-item label="标题" required>
+          <el-input v-model="diagnosisDialog.title" maxlength="200" placeholder="简要描述故障" />
+        </el-form-item>
+        <el-form-item label="现象">
+          <el-input v-model="diagnosisDialog.symptom" type="textarea" :rows="5" maxlength="8000" show-word-limit placeholder="记录可复核的现象、范围和已收集证据" />
+        </el-form-item>
+        <el-form-item label="关联对话">
+          <el-input v-model="diagnosisDialog.conversationId" disabled placeholder="可选" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="diagnosisDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="diagnosisDialog.saving" :disabled="!diagnosisDialog.title.trim()" @click="submitDiagnostic">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="providerDialog.visible" :title="providerDialog.id ? '编辑 Provider' : '新增 Provider'" width="560px">
+      <el-form label-width="110px">
+        <el-form-item label="名称" required>
+          <el-input v-model="providerDialog.name" maxlength="128" placeholder="例如 内网 Ollama" />
+        </el-form-item>
+        <el-form-item label="类型" required>
+          <el-select v-model="providerDialog.providerType" style="width: 100%">
+            <el-option v-for="item in providerTypes" :key="item" :label="item" :value="item" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="Base URL">
+          <el-input v-model="providerDialog.baseUrl" maxlength="500" placeholder="https://..." />
+        </el-form-item>
+        <el-form-item label="API Key">
+          <el-input v-model="providerDialog.apiKey" type="password" show-password maxlength="4096" :placeholder="providerDialog.id ? '留空表示不修改' : '可留空，稍后配置'" />
+        </el-form-item>
+        <el-form-item v-if="providerDialog.id" label="清除密钥">
+          <el-switch v-model="providerDialog.clearApiKey" />
+        </el-form-item>
+        <el-form-item label="超时（秒）">
+          <el-input-number v-model="providerDialog.timeout" :min="1" :max="600" />
+        </el-form-item>
+        <el-form-item label="最大重试">
+          <el-input-number v-model="providerDialog.maxRetries" :min="0" :max="10" />
+        </el-form-item>
+        <el-form-item v-if="providerDialog.id" label="启用">
+          <el-switch v-model="providerDialog.enabled" />
+          <span class="netops-device-sub">启用前必须完成安全评估（外部 Provider 还需 API Key）。</span>
+        </el-form-item>
+        <el-alert
+          v-else
+          type="info"
+          :closable="false"
+          show-icon
+          title="新建 Provider 默认关闭；请先保存，再完成安全评估并启用。"
+        />
+      </el-form>
+      <template #footer>
+        <el-button @click="providerDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="providerDialog.saving" :disabled="!providerDialog.name.trim()" @click="submitProvider">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="securityDialog.visible" title="Provider 安全评估" width="620px">
+      <el-form label-width="150px">
+        <el-form-item label="数据区域">
+          <el-select v-model="securityDialog.dataRegion" style="width: 100%">
+            <el-option label="未知（未完成）" value="unknown" />
+            <el-option label="中国境内" value="cn" />
+            <el-option label="全球" value="global" />
+            <el-option label="本地/内网" value="on_premise" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="允许数据级别">
+          <el-select v-model="securityDialog.classification" style="width: 100%">
+            <el-option label="PUBLIC" value="PUBLIC" />
+            <el-option label="INTERNAL" value="INTERNAL" />
+            <el-option label="CONFIDENTIAL" value="CONFIDENTIAL" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="确认不再训练">
+          <el-switch v-model="securityDialog.noTraining" />
+        </el-form-item>
+        <el-form-item label="保留天数">
+          <el-input-number v-model="securityDialog.retentionDays" :min="0" :max="3650" />
+        </el-form-item>
+        <el-form-item label="协议/评估编号">
+          <el-input v-model="securityDialog.agreementRef" maxlength="512" placeholder="例如 DPA-2026-001（不要填写密钥）" />
+        </el-form-item>
+        <el-form-item label="评估时间">
+          <el-input v-model="securityDialog.reviewedAt" maxlength="64" placeholder="ISO 时间，留空则使用当前时间" />
+        </el-form-item>
+        <el-form-item label="允许的端点">
+          <el-input v-model="securityDialog.endpointPatterns" type="textarea" :rows="2" placeholder="每行一个地址前缀；留空时使用 Base URL" />
+        </el-form-item>
+        <el-form-item label="紧急停用">
+          <el-switch v-model="securityDialog.killSwitch" />
+        </el-form-item>
+        <el-form-item label="原因/说明">
+          <el-input v-model="securityDialog.reasonCode" maxlength="128" placeholder="可选" />
+        </el-form-item>
+      </el-form>
+      <el-alert
+        type="warning"
+        :closable="false"
+        show-icon
+        title="安全评估是启用外部模型的前置条件；记录中不要写入真实密钥、账号或内网地址。"
+      />
+      <template #footer>
+        <el-button @click="securityDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="securityDialog.saving" @click="submitSecurity">保存评估</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="modelDialog.visible" :title="modelDialog.id ? '编辑模型' : '新增模型'" width="560px">
+      <el-form label-width="120px">
+        <el-form-item label="Provider" required>
+          <el-select v-model="modelDialog.providerId" style="width: 100%" :disabled="Boolean(modelDialog.id)">
+            <el-option v-for="item in providers.items" :key="item.id" :label="`${item.name} · ${item.provider_type}`" :value="item.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="展示名称">
+          <el-input v-model="modelDialog.displayName" maxlength="128" placeholder="例如 Qwen 2.5 72B" />
+        </el-form-item>
+        <el-form-item label="模型编码" required>
+          <el-input v-model="modelDialog.modelCode" maxlength="128" placeholder="例如 qwen2.5:72b" />
+        </el-form-item>
+        <el-form-item label="类型">
+          <el-select v-model="modelDialog.modelType" style="width: 100%">
+            <el-option label="对话（chat）" value="chat" />
+            <el-option label="向量化（embedding）" value="embedding" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="上下文长度">
+          <el-input-number v-model="modelDialog.contextLength" :min="1024" :max="2000000" :step="1024" />
+        </el-form-item>
+        <el-form-item label="最大输出">
+          <el-input-number v-model="modelDialog.maxOutputTokens" :min="1" :max="200000" />
+        </el-form-item>
+        <el-form-item label="优先级">
+          <el-input-number v-model="modelDialog.priority" :min="0" :max="1000" />
+        </el-form-item>
+        <el-form-item v-if="modelDialog.id" label="启用">
+          <el-switch v-model="modelDialog.enabled" />
+        </el-form-item>
+        <el-form-item v-if="modelDialog.id" label="设为默认">
+          <el-switch v-model="modelDialog.isDefault" />
+        </el-form-item>
+        <el-alert
+          v-if="!modelDialog.id"
+          type="info"
+          :closable="false"
+          show-icon
+          title="新模型默认关闭；Provider 完成安全评估后可显式启用。"
+        />
+      </el-form>
+      <template #footer>
+        <el-button @click="modelDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="modelDialog.saving" :disabled="!modelDialog.providerId || !modelDialog.modelCode.trim()" @click="submitAiModel">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="uatSignDialog.visible" title="UAT 用例签署" width="520px">
+      <el-form label-width="100px">
+        <el-form-item label="用例">
+          <span>{{ uatSignDialog.caseId }}</span>
+        </el-form-item>
+        <el-form-item label="结论">
+          <el-radio-group v-model="uatSignDialog.decision">
+            <el-radio value="approved">通过</el-radio>
+            <el-radio value="partial">部分通过</el-radio>
+            <el-radio value="rejected">未通过</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="uatSignDialog.comment" type="textarea" :rows="3" maxlength="4000" placeholder="部分通过或未通过时必须填写" />
+        </el-form-item>
+        <el-form-item label="证据引用">
+          <el-input v-model="uatSignDialog.evidenceRef" maxlength="1024" placeholder="可选，默认使用证据包路径" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="uatSignDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="uatSignDialog.saving" @click="submitUatSign">签署</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="uatHistoryDialog.visible" title="UAT 签署历史" width="720px">
+      <div class="netops-device-sub">用例 {{ uatHistoryDialog.caseId }}</div>
+      <el-table v-loading="uatHistoryDialog.loading" :data="uatHistoryDialog.items" size="small" empty-text="暂无签署记录">
+        <el-table-column label="变更" width="150">
+          <template #default="{ row }">{{ uatStatusLabel(row.previous_status) }} → {{ uatStatusLabel(row.new_status) }}</template>
+        </el-table-column>
+        <el-table-column prop="reviewer_name" label="签署人" width="130" />
+        <el-table-column prop="comment" label="备注" min-width="220" show-overflow-tooltip />
+        <el-table-column label="时间" width="170">
+          <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+        </el-table-column>
+      </el-table>
+    </el-dialog>
+
     <input ref="fileInputRef" type="file" accept=".zip,application/zip" hidden @change="onImportFile" />
   </div>
 </template>
@@ -650,7 +1149,6 @@ import {
   createKnowledgeDirectory,
   deleteKnowledgeDirectory,
   exportKnowledgeDocuments,
-  chatKnowledgeAssistant,
   createKnowledgeConversation,
   createKnowledgeCatalogModel,
   createKnowledgeSource,
@@ -659,6 +1157,27 @@ import {
   deleteKnowledgeSource,
   disableKnowledgeSource,
   getKnowledgeConversation,
+  getKnowledgeConversationFeedback,
+  submitKnowledgeConversationFeedback,
+  setKnowledgeConversationModel,
+  getKnowledgeAssistantStatus,
+  listKnowledgeAssistantModels,
+  streamKnowledgeAssistant,
+  createKnowledgeDiagnosticCase,
+  listKnowledgeDiagnosticCases,
+  updateKnowledgeDiagnosticCase,
+  listKnowledgeProviders,
+  createKnowledgeProvider,
+  updateKnowledgeProvider,
+  deleteKnowledgeProvider,
+  saveKnowledgeProviderSecurity,
+  listKnowledgeModels,
+  createKnowledgeModel,
+  updateKnowledgeModel,
+  deleteKnowledgeModel,
+  listKnowledgeUatCases,
+  signKnowledgeUatCase,
+  getKnowledgeUatHistory,
   listKnowledgeConversations,
   enableKnowledgeSource,
   getKnowledgeCatalog,
@@ -720,6 +1239,11 @@ const loading = reactive({
   alias: false,
   conversations: false,
   messages: false,
+  assistant: false,
+  diagnostic: false,
+  providers: false,
+  aiModels: false,
+  uat: false,
 })
 const reindexJob = reactive({ id: '', status: '', operation: '', processed: 0, total: 0, progress_percent: 0, errors: [] })
 let reindexTimer = null
@@ -743,6 +1267,69 @@ const activeConversationId = ref('')
 const chatMessages = ref([])
 const chatMessage = ref('')
 const sending = ref(false)
+const chatMessagesRef = ref(null)
+const assistantStatus = reactive({
+  enabled: false,
+  external_enabled: false,
+  ready: false,
+  chat_ready: false,
+  embedding_ready: false,
+  provider_total: 0,
+  provider_enabled: 0,
+  provider_keyed: 0,
+  security_evaluated: 0,
+  message: '',
+})
+const chatModels = reactive({ items: [], default_model_id: '' })
+const selectedModelId = ref('')
+const pendingClarification = ref(null)
+const clarificationValues = reactive({})
+const streamState = reactive({ active: false, answer: '', progress: [], citations: [], error: '' })
+let streamAbort = null
+const feedbackMap = reactive({})
+const feedbackDialog = reactive({
+  visible: false, saving: false, messageId: '', rating: 'positive', reasons: [], comment: '',
+})
+const diagnosisDialog = reactive({
+  visible: false, saving: false, id: '', title: '', symptom: '', conversationId: '',
+})
+const diagnosticCases = reactive({ items: [], total: 0, counts: {} })
+const diagnosticStatus = ref('all')
+const diagnosticSearch = ref('')
+const providerTypes = [
+  'deepseek', 'anthropic', 'openai', 'openai_compatible', 'qwen', 'azure_openai', 'ollama', 'local',
+]
+const providers = reactive({ items: [] })
+const aiModels = reactive({ items: [] })
+const providerDialog = reactive({
+  visible: false, saving: false, id: '', name: '', providerType: 'openai_compatible',
+  baseUrl: '', apiKey: '', clearApiKey: false, timeout: 30, maxRetries: 3, enabled: false,
+})
+const securityDialog = reactive({
+  visible: false, saving: false, id: '', providerName: '', dataRegion: 'unknown',
+  classification: 'PUBLIC', noTraining: false, retentionDays: null, agreementRef: '',
+  reviewedAt: '', endpointPatterns: '', killSwitch: false, reasonCode: '',
+})
+const modelDialog = reactive({
+  visible: false, saving: false, id: '', providerId: '', displayName: '', modelCode: '',
+  modelType: 'chat', contextLength: 131072, maxOutputTokens: 16384, priority: 10,
+  enabled: false, isDefault: false,
+})
+const uat = reactive({
+  items: [], total: 0, summary: {}, campaign_summary: {}, suites: [], vendors: [],
+  campaign_label: '', evidence_ref: '',
+})
+const uatFilters = reactive({ suite: '', vendor: '', status: 'all', search: '' })
+const uatSignDialog = reactive({ visible: false, saving: false, caseId: '', decision: 'approved', comment: '', evidenceRef: '' })
+const uatHistoryDialog = reactive({ visible: false, loading: false, caseId: '', items: [] })
+const diagnosticStatusCards = [
+  { value: 'open', label: '待处理' },
+  { value: 'investigating', label: '排查中' },
+  { value: 'resolved', label: '已解决' },
+  { value: 'archived', label: '已归档' },
+]
+const clarificationFields = computed(() => pendingClarification.value?.missing_fields || [])
+const clarificationHasValue = computed(() => Object.values(clarificationValues).some((value) => String(value || '').trim()))
 const sourceDialog = reactive({
   visible: false,
   saving: false,
@@ -1168,48 +1755,590 @@ async function loadConversations() {
   }
 }
 
+async function loadAssistantContext() {
+  loading.assistant = true
+  try {
+    const [statusData, modelData] = await Promise.all([
+      getKnowledgeAssistantStatus(),
+      listKnowledgeAssistantModels(),
+    ])
+    Object.assign(assistantStatus, statusData || {})
+    chatModels.items = Array.isArray(modelData?.items) ? modelData.items : []
+    chatModels.default_model_id = modelData?.default_model_id || ''
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    loading.assistant = false
+  }
+}
+
+async function loadConversationFeedback(conversationId) {
+  Object.keys(feedbackMap).forEach((key) => delete feedbackMap[key])
+  if (!conversationId) return
+  try {
+    const data = await getKnowledgeConversationFeedback(conversationId)
+    ;(data?.items || []).forEach((item) => {
+      feedbackMap[item.message_id] = item
+    })
+  } catch (error) {
+    // 反馈是辅助信息，加载失败不阻断对话
+  }
+}
+
 async function openConversation(row) {
   activeConversationId.value = row.id
   loading.messages = true
   try {
     const data = await getKnowledgeConversation(row.id)
     chatMessages.value = Array.isArray(data?.messages) ? data.messages : []
+    pendingClarification.value = data?.conversation?.pending_clarification || null
+    Object.keys(clarificationValues).forEach((key) => delete clarificationValues[key])
+    selectedModelId.value = data?.conversation?.selected_model_id || ''
+    await loadConversationFeedback(row.id)
   } catch (error) {
     chatMessages.value = []
+    pendingClarification.value = null
   } finally {
     loading.messages = false
+    scrollChatToBottom()
   }
 }
 
 async function newConversation() {
   try {
-    const data = await createKnowledgeConversation({})
+    const data = await createKnowledgeConversation(selectedModelId.value ? { model_id: selectedModelId.value } : {})
     activeConversationId.value = data?.id || ''
     chatMessages.value = []
+    pendingClarification.value = null
     await loadConversations()
   } catch (error) {
     // 错误提示由请求层统一处理
   }
 }
 
-async function sendChat() {
-  const message = chatMessage.value.trim()
-  if (!message || sending.value) return
+function scrollChatToBottom() {
+  window.setTimeout(() => {
+    const element = chatMessagesRef.value
+    if (element) element.scrollTop = element.scrollHeight
+  }, 0)
+}
+
+function upsertProgress(step) {
+  if (!step?.id) return
+  const index = streamState.progress.findIndex((item) => item.id === step.id)
+  if (index >= 0) streamState.progress.splice(index, 1, { ...streamState.progress[index], ...step })
+  else streamState.progress.push(step)
+}
+
+function handleStreamEvent({ event, data }) {
+  if (event === 'meta') {
+    if (Array.isArray(data?.citations)) streamState.citations = data.citations
+  } else if (event === 'token') {
+    streamState.answer += String(data?.content || '')
+    scrollChatToBottom()
+  } else if (event === 'citation') {
+    if (data?.citation) streamState.citations.push(data.citation)
+  } else if (event === 'progress') {
+    upsertProgress(data)
+  } else if (event === 'error') {
+    streamState.error = data?.message || '模型服务暂时不可用，请稍后重试。'
+  }
+}
+
+async function runStream(message, clarificationResponse = null, clearInput = true) {
+  if (!message || sending.value) return false
   if (!activeConversationId.value) await newConversation()
-  if (!activeConversationId.value) return
+  if (!activeConversationId.value) return false
   sending.value = true
+  streamAbort = new AbortController()
+  Object.assign(streamState, { active: true, answer: '', progress: [], citations: [], error: '' })
+  const payload = { message, conversation_id: activeConversationId.value }
+  if (selectedModelId.value) payload.model_id = selectedModelId.value
+  if (clarificationResponse) payload.clarification_response = clarificationResponse
+  let succeeded = false
   try {
-    await chatKnowledgeAssistant({
-      message,
-      conversation_id: activeConversationId.value,
+    await streamKnowledgeAssistant(payload, {
+      signal: streamAbort.signal,
+      onEvent: handleStreamEvent,
     })
-    chatMessage.value = ''
+    succeeded = true
+  } catch (error) {
+    if (error?.name !== 'AbortError') {
+      streamState.error = error?.message || '流式请求失败'
+      ElMessage.error(streamState.error)
+    }
+  } finally {
+    sending.value = false
+    streamState.active = false
+    streamAbort = null
+    if (clearInput) chatMessage.value = ''
+    if (succeeded && !streamState.error) pendingClarification.value = null
     await openConversation({ id: activeConversationId.value })
     await loadConversations()
+  }
+  return succeeded
+}
+
+async function sendChat() {
+  const message = chatMessage.value.trim()
+  if (!message) return
+  await runStream(message)
+}
+
+function stopStreaming() {
+  streamAbort?.abort()
+}
+
+async function applyConversationModel() {
+  if (!activeConversationId.value) return
+  try {
+    await setKnowledgeConversationModel(activeConversationId.value, {
+      model_id: selectedModelId.value || '',
+      locked: true,
+    })
+    ElMessage.success(selectedModelId.value ? '对话模型已切换' : '已恢复默认模型路由')
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  }
+}
+
+function clarificationMessage(values) {
+  const parts = Object.entries(values)
+    .filter(([, value]) => String(value || '').trim())
+    .map(([key, value]) => `${key}: ${String(value).trim()}`)
+  return `补充信息：${parts.join('；')}`
+}
+
+async function submitClarification(valuesOverride = null) {
+  const values = valuesOverride || { ...clarificationValues }
+  const clean = Object.fromEntries(
+    Object.entries(values).filter(([, value]) => String(value || '').trim())
+  )
+  if (!Object.keys(clean).length) {
+    ElMessage.warning('请至少填写一项补充信息')
+    return
+  }
+  await runStream(clarificationMessage(clean), { values: clean })
+}
+
+function answerClarification(field, value) {
+  clarificationValues[field] = value
+  submitClarification({ [field]: value })
+}
+
+async function cancelClarification() {
+  await runStream('取消本次补充', { action: 'cancel' })
+}
+
+function openFeedback(message, rating) {
+  feedbackDialog.visible = true
+  feedbackDialog.messageId = message.id
+  feedbackDialog.rating = rating
+  feedbackDialog.reasons = []
+  feedbackDialog.comment = ''
+}
+
+async function submitFeedback() {
+  if (!feedbackDialog.messageId) return
+  feedbackDialog.saving = true
+  try {
+    const payload = {
+      message_id: feedbackDialog.messageId,
+      rating: feedbackDialog.rating,
+      reasons: feedbackDialog.reasons,
+      comment: feedbackDialog.comment.trim(),
+    }
+    const data = await submitKnowledgeConversationFeedback(activeConversationId.value, payload)
+    feedbackMap[data.message_id] = data
+    feedbackDialog.visible = false
+    ElMessage.success('反馈已记录')
   } catch (error) {
     // 错误提示由请求层统一处理
   } finally {
-    sending.value = false
+    feedbackDialog.saving = false
+  }
+}
+
+function openCreateDiagnostic() {
+  Object.assign(diagnosisDialog, {
+    visible: true, saving: false, id: '', title: '', symptom: '',
+    conversationId: activeConversationId.value || '',
+  })
+}
+
+function openDiagnosticFromMessage(message) {
+  Object.assign(diagnosisDialog, {
+    visible: true,
+    saving: false,
+    id: '',
+    title: `对话诊断：${String(message.content || '').slice(0, 40)}`,
+    symptom: String(message.content || ''),
+    conversationId: activeConversationId.value || '',
+  })
+}
+
+async function submitDiagnostic() {
+  const title = diagnosisDialog.title.trim()
+  if (!title) return
+  diagnosisDialog.saving = true
+  try {
+    await createKnowledgeDiagnosticCase({
+      title,
+      symptom: diagnosisDialog.symptom,
+      conversation_id: diagnosisDialog.conversationId || undefined,
+    })
+    diagnosisDialog.visible = false
+    ElMessage.success('诊断案例已创建')
+    activeTab.value = 'diagnostic'
+    await loadDiagnosticCases()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    diagnosisDialog.saving = false
+  }
+}
+
+const diagnosticTransitionMap = {
+  open: [
+    { value: 'investigating', label: '开始排查' },
+    { value: 'resolved', label: '标记解决' },
+    { value: 'archived', label: '归档' },
+  ],
+  investigating: [
+    { value: 'resolved', label: '标记解决' },
+    { value: 'archived', label: '归档' },
+    { value: 'open', label: '退回待处理' },
+  ],
+  resolved: [
+    { value: 'archived', label: '归档' },
+    { value: 'investigating', label: '重新排查' },
+  ],
+  archived: [{ value: 'open', label: '重新打开' }],
+}
+
+function diagnosticTransitions(status) {
+  return diagnosticTransitionMap[status] || []
+}
+
+function diagnosticStatusLabel(status) {
+  return { open: '待处理', investigating: '排查中', resolved: '已解决', archived: '已归档' }[status] || status
+}
+
+function diagnosticStatusType(status) {
+  return { open: 'warning', investigating: 'primary', resolved: 'success', archived: 'info' }[status] || 'info'
+}
+
+async function transitionDiagnostic(row, status) {
+  try {
+    await updateKnowledgeDiagnosticCase(row.id, { status })
+    ElMessage.success('案例状态已更新')
+    await loadDiagnosticCases()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  }
+}
+
+async function loadDiagnosticCases() {
+  loading.diagnostic = true
+  try {
+    const data = await listKnowledgeDiagnosticCases({
+      status: diagnosticStatus.value,
+      search: diagnosticSearch.value.trim(),
+      page_size: 100,
+    })
+    diagnosticCases.items = Array.isArray(data?.items) ? data.items : []
+    diagnosticCases.total = Number(data?.total || 0)
+    diagnosticCases.counts = data?.counts || {}
+  } catch (error) {
+    diagnosticCases.items = []
+  } finally {
+    loading.diagnostic = false
+  }
+}
+
+async function loadModelConfig() {
+  await loadAssistantContext()
+  loading.providers = true
+  loading.aiModels = true
+  try {
+    const [providerData, modelData] = await Promise.all([
+      listKnowledgeProviders(),
+      listKnowledgeModels(),
+    ])
+    providers.items = Array.isArray(providerData?.items) ? providerData.items : []
+    aiModels.items = Array.isArray(modelData?.items) ? modelData.items : []
+  } catch (error) {
+    providers.items = []
+    aiModels.items = []
+  } finally {
+    loading.providers = false
+    loading.aiModels = false
+  }
+}
+
+function openProviderDialog(row = null) {
+  Object.assign(providerDialog, {
+    visible: true,
+    saving: false,
+    id: row?.id || '',
+    name: row?.name || '',
+    providerType: row?.provider_type || 'openai_compatible',
+    baseUrl: row?.base_url || '',
+    apiKey: '',
+    clearApiKey: false,
+    timeout: row?.timeout || 30,
+    maxRetries: row?.max_retries ?? 3,
+    enabled: Boolean(row?.enabled),
+  })
+}
+
+async function submitProvider() {
+  const payload = {
+    name: providerDialog.name.trim(),
+    provider_type: providerDialog.providerType,
+    base_url: providerDialog.baseUrl.trim() || null,
+    timeout: providerDialog.timeout,
+    max_retries: providerDialog.maxRetries,
+  }
+  if (providerDialog.apiKey) payload.api_key = providerDialog.apiKey
+  if (providerDialog.clearApiKey) payload.clear_api_key = true
+  if (providerDialog.id) payload.enabled = providerDialog.enabled
+  providerDialog.saving = true
+  try {
+    if (providerDialog.id) await updateKnowledgeProvider(providerDialog.id, payload)
+    else await createKnowledgeProvider(payload)
+    providerDialog.visible = false
+    providerDialog.apiKey = ''
+    ElMessage.success('Provider 已保存')
+    await loadModelConfig()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    providerDialog.saving = false
+  }
+}
+
+async function toggleProvider(row) {
+  try {
+    await updateKnowledgeProvider(row.id, { enabled: !row.enabled })
+    ElMessage.success(row.enabled ? 'Provider 已停用' : 'Provider 已启用')
+    await loadModelConfig()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  }
+}
+
+async function removeProvider(row) {
+  try {
+    await ElMessageBox.confirm(`确认删除 Provider「${row.name}」？`, '删除 Provider', { type: 'warning' })
+  } catch (error) {
+    return
+  }
+  try {
+    await deleteKnowledgeProvider(row.id)
+    ElMessage.success('Provider 已删除')
+    await loadModelConfig()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  }
+}
+
+function openSecurityDialog(row) {
+  const security = row.security || {}
+  Object.assign(securityDialog, {
+    visible: true,
+    saving: false,
+    id: row.id,
+    providerName: row.name,
+    dataRegion: security.data_region || 'unknown',
+    classification: security.allowed_data_classification || 'PUBLIC',
+    noTraining: Boolean(security.no_training_confirmed),
+    retentionDays: security.retention_days ?? null,
+    agreementRef: security.data_processing_agreement_ref || '',
+    reviewedAt: security.agreement_reviewed_at || '',
+    endpointPatterns: (security.approved_endpoint_patterns || []).join('\n'),
+    killSwitch: Boolean(security.kill_switch),
+    reasonCode: security.reason_code || '',
+  })
+}
+
+async function submitSecurity() {
+  securityDialog.saving = true
+  try {
+    const patterns = securityDialog.endpointPatterns
+      .split('\n')
+      .map((item) => item.trim())
+      .filter(Boolean)
+    await saveKnowledgeProviderSecurity(securityDialog.id, {
+      data_region: securityDialog.dataRegion,
+      allowed_data_classification: securityDialog.classification,
+      no_training_confirmed: securityDialog.noTraining,
+      retention_days: securityDialog.retentionDays,
+      data_processing_agreement_ref: securityDialog.agreementRef.trim(),
+      agreement_reviewed_at: securityDialog.reviewedAt.trim(),
+      approved_endpoint_patterns: patterns,
+      kill_switch: securityDialog.killSwitch,
+      reason_code: securityDialog.reasonCode.trim(),
+    })
+    securityDialog.visible = false
+    ElMessage.success('安全评估已记录')
+    await loadModelConfig()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    securityDialog.saving = false
+  }
+}
+
+function openModelDialog(row = null) {
+  Object.assign(modelDialog, {
+    visible: true,
+    saving: false,
+    id: row?.id || '',
+    providerId: row?.provider_id || providers.items[0]?.id || '',
+    displayName: row?.display_name || row?.name || '',
+    modelCode: row?.model_code || '',
+    modelType: row?.model_type || 'chat',
+    contextLength: row?.context_length || 131072,
+    maxOutputTokens: row?.max_output_tokens || 16384,
+    priority: row?.priority ?? 10,
+    enabled: Boolean(row?.enabled),
+    isDefault: Boolean(row?.is_default),
+  })
+}
+
+async function submitAiModel() {
+  const payload = {
+    provider_id: modelDialog.providerId,
+    display_name: modelDialog.displayName.trim() || undefined,
+    model_code: modelDialog.modelCode.trim(),
+    model_type: modelDialog.modelType,
+    context_length: modelDialog.contextLength,
+    max_output_tokens: modelDialog.maxOutputTokens,
+    priority: modelDialog.priority,
+  }
+  if (modelDialog.id) {
+    payload.enabled = modelDialog.enabled
+    payload.is_default = modelDialog.isDefault
+  }
+  modelDialog.saving = true
+  try {
+    if (modelDialog.id) await updateKnowledgeModel(modelDialog.id, payload)
+    else await createKnowledgeModel(payload)
+    modelDialog.visible = false
+    ElMessage.success('模型已保存')
+    await loadModelConfig()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    modelDialog.saving = false
+  }
+}
+
+async function toggleModel(row) {
+  try {
+    await updateKnowledgeModel(row.id, { enabled: !row.enabled })
+    ElMessage.success(row.enabled ? '模型已停用' : '模型已启用')
+    await loadModelConfig()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  }
+}
+
+async function makeDefaultModel(row) {
+  try {
+    await updateKnowledgeModel(row.id, { is_default: true, enabled: true })
+    ElMessage.success('已设为默认模型')
+    await loadModelConfig()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  }
+}
+
+async function removeAiModel(row) {
+  try {
+    await ElMessageBox.confirm(`确认删除模型「${row.display_name || row.model_code}」？`, '删除模型', { type: 'warning' })
+  } catch (error) {
+    return
+  }
+  try {
+    await deleteKnowledgeModel(row.id)
+    ElMessage.success('模型已删除')
+    await loadModelConfig()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  }
+}
+
+function uatStatusLabel(status) {
+  return { pending: '待签署', approved: '已通过', partial: '部分通过', rejected: '未通过' }[status] || status || '待签署'
+}
+
+function uatStatusType(status) {
+  return { approved: 'success', partial: 'warning', rejected: 'danger', pending: 'info' }[status] || 'info'
+}
+
+async function loadUat() {
+  loading.uat = true
+  try {
+    const data = await listKnowledgeUatCases({
+      suite: uatFilters.suite || undefined,
+      vendor: uatFilters.vendor || undefined,
+      status: uatFilters.status,
+      search: uatFilters.search.trim(),
+    })
+    uat.items = Array.isArray(data?.items) ? data.items : []
+    uat.total = Number(data?.total || 0)
+    uat.summary = data?.summary || {}
+    uat.campaign_summary = data?.campaign_summary || {}
+    uat.suites = data?.suites || []
+    uat.vendors = data?.vendors || []
+    uat.campaign_label = data?.campaign_label || ''
+    uat.evidence_ref = data?.evidence_ref || ''
+  } catch (error) {
+    uat.items = []
+  } finally {
+    loading.uat = false
+  }
+}
+
+function openUatSign(row) {
+  Object.assign(uatSignDialog, {
+    visible: true, saving: false, caseId: row.case_id,
+    decision: 'approved', comment: '', evidenceRef: row.evidence_ref || '',
+  })
+}
+
+async function submitUatSign() {
+  uatSignDialog.saving = true
+  try {
+    await signKnowledgeUatCase(uatSignDialog.caseId, {
+      decision: uatSignDialog.decision,
+      comment: uatSignDialog.comment.trim(),
+      evidence_ref: uatSignDialog.evidenceRef.trim(),
+    })
+    uatSignDialog.visible = false
+    ElMessage.success('UAT 用例已签署')
+    await loadUat()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    uatSignDialog.saving = false
+  }
+}
+
+async function openUatHistory(row) {
+  uatHistoryDialog.visible = true
+  uatHistoryDialog.caseId = row.case_id
+  uatHistoryDialog.items = []
+  uatHistoryDialog.loading = true
+  try {
+    const data = await getKnowledgeUatHistory(row.case_id)
+    uatHistoryDialog.items = Array.isArray(data) ? data : (data?.items || [])
+  } catch (error) {
+    uatHistoryDialog.items = []
+  } finally {
+    uatHistoryDialog.loading = false
   }
 }
 
@@ -1248,7 +2377,13 @@ function onTabChange() {
   if (activeTab.value === 'bases' && !bases.items.length) loadBases()
   if (activeTab.value === 'sources' && !sources.items.length) loadSources()
   if (activeTab.value === 'catalog' && !catalog.items.length) loadCatalog()
-  if (activeTab.value === 'assistant' && !conversations.items.length) loadConversations()
+  if (activeTab.value === 'assistant') {
+    if (!conversations.items.length) loadConversations()
+    loadAssistantContext()
+  }
+  if (activeTab.value === 'modelConfig') loadModelConfig()
+  if (activeTab.value === 'diagnostic') loadDiagnosticCases()
+  if (activeTab.value === 'uat') loadUat()
 }
 
 async function openDocument(row) {
@@ -1705,5 +2840,101 @@ onUnmounted(() => window.clearTimeout(reindexTimer))
   color: var(--el-text-color-regular);
   font-size: 12px;
   line-height: 1.5;
+}
+
+.netops-ai-alert {
+  margin-bottom: 12px;
+}
+
+.netops-chat-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+
+.netops-chat-message-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.netops-clarification-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--el-color-warning-light-5);
+  border-radius: 10px;
+  background: var(--el-color-warning-light-9);
+}
+
+.netops-clarification-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.netops-clarification-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px;
+}
+
+.netops-diagnostic-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.netops-diagnostic-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 10px;
+  background: var(--el-fill-color-lighter);
+}
+
+.netops-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.netops-ai-config-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+  gap: 16px;
+}
+
+.netops-ai-config-card {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 10px;
+}
+
+.netops-ai-config-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+@media (max-width: 900px) {
+  .netops-chat-layout,
+  .netops-ai-config-grid,
+  .netops-diagnostic-stats {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

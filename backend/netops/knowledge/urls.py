@@ -6,11 +6,15 @@ from .views import (
     KnowledgeBaseViewSet,
     KnowledgeCatalogViewSet,
     KnowledgeConversationViewSet,
+    KnowledgeDiagnosticCaseViewSet,
     KnowledgeDirectoryViewSet,
     KnowledgeDocumentViewSet,
+    KnowledgeModelViewSet,
     KnowledgeOverviewViewSet,
+    KnowledgeProviderViewSet,
     KnowledgeReindexJobViewSet,
     KnowledgeSourceViewSet,
+    KnowledgeUatViewSet,
 )
 
 router = DefaultRouter()
@@ -46,6 +50,24 @@ router.register(
 )
 router.register(
     'knowledge/assistant', KnowledgeAssistantViewSet, basename='netops-knowledge-assistant'
+)
+router.register(
+    'knowledge/diagnostic-cases',
+    KnowledgeDiagnosticCaseViewSet,
+    basename='netops-knowledge-diagnostic-case',
+)
+router.register(
+    'knowledge/providers',
+    KnowledgeProviderViewSet,
+    basename='netops-knowledge-provider',
+)
+router.register(
+    'knowledge/models',
+    KnowledgeModelViewSet,
+    basename='netops-knowledge-model',
+)
+router.register(
+    'knowledge/uat', KnowledgeUatViewSet, basename='netops-knowledge-uat'
 )
 
 urlpatterns = [*router.urls]

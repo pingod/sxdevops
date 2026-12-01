@@ -1,5 +1,7 @@
 """知识库与文档治理的单元测试（不访问 nexora 数据库）。"""
+import json
 import os
+from contextlib import contextmanager
 from unittest import mock
 
 from django.apps import apps as django_apps
@@ -10,15 +12,29 @@ from django.urls import reverse
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
-from netops.knowledge import assistant, catalog, services, sources
+from netops.knowledge import (
+    ai_config,
+    assistant,
+    catalog,
+    diagnostics,
+    services,
+    sources,
+    uat,
+)
 from netops.knowledge.urls import router
 from netops.knowledge.views import (
+    KnowledgeAssistantViewSet,
     KnowledgeBaseViewSet,
     KnowledgeCatalogViewSet,
+    KnowledgeConversationViewSet,
+    KnowledgeDiagnosticCaseViewSet,
     KnowledgeDirectoryViewSet,
     KnowledgeDocumentViewSet,
+    KnowledgeModelViewSet,
     KnowledgeOverviewViewSet,
+    KnowledgeProviderViewSet,
     KnowledgeReindexJobViewSet,
+    KnowledgeUatViewSet,
 )
 
 
@@ -37,6 +53,10 @@ class KnowledgeRouteTests(SimpleTestCase):
                 'knowledge/catalog',
                 'knowledge/conversations',
                 'knowledge/assistant',
+                'knowledge/diagnostic-cases',
+                'knowledge/providers',
+                'knowledge/models',
+                'knowledge/uat',
             },
         )
 
@@ -111,6 +131,54 @@ class KnowledgeRouteTests(SimpleTestCase):
         self.assertEqual(
             reverse('netops-knowledge-assistant-chat'),
             '/api/netops/knowledge/assistant/chat/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-assistant-status'),
+            '/api/netops/knowledge/assistant/status/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-assistant-models'),
+            '/api/netops/knowledge/assistant/models/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-assistant-stream'),
+            '/api/netops/knowledge/assistant/stream/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-conversation-feedback', args=['c-1']),
+            '/api/netops/knowledge/conversations/c-1/feedback/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-conversation-model', args=['c-1']),
+            '/api/netops/knowledge/conversations/c-1/model/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-diagnostic-case-list'),
+            '/api/netops/knowledge/diagnostic-cases/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-provider-list'),
+            '/api/netops/knowledge/providers/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-provider-security', args=['p-1']),
+            '/api/netops/knowledge/providers/p-1/security/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-model-list'),
+            '/api/netops/knowledge/models/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-uat-list'),
+            '/api/netops/knowledge/uat/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-uat-sign', args=['UAT-HUA-01']),
+            '/api/netops/knowledge/uat/UAT-HUA-01/sign/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-uat-history', args=['UAT-HUA-01']),
+            '/api/netops/knowledge/uat/UAT-HUA-01/history/',
         )
 
 
@@ -404,3 +472,353 @@ class KnowledgePayloadTests(SimpleTestCase):
             self.assertTrue(services._flag(value))
         for value in ('0', 'false', '', None, False):
             self.assertFalse(services._flag(value))
+
+class _Cursor:
+    def __init__(self, row=None, rows=None):
+        self._row = row
+        self._rows = rows or []
+
+    def fetchone(self):
+        return self._row
+
+    def fetchall(self):
+        return self._rows
+
+
+class _Conn:
+    def __init__(self, table=None):
+        self.table = table or {}
+        self.executed = []
+        self.commits = 0
+
+    def execute(self, sql, params=()):
+        self.executed.append((sql, params))
+        for needle, result in self.table.items():
+            if needle in sql:
+                return result
+        return _Cursor()
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        pass
+
+
+def _conn_context(conn):
+    @contextmanager
+    def _context():
+        yield conn
+
+    return _context
+
+
+class AiConfigPayloadTests(SimpleTestCase):
+    def test_provider_type_must_be_registered(self):
+        self.assertEqual(ai_config._provider_type('OpenAI-Compatible'), 'openai_compatible')
+        with self.assertRaisesMessage(ValueError, '不支持的 Provider 类型'):
+            ai_config._provider_type('not-a-provider')
+
+    def test_provider_url_and_tags_are_validated(self):
+        with self.assertRaisesMessage(ValueError, '仅支持 http'):
+            ai_config._url('ftp://example.invalid', 'base_url')
+        with self.assertRaisesMessage(ValueError, 'tags 必须是 JSON 对象'):
+            ai_config._tags(['x'])
+        self.assertEqual(ai_config._tags({'env': ' test '}), {'env': 'test'})
+
+    def test_security_snapshot_lists_missing_external_fields(self):
+        snapshot = ai_config.security_snapshot({
+            'id': 'p-1', 'provider_type': 'openai', 'data_region': 'unknown',
+            'allowed_data_classification': 'PUBLIC',
+        })
+        self.assertFalse(snapshot['complete'])
+        self.assertIn('data_region', snapshot['missing'])
+        self.assertIn('no_training_confirmed', snapshot['missing'])
+        self.assertIn('data_processing_agreement_ref', snapshot['missing'])
+        self.assertIn('approved_endpoint_patterns', snapshot['missing'])
+
+    def test_local_provider_security_can_complete_without_agreement(self):
+        snapshot = ai_config.security_snapshot({
+            'id': 'p-1', 'provider_type': 'local', 'data_region': 'on_premise',
+            'allowed_data_classification': 'INTERNAL',
+            'agreement_reviewed_at': '2026-12-01T00:00:00+00:00',
+        })
+        self.assertTrue(snapshot['complete'])
+        self.assertFalse(snapshot['external'])
+
+    def test_kill_switch_blocks_activation(self):
+        provider = {
+            'id': 'p-1', 'provider_type': 'local', 'data_region': 'on_premise',
+            'allowed_data_classification': 'INTERNAL',
+            'agreement_reviewed_at': '2026-12-01T00:00:00+00:00',
+            'has_api_key': False,
+        }
+        self.assertEqual(ai_config._activation_missing(provider, {'kill_switch': 1}), ['kill_switch'])
+
+    def test_create_provider_defaults_to_disabled(self):
+        conn = _Conn({'SELECT COUNT(*)': _Cursor(row={'total': 0})})
+        created = {
+            'id': 'prov_1', 'name': 'Smoke', 'provider_type': 'local', 'base_url': None,
+            'enabled': 0, 'has_api_key': False, 'data_region': 'unknown',
+            'allowed_data_classification': 'PUBLIC', 'no_training_confirmed': 0,
+        }
+        with mock.patch.object(ai_config, 'engine_connection', _conn_context(conn)), \
+                mock.patch.object(ai_config, '_require_provider', return_value=created):
+            result = ai_config.create_provider({'name': 'Smoke', 'provider_type': 'local'}, {'username': 't'})
+        self.assertFalse(result['enabled'])
+        self.assertIn('默认关闭', result['notice'])
+        insert_sql = next(sql for sql, _ in conn.executed if 'INSERT INTO ai_provider' in sql)
+        self.assertIn(', 0, ', insert_sql)
+
+    def test_create_model_defaults_to_disabled(self):
+        conn = _Conn({
+            'SELECT id FROM ai_model WHERE provider_id': _Cursor(row=None),
+            'SELECT COUNT(*)': _Cursor(row={'total': 0}),
+        })
+        row = {
+            'id': 'model_1', 'provider_id': 'p-1', 'name': 'Smoke Chat',
+            'model_code': 'smoke', 'model_type': 'chat', 'enabled': 0,
+            'is_default': 0, 'priority': 10,
+        }
+        with mock.patch.object(ai_config, 'engine_connection', _conn_context(conn)), \
+                mock.patch.object(ai_config, '_require_provider', return_value={'id': 'p-1'}), \
+                mock.patch.object(ai_config, '_require_model', return_value=row):
+            result = ai_config.create_model({
+                'provider_id': 'p-1', 'model_code': 'smoke', 'display_name': 'Smoke Chat',
+            }, {'username': 't'})
+        self.assertFalse(result['enabled'])
+        self.assertIn('默认关闭', result['notice'])
+
+    def test_create_model_rejects_duplicate_code(self):
+        conn = _Conn({
+            'SELECT id FROM ai_model WHERE provider_id': _Cursor(row={'id': 'existing'}),
+        })
+        with mock.patch.object(ai_config, 'engine_connection', _conn_context(conn)), \
+                mock.patch.object(ai_config, '_require_provider', return_value={'id': 'p-1'}):
+            with self.assertRaisesMessage(ValueError, '已存在相同 model_code'):
+                ai_config.create_model({'provider_id': 'p-1', 'model_code': 'dup'}, {'username': 't'})
+
+    def test_status_reports_disabled_ai_and_missing_models(self):
+        conn = _Conn({
+            'SELECT COUNT(*) AS total,': _Cursor(row={'total': 0, 'enabled_count': 0, 'keyed_count': 0}),
+            'SELECT m.model_type, COUNT(*)': _Cursor(rows=[]),
+            'agreement_reviewed_at': _Cursor(row={'total': 0}),
+            'SELECT COUNT(*) AS total FROM ai_provider_security_controls': _Cursor(row={'total': 0}),
+        })
+        with mock.patch.object(ai_config, 'engine_connection', _conn_context(conn)):
+            status = ai_config.get_ai_status()
+        self.assertFalse(status['enabled'])
+        self.assertFalse(status['chat_ready'])
+        self.assertIn('AI 默认关闭', status['message'])
+        self.assertIn('对话模型', status['message'])
+
+    def test_status_prompts_for_missing_key(self):
+        conn = _Conn({
+            'SELECT COUNT(*) AS total,': _Cursor(row={'total': 1, 'enabled_count': 1, 'keyed_count': 0}),
+            'SELECT m.model_type, COUNT(*)': _Cursor(rows=[{'model_type': 'chat', 'total': 1, 'ready_count': 1}]),
+            'agreement_reviewed_at': _Cursor(row={'total': 1}),
+            'SELECT COUNT(*) AS total FROM ai_provider_security_controls': _Cursor(row={'total': 0}),
+        })
+        with mock.patch.object(ai_config, 'engine_connection', _conn_context(conn)):
+            with mock.patch('netops.engine.core.config.settings', mock.Mock(AI_ENABLED=True, EXTERNAL_AI_ENABLED=False)):
+                status = ai_config.get_ai_status()
+        self.assertTrue(status['chat_ready'])
+        self.assertIn('外部模型出口未开启', status['message'])
+        self.assertIn('没有可用 API Key', status['message'])
+
+
+class AssistantStreamTests(SimpleTestCase):
+    def test_clarification_response_validates_shape(self):
+        self.assertIsNone(assistant._clarification_response(None))
+        self.assertEqual(
+            assistant._clarification_response({'values': {'vendor': ' Huawei '}})['values'],
+            {'vendor': 'Huawei'},
+        )
+        self.assertEqual(assistant._clarification_response({'action': 'cancel'})['action'], 'cancel')
+        with self.assertRaisesMessage(ValueError, 'values 或 action=cancel'):
+            assistant._clarification_response({'values': {}})
+        with self.assertRaisesMessage(ValueError, '必须是对象'):
+            assistant._clarification_response('cancel')
+
+    def test_parse_sse_collects_tokens_citations_and_done(self):
+        state = {
+            'parts': [], 'citations': [], 'citation_keys': set(),
+            'meta': {}, 'done': {}, 'error': None, 'finalized': False,
+        }
+        chunk = (
+            'event: meta\ndata: {"citations": [{"name": "doc"}], "execution_mode": "provider_generated"}\n\n'
+            'event: citation\ndata: {"index": 1, "citation": {"name": "doc2"}}\n\n'
+            'event: token\ndata: {"content": "hello"}\n\n'
+            'event: token\ndata: {"content": " world"}\n\n'
+            'event: done\ndata: {"latency_ms": 12}\n\n'
+        )
+        assistant._parse_sse(chunk, state)
+        self.assertEqual(''.join(state['parts']), 'hello world')
+        self.assertEqual(state['meta']['execution_mode'], 'provider_generated')
+        self.assertEqual([item['name'] for item in state['citations']], ['doc', 'doc2'])
+        self.assertEqual(state['done']['latency_ms'], 12)
+
+    def test_parse_sse_keeps_error(self):
+        state = {
+            'parts': [], 'citations': [], 'citation_keys': set(),
+            'meta': {}, 'done': {}, 'error': None, 'finalized': False,
+        }
+        assistant._parse_sse('event: error\ndata: {"code": "X", "message": "bad"}\n\n', state)
+        self.assertEqual(state['error']['code'], 'X')
+
+    def test_unavailable_answer_explains_disabled_and_no_model(self):
+        disabled = assistant._unavailable_answer({'enabled': False})
+        self.assertIn('默认关闭', disabled)
+        no_model = assistant._unavailable_answer({'enabled': True, 'chat_ready': False})
+        self.assertIn('没有已启用的对话模型', no_model)
+        not_ready = assistant._unavailable_answer({'enabled': True, 'chat_ready': True, 'ready': False, 'message': '没有可用 API Key'})
+        self.assertIn('AI 尚未就绪', not_ready)
+        self.assertEqual(assistant._unavailable_answer({'enabled': True, 'chat_ready': True, 'ready': True}), '')
+
+    def test_local_stream_is_valid_sse(self):
+        chunks = list(assistant._local_stream('提示', {'message': '未配置'}))
+        state = {
+            'parts': [], 'citations': [], 'citation_keys': set(),
+            'meta': {}, 'done': {}, 'error': None, 'finalized': False,
+        }
+        for chunk in chunks:
+            assistant._parse_sse(chunk, state)
+        self.assertIn('event: meta', chunks[0])
+        self.assertEqual(''.join(state['parts']), '提示')
+        self.assertEqual(state['meta']['execution_mode'], 'local_disabled')
+        self.assertEqual(state['done']['status'], 'completed')
+
+    def test_chat_returns_local_hint_when_ai_disabled(self):
+        status = {'enabled': False, 'chat_ready': False, 'message': 'AI 默认关闭'}
+        with mock.patch.object(assistant, 'get_status', return_value=status):
+            result = assistant.chat({'message': '你好'}, {'username': 't'})
+        self.assertIn('默认关闭', result['answer'])
+        self.assertEqual(result['execution_mode'], 'local_disabled')
+        self.assertFalse(result['external_egress'])
+
+    def test_stream_chat_emits_hint_without_conversation_when_ai_disabled(self):
+        status = {'enabled': False, 'chat_ready': False, 'message': 'AI 默认关闭'}
+        with mock.patch.object(assistant, 'get_status', return_value=status):
+            payload = assistant.stream_chat({'message': '你好'}, {'username': 't'})
+        text = ''.join(payload['events'])
+        self.assertIn('event: token', text)
+        self.assertIn('默认关闭', text)
+
+    def test_feedback_validation(self):
+        with self.assertRaisesMessage(ValueError, 'message_id 不能为空'):
+            assistant.submit_feedback('c-1', {}, {'username': 't'})
+        with self.assertRaisesMessage(ValueError, 'rating'):
+            assistant.submit_feedback('c-1', {'message_id': 'm-1', 'rating': 'neutral'}, {'username': 't'})
+        with self.assertRaisesMessage(ValueError, 'reasons 包含不支持的取值'):
+            assistant.submit_feedback('c-1', {
+                'message_id': 'm-1', 'rating': 'positive', 'reasons': ['secret'],
+            }, {'username': 't'})
+        with self.assertRaisesMessage(ValueError, '负反馈'):
+            assistant.submit_feedback('c-1', {
+                'message_id': 'm-1', 'rating': 'negative',
+            }, {'username': 't'})
+
+    def test_feedback_persists_reasons_and_comment(self):
+        row = {
+            'id': 'fb_1', 'conversation_id': 'c-1', 'message_id': 'm-1',
+            'rating': 'negative', 'reasons_json': '["outdated"]',
+            'comment_safe': '过时', 'created_at': '2026-12-01T00:00:00+00:00',
+        }
+        conn = _Conn({
+            'SELECT role FROM ai_messages': _Cursor(row={'role': 'assistant'}),
+            'SELECT id, conversation_id, message_id': _Cursor(row=row),
+        })
+        context = {'conversation': {'id': 'c-1'}, 'messages': [{'id': 'm-1', 'role': 'assistant'}]}
+        with mock.patch.object(assistant, 'get_conversation', return_value=context), \
+                mock.patch.object(assistant, '_conversation_owner', return_value='owner'), \
+                mock.patch.object(assistant, 'engine_connection', _conn_context(conn)):
+            result = assistant.submit_feedback('c-1', {
+                'message_id': 'm-1', 'rating': 'negative', 'reasons': ['outdated'], 'comment': '过时',
+            }, {'username': 't'})
+        self.assertEqual(result['reasons'], ['outdated'])
+        insert_sql, params = next(
+            (sql, params) for sql, params in conn.executed if 'INSERT INTO ai_conversation_feedback' in sql
+        )
+        self.assertIn('ON CONFLICT', insert_sql)
+        self.assertIn('["outdated"]', params)
+
+
+class DiagnosticCaseTests(SimpleTestCase):
+    def test_status_transition_rules(self):
+        self.assertEqual(diagnostics.validate_transition('open', 'investigating'), 'investigating')
+        self.assertEqual(diagnostics.validate_transition('resolved', 'archived'), 'archived')
+        self.assertEqual(diagnostics.validate_transition('archived', 'open'), 'open')
+        with self.assertRaisesMessage(ValueError, '不能从 archived 流转到 investigating'):
+            diagnostics.validate_transition('archived', 'investigating')
+        with self.assertRaisesMessage(ValueError, 'status 仅支持'):
+            diagnostics.validate_transition('open', 'deleted')
+
+    def test_create_validates_title_and_json_before_database(self):
+        with self.assertRaisesMessage(ValueError, 'title 不能为空'):
+            diagnostics.create_case({}, {'username': 't'})
+        with self.assertRaisesMessage(ValueError, 'scope 必须是合法 JSON'):
+            diagnostics.create_case({'title': 'T', 'scope': '{bad'}, {'username': 't'})
+        with self.assertRaisesMessage(ValueError, 'plan 类型不正确'):
+            diagnostics.create_case({'title': 'T', 'plan': {'a': 1}}, {'username': 't'})
+
+    def test_case_payload_decodes_json_fields(self):
+        item = diagnostics._case({
+            'id': 'd-1', 'title': 'T', 'status': 'open', 'symptom_safe': 'S',
+            'scope_json': '{"site": "A"}', 'plan_json': '[{"step": 1}]',
+            'evidence_json': '[]', 'conclusion_json': '{}', 'handoff_json': '{}',
+        })
+        self.assertEqual(item['scope'], {'site': 'A'})
+        self.assertEqual(item['plan'], [{'step': 1}])
+        self.assertNotIn('scope_json', item)
+
+    def test_case_view_permissions(self):
+        self.assertEqual(KnowledgeDiagnosticCaseViewSet.rbac_permissions['list'], 'netops.knowledge.view')
+        self.assertEqual(KnowledgeDiagnosticCaseViewSet.rbac_permissions['create'], 'netops.knowledge.manage')
+        self.assertEqual(KnowledgeDiagnosticCaseViewSet.rbac_permissions['update'], 'netops.knowledge.manage')
+
+
+class AiCenterViewTests(SimpleTestCase):
+    def test_ai_center_permissions(self):
+        self.assertEqual(KnowledgeAssistantViewSet.rbac_permissions['status'], 'netops.knowledge.view')
+        self.assertEqual(KnowledgeAssistantViewSet.rbac_permissions['models'], 'netops.knowledge.view')
+        self.assertEqual(KnowledgeAssistantViewSet.rbac_permissions['stream'], 'netops.knowledge.manage')
+        self.assertEqual(KnowledgeProviderViewSet.rbac_permissions['list'], 'netops.knowledge.manage')
+        self.assertEqual(KnowledgeProviderViewSet.rbac_permissions['security'], 'netops.knowledge.manage')
+        self.assertEqual(KnowledgeModelViewSet.rbac_permissions['create'], 'netops.knowledge.manage')
+        self.assertEqual(KnowledgeUatViewSet.rbac_permissions['list'], 'netops.knowledge.view')
+        self.assertEqual(KnowledgeUatViewSet.rbac_permissions['sign'], 'netops.knowledge.manage')
+        self.assertEqual(KnowledgeConversationViewSet.rbac_permissions['feedback'], 'netops.knowledge.manage')
+        self.assertEqual(KnowledgeConversationViewSet.rbac_permissions['model'], 'netops.knowledge.manage')
+
+    def test_uat_list_passes_tenant_and_filters(self):
+        fake = mock.Mock()
+        fake.CAMPAIGN_ID = 'campaign'
+        fake.list_uat_cases.return_value = {'items': [], 'total': 0}
+        with mock.patch.object(uat, '_service', return_value=fake):
+            uat.list_cases({'suite': 'UAT-01', 'status': 'pending'}, {'username': 't'})
+        kwargs = fake.list_uat_cases.call_args.kwargs
+        self.assertEqual(kwargs['suite'], 'UAT-01')
+        self.assertEqual(kwargs['status'], 'pending')
+        self.assertTrue(kwargs['tenant_id'])
+
+    def test_uat_sign_requires_decision(self):
+        fake = mock.Mock()
+        fake.CAMPAIGN_ID = 'campaign'
+        with mock.patch.object(uat, '_service', return_value=fake):
+            with self.assertRaisesMessage(ValueError, 'decision 不能为空'):
+                uat.sign_case('UAT-HUA-01', {}, {'username': 't'})
+            uat.sign_case('UAT-HUA-01', {'decision': 'approved'}, {'username': 't'})
+        kwargs = fake.sign_uat_case.call_args.kwargs
+        self.assertEqual(kwargs['decision'], 'approved')
+        self.assertEqual(fake.sign_uat_case.call_args.args[0], 'UAT-HUA-01')
+
+    def test_uat_case_detail_missing(self):
+        fake = mock.Mock()
+        fake.CAMPAIGN_ID = 'campaign'
+        fake.list_uat_cases.return_value = {'items': []}
+        with mock.patch.object(uat, '_service', return_value=fake):
+            with self.assertRaisesMessage(LookupError, 'UAT 用例不存在'):
+                uat.case_detail('missing', {'username': 't'})

@@ -1,4 +1,5 @@
 import request from '../request'
+import { TOKEN_KEY, USER_KEY } from '@/utils/session'
 
 export const getNetopsStatus = () => request.get('/netops/status/')
 
@@ -622,6 +623,92 @@ export const getKnowledgeConversation = (id) => request.get(`/netops/knowledge/c
 export const renameKnowledgeConversation = (id, data) => request.patch(`/netops/knowledge/conversations/${id}/`, data)
 export const deleteKnowledgeConversation = (id) => request.delete(`/netops/knowledge/conversations/${id}/`)
 export const chatKnowledgeAssistant = (data) => request.post('/netops/knowledge/assistant/chat/', data)
+export const getKnowledgeAssistantStatus = () => request.get('/netops/knowledge/assistant/status/')
+export const listKnowledgeAssistantModels = () => request.get('/netops/knowledge/assistant/models/')
+export const getKnowledgeConversationFeedback = (id) => request.get(`/netops/knowledge/conversations/${id}/feedback/`)
+export const submitKnowledgeConversationFeedback = (id, data) => request.post(`/netops/knowledge/conversations/${id}/feedback/`, data)
+export const setKnowledgeConversationModel = (id, data) => request.post(`/netops/knowledge/conversations/${id}/model/`, data)
+export const listKnowledgeDiagnosticCases = (params = {}) => request.get('/netops/knowledge/diagnostic-cases/', { params })
+export const getKnowledgeDiagnosticCase = (id) => request.get(`/netops/knowledge/diagnostic-cases/${id}/`)
+export const createKnowledgeDiagnosticCase = (data) => request.post('/netops/knowledge/diagnostic-cases/', data)
+export const updateKnowledgeDiagnosticCase = (id, data) => request.patch(`/netops/knowledge/diagnostic-cases/${id}/`, data)
+export const listKnowledgeProviders = (params = {}) => request.get('/netops/knowledge/providers/', { params })
+export const createKnowledgeProvider = (data) => request.post('/netops/knowledge/providers/', data)
+export const updateKnowledgeProvider = (id, data) => request.patch(`/netops/knowledge/providers/${id}/`, data)
+export const deleteKnowledgeProvider = (id) => request.delete(`/netops/knowledge/providers/${id}/`)
+export const getKnowledgeProviderSecurity = (id) => request.get(`/netops/knowledge/providers/${id}/security/`)
+export const saveKnowledgeProviderSecurity = (id, data) => request.put(`/netops/knowledge/providers/${id}/security/`, data)
+export const listKnowledgeModels = (params = {}) => request.get('/netops/knowledge/models/', { params })
+export const createKnowledgeModel = (data) => request.post('/netops/knowledge/models/', data)
+export const updateKnowledgeModel = (id, data) => request.patch(`/netops/knowledge/models/${id}/`, data)
+export const deleteKnowledgeModel = (id) => request.delete(`/netops/knowledge/models/${id}/`)
+export const listKnowledgeUatCases = (params = {}) => request.get('/netops/knowledge/uat/', { params })
+export const signKnowledgeUatCase = (id, data) => request.post(`/netops/knowledge/uat/${id}/sign/`, data)
+export const getKnowledgeUatHistory = (id) => request.get(`/netops/knowledge/uat/${id}/history/`)
+
+export async function streamKnowledgeAssistant(data, handlers = {}) {
+  const { signal, onEvent } = handlers
+  let user = null
+  try { user = JSON.parse(localStorage.getItem(USER_KEY) || 'null') } catch { /* ignore invalid cache */ }
+  if (user?.is_preview) {
+    throw new Error('访客体验模式：可浏览页面和表单，暂不支持提交或执行操作。')
+  }
+  const token = localStorage.getItem(TOKEN_KEY)
+  const response = await fetch('/api/netops/knowledge/assistant/stream/', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+      ...(token ? { Authorization: `Token ${token}` } : {}),
+    },
+    body: JSON.stringify(data),
+    signal,
+  })
+  if (!response.ok) {
+    let message = `请求失败（HTTP ${response.status}）`
+    try {
+      const body = await response.json()
+      const detail = body?.detail || body?.message
+      if (Array.isArray(detail)) message = detail.join('；')
+      else if (detail) message = String(detail)
+    } catch { /* keep status message */ }
+    const error = new Error(message)
+    error.status = response.status
+    throw error
+  }
+  if (!response.body) throw new Error('浏览器不支持流式响应')
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  let buffer = ''
+  const dispatch = (block) => {
+    let event = 'message'
+    const dataLines = []
+    block.split(/\r?\n/).forEach((line) => {
+      if (line.startsWith('event:')) event = line.slice(6).trim()
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
+    })
+    if (!dataLines.length) return
+    try {
+      onEvent?.({ event, data: JSON.parse(dataLines.join('\n')) })
+    } catch { /* ignore malformed event */ }
+  }
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let index = buffer.indexOf('\n\n')
+      while (index >= 0) {
+        dispatch(buffer.slice(0, index))
+        buffer = buffer.slice(index + 2)
+        index = buffer.indexOf('\n\n')
+      }
+    }
+    if (buffer.trim()) dispatch(buffer)
+  } finally {
+    reader.releaseLock()
+  }
+}
 
 // ── Wave 9 变更工单 ──
 export const listChangeOrders = (params = {}) => request.get('/netops/change-orders/', { params })

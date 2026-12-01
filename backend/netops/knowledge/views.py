@@ -1,14 +1,14 @@
 """知识库、目录与文档治理接口。"""
 from __future__ import annotations
 
-from django.http import HttpResponse
+from django.http import HttpResponse, StreamingHttpResponse
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from netops.core.audit import mirror_event
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
-from . import assistant, catalog, services, sources
+from . import ai_config, assistant, catalog, diagnostics, services, sources, uat
 
 
 def _run(function, *args, **kwargs):
@@ -310,6 +310,8 @@ class KnowledgeConversationViewSet(NetopsServiceViewSet):
         'update': 'netops.knowledge.manage',
         'partial_update': 'netops.knowledge.manage',
         'destroy': 'netops.knowledge.manage',
+        'feedback': 'netops.knowledge.manage',
+        'model': 'netops.knowledge.manage',
     }
 
     def list(self, request):
@@ -371,15 +373,307 @@ class KnowledgeConversationViewSet(NetopsServiceViewSet):
         )
         return Response({'deleted': bool(payload)})
 
+    @action(detail=True, methods=['get', 'post'], url_path='feedback')
+    def feedback(self, request, pk=None):
+        if request.method.upper() == 'GET':
+            return Response(
+                _run(assistant.list_feedback, pk, self.netops_user())
+            )
+        payload = _run(
+            assistant.submit_feedback, pk, request.data or {}, self.netops_user()
+        )
+        mirror_event(
+            request=request,
+            action='knowledge.assistant.feedback.submit',
+            title=f'提交 AI 回答反馈（{payload.get("rating") or "-"}）',
+            resource_type='netops_knowledge_conversation',
+            resource_id=pk,
+        )
+        return Response(payload, status=201)
+
+    @action(detail=True, methods=['post'], url_path='model')
+    def model(self, request, pk=None):
+        payload = _run(
+            assistant.set_model, pk, request.data or {}, self.netops_user()
+        )
+        mirror_event(
+            request=request,
+            action='knowledge.assistant.conversation.model',
+            title=f'切换 AI 对话模型 {pk}',
+            summary=f'模型 {payload.get("selected_model_id") or "默认"}',
+            resource_type='netops_knowledge_conversation',
+            resource_id=pk,
+        )
+        return Response(payload)
+
 
 class KnowledgeAssistantViewSet(NetopsServiceViewSet):
     netops_module = 'knowledge'
-    rbac_permissions = {'chat': 'netops.knowledge.manage'}
+    rbac_permissions = {
+        'status': 'netops.knowledge.view',
+        'models': 'netops.knowledge.view',
+        'chat': 'netops.knowledge.manage',
+        'stream': 'netops.knowledge.manage',
+    }
+
+    @action(detail=False, methods=['get'], url_path='status')
+    def status(self, request):
+        return Response(_run(assistant.get_status))
+
+    @action(detail=False, methods=['get'], url_path='models')
+    def models(self, request):
+        return Response(_run(assistant.list_models))
 
     @action(detail=False, methods=['post'], url_path='chat')
     def chat(self, request):
         payload = _run(assistant.chat, request.data or {}, self.netops_user())
         return Response(payload)
+
+    @action(detail=False, methods=['post'], url_path='stream')
+    def stream(self, request):
+        payload = _run(assistant.stream_chat, request.data or {}, self.netops_user())
+        response = StreamingHttpResponse(
+            payload['events'], content_type='text/event-stream; charset=utf-8'
+        )
+        response['Cache-Control'] = 'no-cache, no-transform'
+        response['X-Accel-Buffering'] = 'no'
+        response['X-AI-Stream-Id'] = payload.get('stream_id') or ''
+        if payload.get('conversation_id'):
+            response['X-AI-Conversation-Id'] = payload['conversation_id']
+        return response
+
+
+class KnowledgeDiagnosticCaseViewSet(NetopsServiceViewSet):
+    netops_module = 'knowledge'
+    rbac_permissions = {
+        'list': 'netops.knowledge.view',
+        'retrieve': 'netops.knowledge.view',
+        'create': 'netops.knowledge.manage',
+        'update': 'netops.knowledge.manage',
+        'partial_update': 'netops.knowledge.manage',
+    }
+
+    def list(self, request):
+        return Response(
+            _run(diagnostics.list_cases, request.query_params, self.netops_user())
+        )
+
+    def retrieve(self, request, pk=None):
+        return Response(_run(diagnostics.get_case, pk, self.netops_user()))
+
+    def create(self, request):
+        payload = _run(
+            diagnostics.create_case, request.data or {}, self.netops_user()
+        )
+        mirror_event(
+            request=request,
+            action='knowledge.diagnostic.create',
+            title=f'创建 AI 诊断案例 {_summary_text(payload, "title", "id")}',
+            summary=_summary_text(payload, 'conversation_id'),
+            resource_type='netops_diagnostic_case',
+            resource_id=str(payload.get('id') or ''),
+            resource_name=_summary_text(payload, 'title'),
+        )
+        return Response(payload, status=201)
+
+    def update(self, request, pk=None):
+        payload = _run(
+            diagnostics.update_case, pk, request.data or {}, self.netops_user()
+        )
+        mirror_event(
+            request=request,
+            action='knowledge.diagnostic.update',
+            title=f'更新 AI 诊断案例 {_summary_text(payload, "title", "id")}',
+            summary=f'状态 {payload.get("status") or "-"}',
+            resource_type='netops_diagnostic_case',
+            resource_id=pk,
+            resource_name=_summary_text(payload, 'title'),
+        )
+        return Response(payload)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+
+class KnowledgeProviderViewSet(NetopsServiceViewSet):
+    netops_module = 'knowledge'
+    rbac_permissions = {
+        'list': 'netops.knowledge.manage',
+        'retrieve': 'netops.knowledge.manage',
+        'create': 'netops.knowledge.manage',
+        'update': 'netops.knowledge.manage',
+        'partial_update': 'netops.knowledge.manage',
+        'destroy': 'netops.knowledge.manage',
+        'security': 'netops.knowledge.manage',
+    }
+
+    def list(self, request):
+        return Response(
+            _run(ai_config.list_providers, request.query_params, self.netops_user())
+        )
+
+    def retrieve(self, request, pk=None):
+        return Response(_run(ai_config.get_provider, pk, self.netops_user()))
+
+    def create(self, request):
+        payload = _run(
+            ai_config.create_provider, request.data or {}, self.netops_user()
+        )
+        mirror_event(
+            request=request,
+            action='knowledge.ai.provider.create',
+            title=f'新增 AI Provider {_summary_text(payload, "name", "id")}',
+            summary=f'类型 {payload.get("provider_type") or "-"}，默认关闭',
+            resource_type='netops_ai_provider',
+            resource_id=str(payload.get('id') or ''),
+            resource_name=_summary_text(payload, 'name'),
+        )
+        return Response(payload, status=201)
+
+    def update(self, request, pk=None):
+        payload = _run(
+            ai_config.update_provider, pk, request.data or {}, self.netops_user()
+        )
+        mirror_event(
+            request=request,
+            action='knowledge.ai.provider.update',
+            title=f'更新 AI Provider {_summary_text(payload, "name", "id")}',
+            summary=f'启用 {bool(payload.get("enabled"))}',
+            resource_type='netops_ai_provider',
+            resource_id=pk,
+            resource_name=_summary_text(payload, 'name'),
+        )
+        return Response(payload)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    def destroy(self, request, pk=None):
+        payload = _run(ai_config.delete_provider, pk, self.netops_user())
+        mirror_event(
+            request=request,
+            action='knowledge.ai.provider.delete',
+            title=f'删除 AI Provider {pk}',
+            resource_type='netops_ai_provider',
+            resource_id=pk,
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['get', 'put'], url_path='security')
+    def security(self, request, pk=None):
+        if request.method.upper() == 'GET':
+            payload = _run(ai_config.get_provider, pk, self.netops_user())
+            return Response(payload.get('security') or {})
+        payload = _run(
+            ai_config.save_security_evaluation, pk, request.data or {}, self.netops_user()
+        )
+        security = payload.get('security') or {}
+        mirror_event(
+            request=request,
+            action='knowledge.ai.provider.security',
+            title=f'记录 AI Provider 安全评估 {pk}',
+            summary='完成' if security.get('complete') else '待补充：' + '、'.join(security.get('missing') or []),
+            resource_type='netops_ai_provider',
+            resource_id=pk,
+        )
+        return Response(payload)
+
+
+class KnowledgeModelViewSet(NetopsServiceViewSet):
+    netops_module = 'knowledge'
+    rbac_permissions = {
+        'list': 'netops.knowledge.manage',
+        'create': 'netops.knowledge.manage',
+        'update': 'netops.knowledge.manage',
+        'partial_update': 'netops.knowledge.manage',
+        'destroy': 'netops.knowledge.manage',
+    }
+
+    def list(self, request):
+        return Response(
+            _run(ai_config.list_models, request.query_params, self.netops_user())
+        )
+
+    def create(self, request):
+        payload = _run(ai_config.create_model, request.data or {}, self.netops_user())
+        mirror_event(
+            request=request,
+            action='knowledge.ai.model.create',
+            title=f'新增 AI 模型 {_summary_text(payload, "display_name", "model_code", "id")}',
+            summary='默认关闭',
+            resource_type='netops_ai_model',
+            resource_id=str(payload.get('id') or ''),
+            resource_name=_summary_text(payload, 'display_name', 'model_code'),
+        )
+        return Response(payload, status=201)
+
+    def update(self, request, pk=None):
+        payload = _run(
+            ai_config.update_model, pk, request.data or {}, self.netops_user()
+        )
+        mirror_event(
+            request=request,
+            action='knowledge.ai.model.update',
+            title=f'更新 AI 模型 {_summary_text(payload, "display_name", "model_code", "id")}',
+            summary=f'启用 {bool(payload.get("enabled"))}',
+            resource_type='netops_ai_model',
+            resource_id=pk,
+            resource_name=_summary_text(payload, 'display_name', 'model_code'),
+        )
+        return Response(payload)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    def destroy(self, request, pk=None):
+        payload = _run(ai_config.delete_model, pk, self.netops_user())
+        mirror_event(
+            request=request,
+            action='knowledge.ai.model.delete',
+            title=f'删除 AI 模型 {pk}',
+            resource_type='netops_ai_model',
+            resource_id=pk,
+        )
+        return Response(payload)
+
+
+class KnowledgeUatViewSet(NetopsServiceViewSet):
+    netops_module = 'knowledge'
+    rbac_permissions = {
+        'list': 'netops.knowledge.view',
+        'retrieve': 'netops.knowledge.view',
+        'sign': 'netops.knowledge.manage',
+        'history': 'netops.knowledge.view',
+    }
+    lookup_value_regex = '[^/]+'
+
+    def list(self, request):
+        return Response(
+            _run(uat.list_cases, request.query_params, self.netops_user())
+        )
+
+    def retrieve(self, request, pk=None):
+        return Response(_run(uat.case_detail, pk, self.netops_user()))
+
+    @action(detail=True, methods=['post'], url_path='sign')
+    def sign(self, request, pk=None):
+        payload = _run(
+            uat.sign_case, pk, request.data or {}, self.netops_user()
+        )
+        item = payload.get('item') or {}
+        mirror_event(
+            request=request,
+            action='knowledge.uat.sign',
+            title=f'UAT 用例 {pk} 签署 {item.get("signoff_status") or "-"}',
+            summary=_summary_text(item, 'case_id', 'suite'),
+            resource_type='netops_uat_case',
+            resource_id=pk,
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['get'], url_path='history')
+    def history(self, request, pk=None):
+        return Response(_run(uat.case_history, pk, self.netops_user()))
 
 
 class KnowledgeReindexJobViewSet(NetopsServiceViewSet):
