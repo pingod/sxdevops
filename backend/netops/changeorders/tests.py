@@ -47,6 +47,10 @@ class ChangeOrderRouteTests(SimpleTestCase):
             '/api/netops/change-orders/o-1/attachments/att-1/',
         )
         self.assertEqual(
+            reverse('netops-change-order-attachment-preview', args=['o-1', 'att-1']),
+            '/api/netops/change-orders/o-1/attachments/att-1/preview/',
+        )
+        self.assertEqual(
             reverse('netops-change-order-comments', args=['o-1']),
             '/api/netops/change-orders/o-1/comments/',
         )
@@ -96,6 +100,10 @@ class ChangeOrderFeatureTests(SimpleTestCase):
         )
         self.assertEqual(
             ChangeOrderViewSet.rbac_permissions['attachments'],
+            'netops.change.view',
+        )
+        self.assertEqual(
+            ChangeOrderViewSet.rbac_permissions['attachment_preview'],
             'netops.change.view',
         )
         self.assertEqual(
@@ -202,6 +210,34 @@ class ChangeOrderCollaborationTests(SimpleTestCase):
         with mock.patch.object(collaboration, '_ensure_order', return_value={}):
             with self.assertRaisesMessage(ValueError, '10 MB'):
                 collaboration.save_attachment('o-1', Upload(), {'username': 't'})
+
+    def test_attachment_preview_content_types(self):
+        cases = {
+            '报告.pdf': 'application/pdf',
+            '截图.PNG': 'image/png',
+            '现场.jpg': 'image/jpeg',
+            'notes.txt': 'text/plain; charset=utf-8',
+            '结果.csv': 'text/csv; charset=utf-8',
+        }
+        for file_name, content_type in cases.items():
+            with self.subTest(file_name=file_name), mock.patch.object(
+                collaboration, 'get_attachment_file',
+                return_value=('/tmp/attachment', file_name),
+            ):
+                path, name, actual = collaboration.get_attachment_preview(
+                    'o-1', 'att-1', {'username': 't'},
+                )
+                self.assertEqual(path, '/tmp/attachment')
+                self.assertEqual(name, file_name)
+                self.assertEqual(actual, content_type)
+
+    def test_attachment_preview_rejects_office_files(self):
+        with mock.patch.object(
+            collaboration, 'get_attachment_file',
+            return_value=('/tmp/attachment', '方案.docx'),
+        ):
+            with self.assertRaisesMessage(ValueError, '不支持在线预览'):
+                collaboration.get_attachment_preview('o-1', 'att-1', {'username': 't'})
 
     def test_safe_path_rejects_escape(self):
         with self.assertRaisesMessage(ValueError, '路径不合法'):

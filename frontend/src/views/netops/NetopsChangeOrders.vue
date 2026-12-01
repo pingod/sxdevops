@@ -221,6 +221,7 @@
                 </el-table-column>
                 <el-table-column label="操作" width="120" fixed="right">
                   <template #default="{ row }">
+                    <el-button v-if="isPreviewable(row.file_name)" link type="primary" size="small" @click="previewAttachment(row)">预览</el-button>
                     <el-button link type="primary" size="small" @click="downloadAttachment(row)">下载</el-button>
                     <el-button v-if="canManage" link type="danger" size="small" @click="removeAttachment(row)">删除</el-button>
                   </template>
@@ -422,6 +423,24 @@
       </template>
     </el-dialog>
 
+    <el-dialog
+      v-model="preview.visible"
+      :title="`附件预览 · ${preview.name}`"
+      width="76%"
+      top="6vh"
+      @closed="closePreview"
+    >
+      <div v-loading="preview.loading" class="netops-change-preview">
+        <img v-if="preview.kind === 'image' && preview.url" :src="preview.url" :alt="preview.name" />
+        <iframe
+          v-else-if="preview.kind === 'pdf' && preview.url"
+          :src="preview.url"
+          title="PDF 附件预览"
+        ></iframe>
+        <pre v-else-if="preview.kind === 'text'">{{ preview.text }}</pre>
+      </div>
+    </el-dialog>
+
     <el-dialog v-model="reminderDialog.visible" title="工单提醒" width="560px">
       <div class="netops-change-reminder-block">
         <div class="netops-platform-section-head"><span class="title">待实施复核</span></div>
@@ -466,6 +485,7 @@ import {
   getChangeOrder,
   getChangeOrderReminders,
   getChangeOrderSummary,
+  previewChangeOrderAttachment,
   listChangeOrderAttachments,
   listChangeOrderBookmarks,
   listChangeOrderComments,
@@ -483,6 +503,8 @@ const ALLOWED_ATTACHMENT_EXTENSIONS = [
   'pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'txt', 'log', 'csv',
   'xls', 'xlsx', 'doc', 'docx', 'ppt', 'pptx', 'zip',
 ]
+const PREVIEW_IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'webp']
+const PREVIEW_TEXT_EXTENSIONS = ['txt', 'log', 'csv']
 const RESULT_REVIEW_STATUSES = ['implementation_review', 'implementation_result_review']
 
 const authStore = useAuthStore()
@@ -542,6 +564,66 @@ const detail = reactive({
   comments: [],
   commentDraft: '',
 })
+const preview = reactive({
+  visible: false,
+  loading: false,
+  name: '',
+  kind: '',
+  url: '',
+  text: '',
+})
+
+function attachmentExtension(name) {
+  const value = String(name || '')
+  return value.includes('.') ? value.split('.').pop().toLowerCase() : ''
+}
+
+function isPreviewable(name) {
+  const extension = attachmentExtension(name)
+  return ['pdf', ...PREVIEW_IMAGE_EXTENSIONS, ...PREVIEW_TEXT_EXTENSIONS].includes(extension)
+}
+
+function previewKind(name) {
+  const extension = attachmentExtension(name)
+  if (extension === 'pdf') return 'pdf'
+  if (PREVIEW_IMAGE_EXTENSIONS.includes(extension)) return 'image'
+  if (PREVIEW_TEXT_EXTENSIONS.includes(extension)) return 'text'
+  return ''
+}
+
+async function previewAttachment(row) {
+  if (!detail.order?.id) return
+  const kind = previewKind(row.file_name)
+  if (!kind) {
+    ElMessage.warning('该附件类型不支持在线预览，请下载后查看')
+    return
+  }
+  Object.assign(preview, {
+    visible: true,
+    loading: true,
+    name: row.file_name || '附件',
+    kind,
+    url: '',
+    text: '',
+  })
+  try {
+    const blob = await previewChangeOrderAttachment(detail.order.id, row.id)
+    if (kind === 'text') {
+      preview.text = await blob.text()
+    } else {
+      preview.url = URL.createObjectURL(blob)
+    }
+  } catch (error) {
+    preview.visible = false
+  } finally {
+    preview.loading = false
+  }
+}
+
+function closePreview() {
+  if (preview.url) URL.revokeObjectURL(preview.url)
+  Object.assign(preview, { visible: false, loading: false, name: '', kind: '', url: '', text: '' })
+}
 const createDialog = reactive({
   visible: false,
   saving: false,
@@ -1176,6 +1258,34 @@ onMounted(reload)
   padding: 12px 0;
   color: var(--el-text-color-secondary);
   font-size: 13px;
+}
+
+.netops-change-preview {
+  min-height: 240px;
+}
+
+.netops-change-preview img {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  margin: 0 auto;
+  object-fit: contain;
+}
+
+.netops-change-preview iframe {
+  width: 100%;
+  height: 70vh;
+  border: 0;
+}
+
+.netops-change-preview pre {
+  max-height: 70vh;
+  margin: 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .netops-change-reminder-block {

@@ -732,6 +732,7 @@ export const uploadChangeOrderAttachment = (id, file) => {
   return request.post(`/netops/change-orders/${id}/attachments/`, form)
 }
 export const downloadChangeOrderAttachment = (id, attachmentId) => request.get(`/netops/change-orders/${id}/attachments/${attachmentId}/`, { responseType: 'blob' })
+export const previewChangeOrderAttachment = (id, attachmentId) => request.get(`/netops/change-orders/${id}/attachments/${attachmentId}/preview/`, { responseType: 'blob' })
 export const deleteChangeOrderAttachment = (id, attachmentId) => request.delete(`/netops/change-orders/${id}/attachments/${attachmentId}/`)
 export const listChangeOrderComments = (id) => request.get(`/netops/change-orders/${id}/comments/`)
 export const addChangeOrderComment = (id, data) => request.post(`/netops/change-orders/${id}/comments/`, data)

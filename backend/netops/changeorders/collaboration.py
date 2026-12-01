@@ -16,6 +16,17 @@ ALLOWED_ATTACHMENT_EXTENSIONS = {
     'pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'txt', 'log', 'csv',
     'xls', 'xlsx', 'doc', 'docx', 'ppt', 'pptx', 'zip',
 }
+PREVIEW_CONTENT_TYPES = {
+    'pdf': 'application/pdf',
+    'png': 'image/png',
+    'jpg': 'image/jpeg',
+    'jpeg': 'image/jpeg',
+    'gif': 'image/gif',
+    'webp': 'image/webp',
+    'txt': 'text/plain; charset=utf-8',
+    'log': 'text/plain; charset=utf-8',
+    'csv': 'text/csv; charset=utf-8',
+}
 COMMENT_TYPES = ('comment', 'approval', 'rejection', 'result_review')
 MAX_COMMENT_LENGTH = 4000
 MAX_BULK_ORDERS = 100
@@ -156,6 +167,16 @@ def get_attachment_file(order_id, attachment_id, user):
     if not os.path.isfile(path):
         raise LookupError('附件文件不存在')
     return path, item.get('file_name') or 'attachment'
+
+
+def get_attachment_preview(order_id, attachment_id, user):
+    """返回可内联预览的附件路径与内容类型；Office/压缩包仍走下载。"""
+    path, file_name = get_attachment_file(order_id, attachment_id, user)
+    extension = file_name.rsplit('.', 1)[-1].lower() if '.' in file_name else ''
+    content_type = PREVIEW_CONTENT_TYPES.get(extension)
+    if not content_type:
+        raise ValueError('该附件类型不支持在线预览，请下载后查看')
+    return path, file_name, content_type
 
 
 def delete_attachment(order_id, attachment_id, user):

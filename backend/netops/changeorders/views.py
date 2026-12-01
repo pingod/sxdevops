@@ -42,6 +42,7 @@ class ChangeOrderViewSet(NetopsServiceViewSet):
         'bookmark': 'netops.change.manage',
         'attachments': 'netops.change.view',
         'attachment_detail': 'netops.change.view',
+        'attachment_preview': 'netops.change.view',
         'comments': 'netops.change.view',
         'result_review': 'netops.change.manage',
         'reminders': 'netops.change.view',
@@ -182,6 +183,26 @@ class ChangeOrderViewSet(NetopsServiceViewSet):
         return FileResponse(
             open(path, 'rb'), as_attachment=True, filename=file_name,
         )
+
+    @action(
+        detail=True, methods=['get'],
+        url_path=r'attachments/(?P<attachment_id>[^/.]+)/preview',
+    )
+    def attachment_preview(self, request, pk=None, attachment_id=None):
+        path, file_name, content_type = _run(
+            collaboration.get_attachment_preview,
+            pk, attachment_id, self.netops_user(),
+        )
+        response = FileResponse(
+            open(path, 'rb'),
+            as_attachment=False,
+            filename=file_name,
+            content_type=content_type,
+        )
+        response['X-Content-Type-Options'] = 'nosniff'
+        response['Content-Security-Policy'] = 'sandbox'
+        response['Cache-Control'] = 'private, no-store'
+        return response
 
     @action(detail=True, methods=['get', 'post'], url_path='comments')
     def comments(self, request, pk=None):
