@@ -402,4 +402,24 @@ onMounted(loadAssets)
 .pam-windows-action-target {
   font-weight: 600;
 }
+.pam-windows .netops-device-cell,
+.pam-windows-dialog .netops-device-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pam-windows .netops-device-name,
+.pam-windows-dialog .netops-device-name {
+  font-weight: 600;
+}
+.pam-windows .netops-device-sub,
+.pam-windows-dialog .netops-device-sub {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+.pam-windows-dialog .netops-pagination {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
 </style>
