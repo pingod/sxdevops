@@ -192,8 +192,26 @@
                 />
               </el-select>
               <el-input v-model="actionForm.parametersText" placeholder="参数 JSON（可选）" style="width: 220px" />
+              <el-select
+                v-model="actionForm.template_id"
+                clearable
+                filterable
+                placeholder="参数模板"
+                style="width: 190px"
+                @change="applyActionTemplate"
+              >
+                <el-option
+                  v-for="item in actionTemplates.items"
+                  :key="item.id"
+                  :label="`${item.name}（${item.action_code}）`"
+                  :value="item.id"
+                />
+              </el-select>
               <el-button v-if="canManage" type="primary" :loading="actionForm.running" @click="runAction">执行动作</el-button>
               <el-button :loading="actionRuns.loading" @click="loadActionRuns">执行记录</el-button>
+              <el-button v-if="canManage" @click="openSaveTemplate">保存为模板</el-button>
+              <el-button v-if="canManage" @click="openBatchDialog">批量执行</el-button>
+              <el-button @click="openTemplateManager">模板管理</el-button>
             </div>
           </div>
 
@@ -517,6 +535,139 @@
         <el-button type="primary" :loading="bindDialog.saving" @click="submitBind">绑定</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog
+      v-model="templateDialog.visible"
+      :title="templateDialog.editing ? '编辑动作参数模板' : '保存动作参数模板'"
+      width="640px"
+    >
+      <el-form label-width="110px">
+        <el-form-item label="模板名称" required>
+          <el-input v-model="templateDialog.form.name" maxlength="128" />
+        </el-form-item>
+        <el-form-item label="动作编码" required>
+          <el-input v-model="templateDialog.form.action_code" maxlength="64" placeholder="例如 show_interfaces" />
+        </el-form-item>
+        <el-form-item label="平台编码">
+          <el-input v-model="templateDialog.form.platform_code" maxlength="64" placeholder="可选，例如 huawei_vrp" />
+        </el-form-item>
+        <el-form-item label="参数 JSON">
+          <el-input v-model="templateDialog.form.parametersText" type="textarea" :rows="7" placeholder='{"interface": "GE0/0/1"}' />
+        </el-form-item>
+        <el-form-item label="说明">
+          <el-input v-model="templateDialog.form.description" type="textarea" :rows="2" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="templateDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="templateDialog.saving" @click="saveActionTemplate">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="templateManager.visible" title="动作参数模板" width="860px">
+      <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+        <div class="workbench-toolbar-left">
+          <el-input v-model="templateManager.search" clearable placeholder="搜索模板名称 / 说明" style="width: 240px" @keyup.enter="loadActionTemplates" />
+          <el-button type="primary" @click="loadActionTemplates">查询</el-button>
+        </div>
+        <div class="workbench-toolbar-right">
+          <el-button v-if="canManage" @click="openSaveTemplate">新建模板</el-button>
+        </div>
+      </div>
+      <el-table v-loading="templateManager.loading" :data="actionTemplates.items" size="small" stripe>
+        <el-table-column label="模板" min-width="180">
+          <template #default="{ row }">
+            <div class="netops-device-cell">
+              <span class="netops-device-name">{{ row.name }}</span>
+              <span class="netops-device-sub">{{ row.description || '未填写说明' }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column prop="action_code" label="动作" width="160" />
+        <el-table-column prop="platform_code" label="平台" width="130">
+          <template #default="{ row }">{{ row.platform_code || '不限' }}</template>
+        </el-table-column>
+        <el-table-column label="参数" min-width="220">
+          <template #default="{ row }">
+            <span class="netops-template-params">{{ JSON.stringify(row.parameters || {}) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="更新" width="170">
+          <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
+        </el-table-column>
+        <el-table-column v-if="canManage" label="操作" width="130" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="editActionTemplate(row)">编辑</el-button>
+            <el-button link type="danger" size="small" @click="removeActionTemplate(row)">删除</el-button>
+          </template>
+        </el-table-column>
+        <template #empty><el-empty description="暂无参数模板" :image-size="60" /></template>
+      </el-table>
+    </el-dialog>
+
+    <el-dialog v-model="batchDialog.visible" title="批量执行平台动作" width="900px">
+      <el-form label-width="100px">
+        <el-form-item label="目标设备">
+          <el-select
+            v-model="batchDialog.deviceIds"
+            multiple
+            filterable
+            remote
+            reserve-keyword
+            :remote-method="searchActionDevices"
+            :loading="actionDevices.loading"
+            placeholder="搜索并选择设备（最多 50 台）"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="item in actionDevices.items"
+              :key="item.id"
+              :label="`${item.hostname || item.id}（${item.ip_address || item.id}）`"
+              :value="item.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="参数模板">
+          <el-select v-model="batchDialog.templateId" clearable filterable placeholder="可选" style="width: 100%" @change="applyBatchTemplate">
+            <el-option
+              v-for="item in actionTemplates.items"
+              :key="item.id"
+              :label="`${item.name}（${item.action_code}）`"
+              :value="item.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="动作编码" required>
+          <el-input v-model="batchDialog.actionCode" maxlength="64" placeholder="选择模板后可自动填充" />
+        </el-form-item>
+        <el-form-item label="参数 JSON">
+          <el-input v-model="batchDialog.parametersText" type="textarea" :rows="4" />
+        </el-form-item>
+      </el-form>
+      <div v-if="batchDialog.result" style="margin-top: 8px">
+        <el-alert
+          :title="`成功 ${batchDialog.result.succeeded} 台，失败 ${batchDialog.result.failed} 台`"
+          :type="batchDialog.result.failed ? 'warning' : 'success'"
+          :closable="false"
+          show-icon
+        />
+        <el-table :data="batchDialog.result.items" size="small" stripe style="margin-top: 10px" max-height="280">
+          <el-table-column prop="device_id" label="设备" min-width="180" />
+          <el-table-column label="结果" width="90">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.success ? 'success' : 'danger'">{{ row.success ? '成功' : '失败' }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="record_count" label="记录数" width="90" />
+          <el-table-column prop="parse_status" label="解析状态" width="110" />
+          <el-table-column prop="error" label="错误" min-width="220" show-overflow-tooltip />
+        </el-table>
+      </div>
+      <template #footer>
+        <el-button @click="batchDialog.visible = false">关闭</el-button>
+        <el-button type="primary" :loading="batchDialog.running" @click="runBatchAction">执行</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -526,11 +677,16 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Cpu, RefreshRight } from '@element-plus/icons-vue'
 import {
   approvePlatformRelease,
+  batchExecutePlatformActions,
+  createPlatformActionTemplate,
   createPlatformProfile,
   createPlatformRelease,
+  deletePlatformActionTemplate,
   deletePlatformProfile,
   deletePlatformRelease,
   executePlatformAction,
+  listPlatformActionTemplates,
+  updatePlatformActionTemplate,
   getPlatformCapabilities,
   getPlatformProfile,
   getPlatformProfileHealth,
@@ -601,12 +757,36 @@ const actionForm = reactive({
   device_id: '',
   action_code: '',
   parametersText: '',
+  template_id: '',
   running: false,
   deviceMissingProfile: false,
 })
 const actionOptions = ref([])
 const actionResult = ref(null)
 const actionRuns = reactive({ items: [], loading: false })
+const actionTemplates = reactive({ items: [], loading: false })
+const templateDialog = reactive({
+  visible: false,
+  saving: false,
+  editing: null,
+  form: {
+    name: '',
+    action_code: '',
+    platform_code: '',
+    parametersText: '{}',
+    description: '',
+  },
+})
+const templateManager = reactive({ visible: false, loading: false, search: '' })
+const batchDialog = reactive({
+  visible: false,
+  running: false,
+  deviceIds: [],
+  templateId: '',
+  actionCode: '',
+  parametersText: '{}',
+  result: null,
+})
 const actionRecords = computed(() => (actionResult.value?.records || []).slice(0, 50))
 const actionColumns = computed(() => {
   const first = actionRecords.value[0]
@@ -750,7 +930,10 @@ function reloadActive() {
 }
 function onTabChange() {
   if (activeTab.value === 'conflicts') loadConflicts()
-  if (activeTab.value === 'actions' && !actionDevices.loaded) searchActionDevices('')
+  if (activeTab.value === 'actions') {
+    if (!actionDevices.loaded) searchActionDevices('')
+    if (!actionTemplates.items.length) loadActionTemplates()
+  }
 }
 
 async function searchActionDevices(keyword) {
@@ -843,6 +1026,177 @@ async function loadActionRuns() {
     ElMessage.error(error?.response?.data?.detail || '加载执行记录失败')
   } finally {
     actionRuns.loading = false
+  }
+}
+
+function parseJsonObject(text, label) {
+  const raw = String(text || '').trim()
+  if (!raw) return {}
+  const parsed = JSON.parse(raw)
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${label}必须是 JSON 对象`)
+  }
+  return parsed
+}
+
+async function loadActionTemplates() {
+  actionTemplates.loading = true
+  templateManager.loading = true
+  try {
+    const data = await listPlatformActionTemplates({
+      search: templateManager.search || undefined,
+    })
+    actionTemplates.items = Array.isArray(data?.items) ? data.items : []
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    actionTemplates.loading = false
+    templateManager.loading = false
+  }
+}
+
+function openTemplateManager() {
+  templateManager.visible = true
+  loadActionTemplates()
+}
+
+function openSaveTemplate() {
+  templateDialog.editing = null
+  Object.assign(templateDialog.form, {
+    name: '',
+    action_code: actionForm.action_code || '',
+    platform_code: '',
+    parametersText: actionForm.parametersText || '{}',
+    description: '',
+  })
+  templateDialog.visible = true
+}
+
+function editActionTemplate(row) {
+  templateDialog.editing = row.id
+  Object.assign(templateDialog.form, {
+    name: row.name || '',
+    action_code: row.action_code || '',
+    platform_code: row.platform_code || '',
+    parametersText: JSON.stringify(row.parameters || {}, null, 2),
+    description: row.description || '',
+  })
+  templateDialog.visible = true
+}
+
+async function saveActionTemplate() {
+  if (!templateDialog.form.name.trim() || !templateDialog.form.action_code.trim()) {
+    ElMessage.warning('请填写模板名称与动作编码')
+    return
+  }
+  let parameters
+  try {
+    parameters = parseJsonObject(templateDialog.form.parametersText, '参数')
+  } catch (error) {
+    ElMessage.error(error.message || '参数 JSON 无效')
+    return
+  }
+  const payload = {
+    name: templateDialog.form.name.trim(),
+    action_code: templateDialog.form.action_code.trim(),
+    platform_code: templateDialog.form.platform_code.trim(),
+    parameters,
+    description: templateDialog.form.description,
+  }
+  templateDialog.saving = true
+  try {
+    if (templateDialog.editing) {
+      await updatePlatformActionTemplate(templateDialog.editing, payload)
+      ElMessage.success('参数模板已更新')
+    } else {
+      await createPlatformActionTemplate(payload)
+      ElMessage.success('参数模板已创建')
+    }
+    templateDialog.visible = false
+    await loadActionTemplates()
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '保存参数模板失败')
+  } finally {
+    templateDialog.saving = false
+  }
+}
+
+async function removeActionTemplate(row) {
+  try {
+    await ElMessageBox.confirm(`删除参数模板 ${row.name}？`, '删除模板', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deletePlatformActionTemplate(row.id)
+    ElMessage.success('参数模板已删除')
+    if (actionForm.template_id === row.id) actionForm.template_id = ''
+    if (batchDialog.templateId === row.id) batchDialog.templateId = ''
+    await loadActionTemplates()
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '删除参数模板失败')
+  }
+}
+
+function applyActionTemplate(templateId) {
+  const template = actionTemplates.items.find(item => item.id === templateId)
+  if (!template) return
+  actionForm.action_code = template.action_code
+  actionForm.parametersText = JSON.stringify(template.parameters || {}, null, 2)
+}
+
+function applyBatchTemplate(templateId) {
+  const template = actionTemplates.items.find(item => item.id === templateId)
+  if (!template) return
+  batchDialog.actionCode = template.action_code
+  batchDialog.parametersText = JSON.stringify(template.parameters || {}, null, 2)
+}
+
+function openBatchDialog() {
+  batchDialog.deviceIds = []
+  batchDialog.templateId = ''
+  batchDialog.actionCode = actionForm.action_code || ''
+  batchDialog.parametersText = '{}'
+  batchDialog.result = null
+  batchDialog.visible = true
+  loadActionTemplates()
+  if (!actionDevices.loaded) searchActionDevices('')
+}
+
+async function runBatchAction() {
+  if (!batchDialog.deviceIds.length) {
+    ElMessage.warning('请选择目标设备')
+    return
+  }
+  if (!batchDialog.actionCode.trim()) {
+    ElMessage.warning('请填写动作编码或选择参数模板')
+    return
+  }
+  let parameters
+  try {
+    parameters = parseJsonObject(batchDialog.parametersText, '参数')
+  } catch (error) {
+    ElMessage.error(error.message || '参数 JSON 无效')
+    return
+  }
+  batchDialog.running = true
+  try {
+    batchDialog.result = await batchExecutePlatformActions({
+      device_ids: batchDialog.deviceIds,
+      template_id: batchDialog.templateId || undefined,
+      action_code: batchDialog.actionCode.trim(),
+      parameters,
+    })
+    if (batchDialog.result.failed) {
+      ElMessage.warning(`批量执行完成：成功 ${batchDialog.result.succeeded} 台，失败 ${batchDialog.result.failed} 台`)
+    } else {
+      ElMessage.success(`批量执行完成：成功 ${batchDialog.result.succeeded} 台`)
+    }
+    await loadActionTemplates()
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '批量执行失败')
+  } finally {
+    batchDialog.running = false
   }
 }
 
@@ -1285,5 +1639,12 @@ onMounted(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+}
+
+.netops-template-params {
+  color: var(--el-text-color-secondary);
+  font-family: var(--el-font-family-mono, monospace);
+  font-size: 12px;
+  word-break: break-all;
 }
 </style>

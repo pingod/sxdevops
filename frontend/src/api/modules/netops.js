@@ -550,6 +550,11 @@ export const updatePlatformReleaseAction = (id, actionCode, data) => request.put
 export const listPlatformConflicts = (params = {}) => request.get('/netops/platforms/identification-conflicts/', { params })
 export const previewPlatformAction = (data) => request.post('/netops/platforms/actions/preview/', data)
 export const executePlatformAction = (data) => request.post('/netops/platforms/actions/execute/', data)
+export const batchExecutePlatformActions = (data) => request.post('/netops/platforms/actions/batch/', data)
+export const listPlatformActionTemplates = (params = {}) => request.get('/netops/platforms/action-templates/', { params })
+export const createPlatformActionTemplate = (data) => request.post('/netops/platforms/action-templates/', data)
+export const updatePlatformActionTemplate = (id, data) => request.put(`/netops/platforms/action-templates/${id}/`, data)
+export const deletePlatformActionTemplate = (id) => request.delete(`/netops/platforms/action-templates/${id}/`)
 export const listDeviceActionRuns = (deviceId, params = {}) => request.get(`/netops/platforms/devices/${deviceId}/action-runs/`, { params })
 
 // ── Wave 8 对象存储 ──

@@ -10,7 +10,7 @@ from django.urls import reverse
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
-from netops.platforms import librenms, services
+from netops.platforms import action_templates, librenms, services
 from netops.platforms.urls import router
 from netops.platforms.views import (
     LibreNMSBindingViewSet,
@@ -654,6 +654,81 @@ class LibreNMSAlertMappingTests(SimpleTestCase):
         )
         self.assertEqual(librenms._native_device_id({'device_id': '9'}), '9')
         self.assertEqual(librenms._native_device_id({}), '')
+
+
+class PlatformActionTemplateTests(SimpleTestCase):
+    def test_template_payload_is_validated(self):
+        with self.assertRaisesMessage(ValueError, '模板名称不能为空'):
+            action_templates.create_template({'id': 'sx-1'}, {})
+        with self.assertRaisesMessage(ValueError, '动作编码不能为空'):
+            action_templates.create_template({'id': 'sx-1'}, {'name': '巡检'})
+        with self.assertRaisesMessage(ValueError, 'action_code 必须'):
+            action_templates.create_template(
+                {'id': 'sx-1'}, {'name': '巡检', 'action_code': 'Show Version'},
+            )
+        with self.assertRaisesMessage(ValueError, 'JSON 对象'):
+            action_templates.create_template(
+                {'id': 'sx-1'},
+                {'name': '巡检', 'action_code': 'show_version', 'parameters': ['x']},
+            )
+        with self.assertRaisesMessage(ValueError, 'platform_code 必须'):
+            action_templates.create_template(
+                {'id': 'sx-1'},
+                {
+                    'name': '巡检', 'action_code': 'show_version',
+                    'platform_code': 'Huawei VRP',
+                },
+            )
+
+    def test_template_parameters_accept_json_string_and_limit_size(self):
+        self.assertEqual(
+            action_templates._parameters('{"interface": "GE0/0/1"}'),
+            {'interface': 'GE0/0/1'},
+        )
+        self.assertEqual(action_templates._parameters(''), {})
+        with self.assertRaisesMessage(ValueError, '超过 20000 字节'):
+            action_templates._parameters({'payload': 'x' * 20001})
+
+    def test_template_requires_netops_user(self):
+        with self.assertRaisesMessage(ValueError, '网络运维用户标识'):
+            action_templates.create_template(
+                {}, {'name': '巡检', 'action_code': 'show_version'},
+            )
+
+    def test_batch_requires_devices_action_and_limit(self):
+        with self.assertRaisesMessage(ValueError, 'device_ids 必须是非空数组'):
+            action_templates.batch_execute({}, {'id': 'sx-1'})
+        with self.assertRaisesMessage(ValueError, '请选择动作或参数模板'):
+            action_templates.batch_execute({'device_ids': ['d-1']}, {'id': 'sx-1'})
+        with self.assertRaisesMessage(ValueError, '单次最多执行 50 台设备'):
+            action_templates.batch_execute(
+                {'device_ids': [f'd-{index}' for index in range(51)],
+                 'action_code': 'show_version'},
+                {'id': 'sx-1'},
+            )
+
+    def test_batch_records_per_device_results(self):
+        def fake_execute(data, user):
+            if data['device_id'] == 'd-2':
+                raise RuntimeError('设备不可达')
+            return {'success': True, 'records': [{'if': 1}], 'parse_status': 'OK'}
+
+        with mock.patch.object(services, 'execute_action', side_effect=fake_execute):
+            payload = action_templates.batch_execute(
+                {'device_ids': ['d-1', 'd-2', 'd-1'], 'action_code': 'show_version'},
+                {'id': 'sx-1'},
+            )
+        self.assertEqual(payload['succeeded'], 1)
+        self.assertEqual(payload['failed'], 1)
+        self.assertEqual([item['device_id'] for item in payload['items']], ['d-1', 'd-2'])
+        self.assertEqual(payload['items'][0]['record_count'], 1)
+        self.assertIn('设备不可达', payload['items'][1]['error'])
+
+    def test_template_permissions_are_declared(self):
+        mapping = PlatformRegistryViewSet().rbac_permissions
+        self.assertEqual(mapping['action_templates'], 'netops.platform.view')
+        self.assertEqual(mapping['action_template_detail'], 'netops.platform.view')
+        self.assertEqual(mapping['action_batch_execute'], 'netops.platform.manage')
 
 
 class PlatformIdentificationPayloadTests(SimpleTestCase):

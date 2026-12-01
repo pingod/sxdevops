@@ -9,7 +9,7 @@ from rest_framework.response import Response
 from netops.core.audit import mirror_event
 from netops.core.views import NetopsConflict, NetopsServiceViewSet, translate_engine_exception
 
-from . import librenms, services
+from . import action_templates, librenms, services
 
 
 class LibreNMSUnavailableAPI(APIException):
@@ -26,6 +26,15 @@ def _run(function, *args, **kwargs):
         if getattr(exc, 'status_code', None) == 409:
             raise NetopsConflict(str(exc)) from exc
         raise translate_engine_exception(exc) from exc
+
+
+def _require_manage(request):
+    from rest_framework.exceptions import PermissionDenied
+
+    from rbac.services import user_has_permissions
+
+    if not user_has_permissions(request.user, ['netops.platform.manage']):
+        raise PermissionDenied('没有管理平台动作模板的权限。')
 
 
 def _summary_text(payload, *keys):
@@ -47,6 +56,9 @@ class PlatformRegistryViewSet(NetopsServiceViewSet):
         'identification_conflicts': 'netops.platform.view',
         'action_preview': 'netops.platform.manage',
         'action_execute': 'netops.platform.manage',
+        'action_batch_execute': 'netops.platform.manage',
+        'action_templates': 'netops.platform.view',
+        'action_template_detail': 'netops.platform.view',
         'device_action_runs': 'netops.platform.view',
         'identify': 'netops.platform.view',
         'device_identify': 'netops.platform.view',
@@ -98,6 +110,93 @@ class PlatformRegistryViewSet(NetopsServiceViewSet):
                 'action_code': data.get('action_code'),
                 'record_count': len(payload.get('records') or []),
                 'parse_status': payload.get('parse_status'),
+            },
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['get', 'post'], url_path='action-templates')
+    def action_templates(self, request):
+        if request.method == 'POST':
+            _require_manage(request)
+            result = _run(
+                action_templates.create_template,
+                self.netops_user(),
+                request.data or {},
+            )
+            mirror_event(
+                request=request,
+                action='platform.action_template.add',
+                title=f'新增动作参数模板 {result.get("name")}',
+                resource_type='netops_platform_action_template',
+                resource_id=result.get('id', ''),
+                resource_name=result.get('name', ''),
+            )
+            return Response(result, status=http_status.HTTP_201_CREATED)
+        payload = _run(
+            action_templates.list_templates,
+            request.query_params.get('search') or '',
+            request.query_params.get('action_code') or '',
+        )
+        return Response(payload)
+
+    @action(
+        detail=False,
+        methods=['get', 'put', 'patch', 'delete'],
+        url_path=r'action-templates/(?P<template_id>[^/]+)',
+    )
+    def action_template_detail(self, request, template_id=None):
+        if request.method == 'GET':
+            result = _run(action_templates.get_template, template_id)
+            if not result:
+                from rest_framework.exceptions import NotFound
+
+                raise NotFound('参数模板不存在。')
+            return Response(result)
+        _require_manage(request)
+        if request.method == 'DELETE':
+            result = _run(action_templates.delete_template, template_id, self.netops_user())
+            mirror_event(
+                request=request,
+                action='platform.action_template.del',
+                title=f'删除动作参数模板 {result.get("id")}',
+                resource_type='netops_platform_action_template',
+                resource_id=template_id,
+            )
+            return Response(result)
+        result = _run(
+            action_templates.update_template,
+            template_id,
+            self.netops_user(),
+            request.data or {},
+        )
+        mirror_event(
+            request=request,
+            action='platform.action_template.edit',
+            title=f'更新动作参数模板 {result.get("name")}',
+            resource_type='netops_platform_action_template',
+            resource_id=template_id,
+            resource_name=result.get('name', ''),
+        )
+        return Response(result)
+
+    @action(detail=False, methods=['post'], url_path='actions/batch')
+    def action_batch_execute(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        payload = _run(
+            action_templates.batch_execute, data, self.netops_user(),
+        )
+        mirror_event(
+            request=request,
+            action='platform.action.batch_execute',
+            title=f'批量执行平台动作 {payload.get("action_code")}',
+            summary=f"成功 {payload['succeeded']} 台，失败 {payload['failed']} 台",
+            resource_type='netops_platform_action_template'
+            if payload.get('template_id') else 'netops_device',
+            resource_id=str(payload.get('template_id') or ''),
+            severity='warning',
+            metadata={
+                'action_code': payload.get('action_code'),
+                'device_count': len(payload.get('items') or []),
             },
         )
         return Response(payload)
