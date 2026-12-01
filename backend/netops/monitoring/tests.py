@@ -13,8 +13,9 @@ os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops.monitoring import (
     alert_config_service, alert_service, capacity_history_service, capacity_service,
-    collector_compile_service, incident_service, notification_channels, services,
-    snmp_service, telemetry_publish_service, topology_overrides, topology_service,
+    collector_compile_service, incident_aggregation, incident_service,
+    notification_channels, services, snmp_service, telemetry_publish_service,
+    topology_overrides, topology_service,
 )
 from netops.core import notification_settings
 from netops.monitoring.urls import router
@@ -1217,3 +1218,290 @@ class TelemetryPublishTests(SimpleTestCase):
             status = telemetry_publish_service.published_receiver_status()
         self.assertFalse(status['exists'])
         self.assertEqual(status['size'], 0)
+
+
+class IncidentAggregationRuleTests(SimpleTestCase):
+    def test_defaults_when_nothing_stored(self):
+        rules = incident_aggregation.get_rules(_SettingsConn())
+        self.assertTrue(rules['enabled'])
+        self.assertEqual(rules['group_by'], ['alert_type'])
+        self.assertTrue(rules['reachability_merge'])
+        self.assertTrue(rules['notify_on_open'])
+        self.assertTrue(rules['notify_on_resolve'])
+        self.assertEqual(rules['notify_channels'], [])
+
+    def test_save_normalizes_and_preserves_other_settings(self):
+        conn = _SettingsConn({'system_name': '示例平台'})
+        payload = incident_aggregation.save_rules(
+            {
+                'enabled': True,
+                'group_by': ['device', 'site', 'device'],
+                'notify_channels': ['feishu', 'feishu'],
+            },
+            {'username': 'admin'},
+            conn,
+        )
+        self.assertEqual(payload['group_by'], ['device', 'site'])
+        self.assertEqual(payload['notify_channels'], ['feishu'])
+        self.assertEqual(payload['updated_by'], 'admin')
+        self.assertEqual(conn.payload['system_name'], '示例平台')
+        self.assertEqual(
+            conn.payload['incident_aggregation']['group_by'], ['device', 'site'],
+        )
+        self.assertEqual(conn.commits, 1)
+
+    def test_save_rejects_invalid_dimensions_and_channels(self):
+        with self.assertRaisesMessage(ValueError, '不支持的聚合维度'):
+            incident_aggregation.save_rules({'group_by': ['rack']}, {}, _SettingsConn())
+        with self.assertRaisesMessage(ValueError, '至少选择一个'):
+            incident_aggregation.save_rules({'group_by': []}, {}, _SettingsConn())
+        with self.assertRaisesMessage(ValueError, '不支持的通知渠道'):
+            incident_aggregation.save_rules(
+                {'notify_channels': ['email']}, {}, _SettingsConn(),
+            )
+        with self.assertRaisesMessage(ValueError, 'enabled'):
+            incident_aggregation.save_rules({'enabled': 'yes'}, {}, _SettingsConn())
+
+    def test_grouping_policy_disabled_returns_none(self):
+        conn = _SettingsConn({'incident_aggregation': {'enabled': False}})
+        self.assertIsNone(incident_aggregation.grouping_policy(conn))
+
+    def test_viewset_uses_incident_view_permission(self):
+        from netops.monitoring.incident_views import IncidentViewSet
+
+        self.assertEqual(
+            IncidentViewSet.rbac_permissions['aggregation_rules'],
+            'netops.incident.view',
+        )
+
+
+class IncidentGroupingPolicyTests(SimpleTestCase):
+    @staticmethod
+    def _alert(**overrides):
+        alert = {
+            'id': 'a1',
+            'dedupe_key': 'if-down',
+            'source': 'snmp',
+            'severity': 'critical',
+            'title': 'Interface down',
+            'message': 'Gi0/1 down',
+            'device_id': 'd1',
+            'site': 'BJ',
+        }
+        alert.update(overrides)
+        return alert
+
+    def test_legacy_grouping_without_policy(self):
+        from netops.engine.services import monitoring_incident_service as engine
+
+        self.assertEqual(engine.incident_group_key(self._alert()), 'alert:if-down')
+        reachable = self._alert(dedupe_key='snmp_unreachable', title='SNMP unreachable')
+        self.assertEqual(
+            engine.incident_group_key(reachable), 'device:d1:reachability',
+        )
+
+    def test_policy_groups_by_site_across_devices(self):
+        from netops.engine.services import monitoring_incident_service as engine
+
+        policy = {'enabled': True, 'group_by': ['site'], 'reachability_merge': False}
+        first = self._alert()
+        second = self._alert(id='a2', device_id='d2', dedupe_key='cpu-high')
+        self.assertEqual(engine.incident_group_key(first, policy), 'policy:site=BJ')
+        self.assertEqual(
+            engine.incident_group_key(first, policy),
+            engine.incident_group_key(second, policy),
+        )
+
+    def test_reachability_merge_respects_policy_switch(self):
+        from netops.engine.services import monitoring_incident_service as engine
+
+        alert = self._alert(dedupe_key='snmp_unreachable')
+        merged = {'enabled': True, 'group_by': ['alert_type'], 'reachability_merge': True}
+        split = {'enabled': True, 'group_by': ['alert_type'], 'reachability_merge': False}
+        self.assertEqual(
+            engine.incident_group_key(alert, merged), 'device:d1:reachability',
+        )
+        self.assertEqual(
+            engine.incident_group_key(alert, split),
+            'policy:alert_type=snmp_unreachable',
+        )
+
+    def test_disabled_policy_falls_back_to_legacy(self):
+        from netops.engine.services import monitoring_incident_service as engine
+
+        self.assertEqual(
+            engine.incident_group_key(self._alert(), {'enabled': False}),
+            'alert:if-down',
+        )
+
+
+class _IncidentSyncConn:
+    def __init__(self, before=None, after=None, channels=None, settings=None):
+        self.before = [dict(row) for row in (before or [])]
+        self.after = [dict(row) for row in (after or [])]
+        self.channels = [dict(row) for row in (channels or [])]
+        self.settings = dict(settings or {})
+        self.incident_reads = 0
+        self.commits = 0
+
+    def execute(self, sql, params=()):
+        text = ' '.join(sql.split())
+        if 'SELECT value FROM system_settings' in text:
+            if not self.settings:
+                return _ChannelCursor([])
+            return _ChannelCursor([
+                {'value': json.dumps(self.settings, ensure_ascii=False)},
+            ])
+        if 'FROM monitoring_incidents i' in text:
+            self.incident_reads += 1
+            rows = self.before if self.incident_reads == 1 else self.after
+            return _ChannelCursor(rows)
+        if 'FROM global_notification_channels' in text:
+            return _ChannelCursor(self.channels)
+        return _ChannelCursor([])
+
+    def commit(self):
+        self.commits += 1
+
+
+class IncidentSyncNotificationTests(SimpleTestCase):
+    @staticmethod
+    def _row(**overrides):
+        row = {
+            'id': 'incident-1',
+            'incident_key': 'INC-20261201-AAAAAAAA',
+            'title': '接口中断',
+            'summary': 'Gi0/1 down',
+            'severity': 'critical',
+            'site': 'BJ',
+            'primary_device_id': 'd1',
+            'first_seen_at': '2026-12-01T00:00:00+00:00',
+            'last_seen_at': '2026-12-01T00:01:00+00:00',
+            'hostname': 'sw1',
+            'ip_address': '10.0.0.1',
+        }
+        row.update(overrides)
+        return row
+
+    @staticmethod
+    def _channels():
+        return [
+            {
+                'platform': 'feishu',
+                'webhook_url': 'https://open.feishu.cn/hook/x',
+                'enabled': 1,
+                'secret': '',
+            },
+            {
+                'platform': 'wechat',
+                'webhook_url': 'https://qyapi.weixin.qq.com/hook/y',
+                'enabled': 1,
+                'secret': '',
+            },
+        ]
+
+    def _sync(self, conn, sent, send_result=None):
+        result = send_result or [{'platform': 'feishu', 'success': True, 'error': ''}]
+
+        def fake_send(channels, alert):
+            sent.append((channels, alert))
+            return result
+
+        with patch('netops.engine.services.monitoring_incident_service.sync_incidents'), \
+                patch(
+                    'netops.engine.services.notification_service'
+                    '.automatic_notifications_enabled',
+                    return_value=True,
+                ), \
+                patch(
+                    'netops.engine.services.notification_service.send_all_channels',
+                    side_effect=fake_send,
+                ):
+            return incident_service.sync_with_policy(conn)
+
+    def test_opened_incident_is_notified_with_incident_context(self):
+        conn = _IncidentSyncConn([], [self._row()], channels=self._channels())
+        sent = []
+        payload = self._sync(conn, sent)
+        self.assertTrue(payload['synced'])
+        self.assertEqual(payload['opened'], 1)
+        self.assertEqual(payload['resolved'], 0)
+        self.assertEqual(payload['notified'], 1)
+        self.assertEqual(payload['notification_failures'], 0)
+        self.assertEqual(len(sent), 1)
+        channels, alert = sent[0]
+        self.assertEqual(set(channels), {'feishu', 'wechat'})
+        self.assertEqual(alert['status'], 'active')
+        self.assertEqual(alert['severity'], 'critical')
+        self.assertEqual(alert['object_name'], 'sw1')
+        self.assertEqual(alert['ip_address'], '10.0.0.1')
+        self.assertEqual(alert['first_occurrence'], '2026-12-01 00:00:00')
+        self.assertNotIn('https://open.feishu.cn', str(payload))
+
+    def test_resolved_incident_sends_recovery_notification(self):
+        conn = _IncidentSyncConn([self._row()], [], channels=self._channels())
+        sent = []
+        payload = self._sync(conn, sent)
+        self.assertEqual(payload['opened'], 0)
+        self.assertEqual(payload['resolved'], 1)
+        self.assertEqual(len(sent), 1)
+        _channels, alert = sent[0]
+        self.assertEqual(alert['status'], 'resolved')
+        self.assertIn('恢复', alert['message'])
+
+    def test_channel_selection_filters_global_channels(self):
+        settings = {'incident_aggregation': {'notify_channels': ['wechat']}}
+        conn = _IncidentSyncConn(
+            [], [self._row()], channels=self._channels(), settings=settings,
+        )
+        sent = []
+        self._sync(conn, sent)
+        self.assertEqual(set(sent[0][0]), {'wechat'})
+
+    def test_notify_switches_can_disable_dispatch(self):
+        settings = {'incident_aggregation': {'notify_on_open': False}}
+        conn = _IncidentSyncConn(
+            [], [self._row()], channels=self._channels(), settings=settings,
+        )
+        sent = []
+        payload = self._sync(conn, sent)
+        self.assertEqual(payload['opened'], 1)
+        self.assertEqual(payload['notified'], 0)
+        self.assertEqual(sent, [])
+
+    def test_automatic_notification_switch_skips_dispatch(self):
+        conn = _IncidentSyncConn([], [self._row()], channels=self._channels())
+        with patch('netops.engine.services.monitoring_incident_service.sync_incidents'), \
+                patch(
+                    'netops.engine.services.notification_service'
+                    '.automatic_notifications_enabled',
+                    return_value=False,
+                ), \
+                patch(
+                    'netops.engine.services.notification_service.send_all_channels',
+                ) as send:
+            payload = incident_service.sync_with_policy(conn)
+        self.assertEqual(payload['notification_skipped'], 'automatic_notifications_disabled')
+        self.assertEqual(payload['notified'], 0)
+        send.assert_not_called()
+
+    def test_grouping_policy_is_passed_to_engine_sync(self):
+        settings = {'incident_aggregation': {'group_by': ['device', 'severity']}}
+        conn = _IncidentSyncConn([], [], settings=settings)
+        with patch(
+            'netops.engine.services.monitoring_incident_service.sync_incidents',
+        ) as sync:
+            incident_service.sync_with_policy(conn)
+        policy = sync.call_args.kwargs['grouping_policy']
+        self.assertEqual(policy['group_by'], ['device', 'severity'])
+        self.assertTrue(policy['reachability_merge'])
+        self.assertFalse(sync.call_args.kwargs['return_incidents'])
+
+    def test_notification_failure_does_not_fail_sync(self):
+        conn = _IncidentSyncConn([], [self._row()], channels=self._channels())
+        sent = []
+        payload = self._sync(
+            conn, sent, send_result=[{'platform': 'feishu', 'success': False, 'error': 'x'}],
+        )
+        self.assertEqual(payload['notified'], 0)
+        self.assertEqual(payload['notification_failures'], 1)

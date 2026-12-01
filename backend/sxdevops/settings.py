@@ -555,6 +555,10 @@ except (TypeError, ValueError):
 NETOPS_INSPECTION_MASTER_CRON = os.getenv(
     'NETOPS_INSPECTION_MASTER_CRON', '* * * * *'
 ).strip() or '* * * * *'
+# 故障事件按聚合规则从活动告警同步，并按通知联动投递新开/恢复事件。
+NETOPS_INCIDENT_SYNC_CRON = os.getenv(
+    'NETOPS_INCIDENT_SYNC_CRON', '* * * * *'
+).strip() or '* * * * *'
 NETOPS_DATABASE_URL = os.getenv('NETOPS_DATABASE_URL', '').strip() or _postgresql_url(
     DATABASES['netops']
 )

@@ -136,6 +136,28 @@ class Command(BaseCommand):
             misfire_grace_time=120,
         )
 
+    def _register_incident_sync(self, scheduler):
+        """按页面聚合规则同步故障事件，并联动新开/恢复通知。"""
+        from apscheduler.triggers.cron import CronTrigger
+
+        from netops.monitoring.incident_service import scheduled_sync
+
+        expression = getattr(settings, 'NETOPS_INCIDENT_SYNC_CRON', '* * * * *')
+        try:
+            trigger = CronTrigger.from_crontab(expression, timezone=scheduler.timezone)
+        except (ValueError, KeyError):
+            self.stderr.write(f'故障事件同步 cron 非法，使用每分钟同步: {expression}')
+            trigger = CronTrigger(minute='*', timezone=scheduler.timezone)
+        scheduler.add_job(
+            scheduled_sync,
+            trigger,
+            id='netops_incident_sync',
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=120,
+        )
+
     def _register_report_subscriptions(self, scheduler):
         """每分钟创建到期报表订阅并执行待推送/待重试记录。"""
         from netops.reporting.subscriptions import dispatch
@@ -162,6 +184,7 @@ class Command(BaseCommand):
         self._register_import_recovery(scheduler)
         self._register_capacity_snapshot(scheduler)
         self._register_sla_sweep(scheduler)
+        self._register_incident_sync(scheduler)
         self._register_report_subscriptions(scheduler)
         job_count = len(scheduler.get_jobs())
         self.stdout.write(f'netops scheduler 同步完成，任务数: {job_count}')

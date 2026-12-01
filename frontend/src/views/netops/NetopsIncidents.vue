@@ -43,6 +43,10 @@
             <el-icon><Connection /></el-icon>
             同步事件
           </el-button>
+          <el-button @click="openRules">
+            <el-icon><Setting /></el-icon>
+            {{ canManage ? '聚合规则' : '查看规则' }}
+          </el-button>
         </div>
       </div>
 
@@ -257,22 +261,91 @@
         </template>
       </div>
     </el-drawer>
+
+    <el-dialog v-model="rulesVisible" title="故障事件聚合规则" width="600px" destroy-on-close>
+      <div v-loading="rulesLoading" class="incident-rules">
+        <div class="incident-rules-row">
+          <div>
+            <div class="incident-rules-label">启用页面聚合规则</div>
+            <div class="incident-rules-hint">关闭后按引擎默认规则归并：同设备可达性告警合并，其余按告警类型。</div>
+          </div>
+          <el-switch v-model="rules.enabled" :disabled="!canManage" />
+        </div>
+
+        <div class="incident-rules-block">
+          <div class="incident-rules-label">聚合维度</div>
+          <div class="incident-rules-hint">同一维度组合内的活动告警归并为一个故障事件。</div>
+          <el-checkbox-group v-model="rules.group_by" :disabled="!canManage || !rules.enabled">
+            <el-checkbox value="device">设备</el-checkbox>
+            <el-checkbox value="site">站点</el-checkbox>
+            <el-checkbox value="alert_type">告警类型</el-checkbox>
+            <el-checkbox value="severity">级别</el-checkbox>
+          </el-checkbox-group>
+        </div>
+
+        <div class="incident-rules-row">
+          <div>
+            <div class="incident-rules-label">可达性告警合并</div>
+            <div class="incident-rules-hint">同一设备的 Ping / SNMP / SSH 可达性告警合并为一个事件。</div>
+          </div>
+          <el-switch v-model="rules.reachability_merge" :disabled="!canManage || !rules.enabled" />
+        </div>
+
+        <el-divider content-position="left">通知联动</el-divider>
+
+        <div class="incident-rules-row">
+          <div>
+            <div class="incident-rules-label">新开事件通知</div>
+            <div class="incident-rules-hint">同步产生新故障事件时推送全局通知渠道。</div>
+          </div>
+          <el-switch v-model="rules.notify_on_open" :disabled="!canManage || !rules.enabled" />
+        </div>
+        <div class="incident-rules-row">
+          <div>
+            <div class="incident-rules-label">恢复事件通知</div>
+            <div class="incident-rules-hint">故障事件恢复时推送恢复通知。</div>
+          </div>
+          <el-switch v-model="rules.notify_on_resolve" :disabled="!canManage || !rules.enabled" />
+        </div>
+
+        <div class="incident-rules-block">
+          <div class="incident-rules-label">通知渠道</div>
+          <div class="incident-rules-hint">不选择表示使用全部已启用的全局通知渠道；自动通知总开关关闭时不投递。</div>
+          <el-checkbox-group v-model="rules.notify_channels" :disabled="!canManage || !rules.enabled">
+            <el-checkbox value="feishu">飞书</el-checkbox>
+            <el-checkbox value="dingtalk">钉钉</el-checkbox>
+            <el-checkbox value="wechat">企业微信</el-checkbox>
+          </el-checkbox-group>
+        </div>
+
+        <div v-if="rules.updated_at" class="incident-rules-hint">
+          最近更新：{{ formatTime(rules.updated_at) }}
+          <template v-if="rules.updated_by"> · {{ rules.updated_by }}</template>
+        </div>
+      </div>
+      <template #footer>
+        <el-button @click="rulesVisible = false">关闭</el-button>
+        <el-button v-if="canManage" type="primary" :loading="rulesSaving" @click="saveRules">保存规则</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Connection, RefreshRight, WarningFilled } from '@element-plus/icons-vue'
+import { Connection, RefreshRight, Setting, WarningFilled } from '@element-plus/icons-vue'
 import {
   acknowledgeIncident,
   assignIncident,
   createIncidentTicket,
   getIncident,
+  getIncidentAggregationRules,
   getIncidentSummary,
   investigateIncident,
   listIncidents,
   resolveIncident,
+  saveIncidentAggregationRules,
   syncIncidents,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
@@ -305,6 +378,24 @@ const detailLoading = ref(false)
 const activeIncident = ref(null)
 const linkedTickets = ref([])
 const assignee = ref('')
+
+const rulesVisible = ref(false)
+const rulesLoading = ref(false)
+const rulesSaving = ref(false)
+const rules = ref(defaultRules())
+
+function defaultRules() {
+  return {
+    enabled: true,
+    group_by: ['alert_type'],
+    reachability_merge: true,
+    notify_on_open: true,
+    notify_on_resolve: true,
+    notify_channels: [],
+    updated_by: '',
+    updated_at: '',
+  }
+}
 
 const ACTIONS = {
   acknowledge: { request: acknowledgeIncident, label: '确认' },
@@ -397,12 +488,56 @@ async function syncProjection() {
   syncing.value = true
   try {
     const data = await syncIncidents()
-    ElMessage.success(`事件已同步，活动事件 ${data?.active_total ?? 0} 个`)
+    const opened = data?.opened ?? 0
+    const resolved = data?.resolved ?? 0
+    const parts = [`活动事件 ${data?.active_total ?? 0} 个`]
+    if (opened) parts.push(`新开 ${opened} 个`)
+    if (resolved) parts.push(`恢复 ${resolved} 个`)
+    ElMessage.success(`事件已同步：${parts.join('，')}`)
     await Promise.all([load(), loadSummary()])
   } catch (error) {
     ElMessage.error(error?.response?.data?.detail || '同步故障事件失败')
   } finally {
     syncing.value = false
+  }
+}
+
+async function openRules() {
+  rulesVisible.value = true
+  rulesLoading.value = true
+  try {
+    const data = await getIncidentAggregationRules()
+    rules.value = { ...defaultRules(), ...(data || {}) }
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '加载聚合规则失败')
+  } finally {
+    rulesLoading.value = false
+  }
+}
+
+async function saveRules() {
+  if (!rules.value.group_by.length) {
+    ElMessage.warning('至少选择一个聚合维度')
+    return
+  }
+  rulesSaving.value = true
+  try {
+    const payload = {
+      enabled: rules.value.enabled,
+      group_by: rules.value.group_by,
+      reachability_merge: rules.value.reachability_merge,
+      notify_on_open: rules.value.notify_on_open,
+      notify_on_resolve: rules.value.notify_on_resolve,
+      notify_channels: rules.value.notify_channels,
+    }
+    const data = await saveIncidentAggregationRules(payload)
+    rules.value = { ...defaultRules(), ...(data || {}) }
+    ElMessage.success('聚合规则已保存')
+    rulesVisible.value = false
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '保存聚合规则失败')
+  } finally {
+    rulesSaving.value = false
   }
 }
 
@@ -515,5 +650,34 @@ onMounted(async () => {
   display: flex;
   justify-content: flex-end;
   margin-top: 12px;
+}
+
+.incident-rules {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.incident-rules-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.incident-rules-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.incident-rules-label {
+  font-weight: 600;
+}
+
+.incident-rules-hint {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.5;
 }
 </style>

@@ -7,15 +7,22 @@ from __future__ import annotations
 
 from rest_framework import status
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.response import Response
 
 from netops.core.audit import mirror_event
 from netops.core.db import engine_connection
 from netops.core.views import NetopsServiceViewSet
 
-from . import incident_service
+from . import incident_aggregation, incident_service
 from .views import _page_params, _run
+
+
+def _require_manage(request):
+    from rbac.services import user_has_permissions
+
+    if not user_has_permissions(request.user, ['netops.incident.manage']):
+        raise PermissionDenied('没有管理故障事件聚合规则的权限。')
 
 
 def _incidents():
@@ -53,6 +60,7 @@ class IncidentViewSet(NetopsServiceViewSet):
         'list': 'netops.incident.view',
         'retrieve': 'netops.incident.view',
         'summary': 'netops.incident.view',
+        'aggregation_rules': 'netops.incident.view',
         'sync': 'netops.incident.manage',
         'acknowledge': 'netops.incident.manage',
         'investigate': 'netops.incident.manage',
@@ -89,19 +97,55 @@ class IncidentViewSet(NetopsServiceViewSet):
             payload = _run(incident_service.summary, conn)
         return Response(payload)
 
+    @action(detail=False, methods=['get', 'put'], url_path='aggregation-rules')
+    def aggregation_rules(self, request):
+        if request.method == 'GET':
+            return Response(_run(incident_aggregation.get_rules))
+        _require_manage(request)
+        with engine_connection() as conn:
+            payload = _run(
+                incident_aggregation.save_rules,
+                request.data or {}, request.user, conn,
+            )
+        mirror_event(
+            request,
+            action='netops.incident.aggregation.update',
+            title='更新故障事件聚合规则',
+            summary=(
+                f'聚合维度：{"/".join(payload.get("group_by") or [])}；'
+                f'新事件通知：{"开" if payload.get("notify_on_open") else "关"}'
+            ),
+            resource_type='netops.incident.aggregation',
+            resource_id='platform',
+            metadata={
+                'group_by': payload.get('group_by') or [],
+                'reachability_merge': bool(payload.get('reachability_merge')),
+                'notify_channels': payload.get('notify_channels') or [],
+            },
+        )
+        return Response(payload)
+
     @action(detail=False, methods=['post'])
     def sync(self, request):
         with engine_connection() as conn:
-            _run(_incidents().sync_incidents, conn, return_incidents=False)
+            result = _run(incident_service.sync_with_policy, conn)
             payload = _run(incident_service.summary, conn)
         mirror_event(
             request,
             action='netops.incident.sync',
             title='同步故障事件投影',
-            summary=f'活动事件 {payload.get("active_total", 0)} 个',
+            summary=(
+                f'活动事件 {payload.get("active_total", 0)} 个，'
+                f'新开 {result.get("opened", 0)} 个，恢复 {result.get("resolved", 0)} 个'
+            ),
             resource_type='netops.incident',
+            metadata={
+                'opened': result.get('opened', 0),
+                'resolved': result.get('resolved', 0),
+                'notified': result.get('notified', 0),
+            },
         )
-        return Response({'synced': True, **payload})
+        return Response({**payload, **result})
 
     @action(detail=True, methods=['post'])
     def acknowledge(self, request, pk=None):

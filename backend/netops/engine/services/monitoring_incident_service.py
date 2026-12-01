@@ -133,22 +133,58 @@ def _severity(alert: dict[str, Any]) -> str:
     return value if value in SEVERITY_RANK else "warning"
 
 
-def incident_group_key(alert: dict[str, Any]) -> str:
+def _grouping_value(alert: dict[str, Any], dimension: str) -> str:
+    if dimension == "device":
+        return str(alert.get("device_id") or "").strip()
+    if dimension == "site":
+        return str(alert.get("site") or "").strip()
+    if dimension == "severity":
+        return _severity(alert)
+    return str(alert.get("dedupe_key") or alert.get("id") or "").strip()
+
+
+def incident_group_key(
+    alert: dict[str, Any],
+    policy: dict[str, Any] | None = None,
+) -> str:
     """Return a deterministic grouping key for one active alert.
 
     Connectivity failures from the same device are intentionally grouped so
     Ping/SNMP/SSH failures do not create three operator-facing incidents.  All
     other alert types retain their dedupe key to avoid merging unrelated
     capacity or interface problems.
+
+    An operator-configured policy can group alerts by device, site, alert type,
+    and severity.  When the policy is disabled (``None``) the legacy behaviour
+    above is preserved, so grouping remains stable while rules are rolled out.
     """
     device_id = str(alert.get("device_id") or "").strip()
     text = " ".join(
         str(alert.get(field) or "").lower()
         for field in ("dedupe_key", "source", "title", "message")
     )
-    if device_id and any(marker in text for marker in _REACHABILITY_MARKERS):
+    reachability = bool(device_id) and any(
+        marker in text for marker in _REACHABILITY_MARKERS
+    )
+    rules = policy if isinstance(policy, dict) else None
+    if not rules or not rules.get("enabled", True):
+        if reachability:
+            return f"device:{device_id}:reachability"
+        return f"alert:{str(alert.get('dedupe_key') or alert.get('id') or '').strip()}"
+    dimensions = [
+        str(value).strip().lower()
+        for value in rules.get("group_by") or []
+        if str(value).strip().lower() in {"device", "site", "alert_type", "severity"}
+    ]
+    if not dimensions:
+        dimensions = ["alert_type"]
+    if reachability and rules.get("reachability_merge", True):
         return f"device:{device_id}:reachability"
-    return f"alert:{str(alert.get('dedupe_key') or alert.get('id') or '').strip()}"
+    parts = [
+        f"{dimension}={_grouping_value(alert, dimension) or '-'}"
+        for dimension in dimensions
+    ]
+    return "policy:" + "|".join(parts)
 
 
 def incident_id(group_key: str, first_seen_at: str) -> tuple[str, str]:
@@ -183,6 +219,7 @@ def sync_incidents(
     conn,
     *,
     return_incidents: bool = True,
+    grouping_policy: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]] | None:
     """Reconcile active alert events into the incident projection.
 
@@ -194,7 +231,7 @@ def sync_incidents(
     now = utc_now_iso()
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for alert in _active_alerts(conn):
-        groups[incident_group_key(alert)].append(alert)
+        groups[incident_group_key(alert, grouping_policy)].append(alert)
 
     active_ids: list[str] = []
     incident_rows: list[tuple[Any, ...]] = []
@@ -380,11 +417,15 @@ def sync_incidents(
     return list_incidents(conn, status="all", sync=False)["items"]
 
 
-def run_scheduled_incident_projection_sync() -> None:
+def run_scheduled_incident_projection_sync(
+    grouping_policy: dict[str, Any] | None = None,
+) -> None:
     """Refresh incidents from the single-owner APScheduler job."""
     conn = get_db_connection()
     try:
-        sync_incidents(conn, return_incidents=False)
+        sync_incidents(
+            conn, return_incidents=False, grouping_policy=grouping_policy,
+        )
     except Exception:
         conn.rollback()
         raise
@@ -405,9 +446,12 @@ def list_incidents(
     site_ids: tuple[str, ...] | list[str] | None = None,
     device_group_ids: tuple[str, ...] | list[str] | None = None,
     sync: bool = False,
+    grouping_policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if sync:
-        sync_incidents(conn, return_incidents=False)
+        sync_incidents(
+            conn, return_incidents=False, grouping_policy=grouping_policy,
+        )
     clauses: list[str] = []
     params: list[Any] = []
     status_value = (status or "active").lower()
@@ -494,9 +538,17 @@ def list_incidents(
     }
 
 
-def get_incident(conn, incident_id_value: str, *, sync: bool = False) -> dict[str, Any] | None:
+def get_incident(
+    conn,
+    incident_id_value: str,
+    *,
+    sync: bool = False,
+    grouping_policy: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
     if sync:
-        sync_incidents(conn, return_incidents=False)
+        sync_incidents(
+            conn, return_incidents=False, grouping_policy=grouping_policy,
+        )
     row = conn.execute(
         """
         SELECT i.*, d.hostname, d.ip_address

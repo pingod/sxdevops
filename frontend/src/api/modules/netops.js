@@ -149,6 +149,8 @@ export const listIncidents = (params = {}) => request.get('/netops/incidents/', 
 export const getIncident = (id) => request.get(`/netops/incidents/${id}/`)
 export const getIncidentSummary = () => request.get('/netops/incidents/summary/')
 export const syncIncidents = () => request.post('/netops/incidents/sync/')
+export const getIncidentAggregationRules = () => request.get('/netops/incidents/aggregation-rules/')
+export const saveIncidentAggregationRules = (data) => request.put('/netops/incidents/aggregation-rules/', data)
 export const acknowledgeIncident = (id) => request.post(`/netops/incidents/${id}/acknowledge/`)
 export const investigateIncident = (id) => request.post(`/netops/incidents/${id}/investigate/`)
 export const resolveIncident = (id) => request.post(`/netops/incidents/${id}/resolve/`)
