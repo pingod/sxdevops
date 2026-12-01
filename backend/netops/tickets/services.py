@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from netops.core.db import engine_connection
 
@@ -653,8 +653,43 @@ def update_sla_notification_settings(user, data):
     return get_sla_notification_settings()
 
 
-def list_sla_breaches(user, *, page=1, page_size=20, source_type='', kind='',
-                      status='breached', from_date='', to_date=''):
+SLA_BREACH_SELECT = """
+            SELECT clock.id, clock.source_type, clock.kind, clock.status,
+                   clock.started_at, clock.deadline_at, clock.completed_at,
+                   clock.warning_sent_at, clock.updated_at,
+                   policy.policy_id, policy.priority, policy.version AS policy_version,
+                   COALESCE(incident.ticket_number, request.request_number) AS source_number,
+                   COALESCE(incident.title, request.title) AS source_title,
+                   COALESCE(incident.status, request.status) AS source_status,
+                   COALESCE(grp.id, '') AS assignment_group_id,
+                   COALESCE(grp.name, '未分组') AS assignment_group_name
+"""
+
+SLA_BREACH_JOINS = """
+        FROM ticket_sla_clocks clock
+        JOIN ticket_sla_policy_versions policy ON policy.id = clock.policy_version_id
+        LEFT JOIN incident_tickets incident ON incident.id = clock.incident_ticket_id
+        LEFT JOIN service_requests request ON request.id = clock.service_request_id
+        LEFT JOIN ticket_assignment_groups grp
+               ON grp.id = COALESCE(incident.assigned_group_id, request.assignment_group_id)
+              AND grp.tenant_id = clock.tenant_id
+       WHERE {where}
+"""
+
+SLA_BREACH_GROUP_SELECT = """
+            SELECT COALESCE(grp.id, '') AS assignment_group_id,
+                   COALESCE(grp.name, '未分组') AS assignment_group_name,
+                   COUNT(*) AS total,
+                   COUNT(*) FILTER (WHERE clock.status = 'breached') AS breached,
+                   COUNT(*) FILTER (WHERE clock.status = 'running') AS running,
+                   COUNT(*) FILTER (WHERE clock.status = 'met') AS met,
+                   COUNT(*) FILTER (WHERE clock.status = 'paused') AS paused,
+                   COUNT(*) FILTER (WHERE clock.status = 'stopped') AS stopped
+"""
+
+
+def _sla_breach_filters(user, *, source_type='', kind='', status='breached',
+                        from_date='', to_date=''):
     source_type = str(source_type or '').strip()
     kind = str(kind or '').strip()
     status = str(status or '').strip()
@@ -664,8 +699,6 @@ def list_sla_breaches(user, *, page=1, page_size=20, source_type='', kind='',
         raise ValueError('SLA 时钟类型无效')
     if status and status not in SLA_CLOCK_STATUSES:
         raise ValueError('SLA 状态无效')
-    page = _int_value(page, 1, minimum=1)
-    page_size = _int_value(page_size, 20, minimum=1, maximum=200)
     clauses = ['clock.tenant_id = ?']
     params = [_tenant(user)]
     if source_type:
@@ -681,33 +714,51 @@ def list_sla_breaches(user, *, page=1, page_size=20, source_type='', kind='',
         clauses.append('clock.deadline_at >= ?::date')
         params.append(_date_value(from_date, date.today()).isoformat())
     if to_date:
-        clauses.append('clock.deadline_at < (?::date + INTERVAL \'1 day\')')
+        clauses.append("clock.deadline_at < (?::date + INTERVAL '1 day')")
         params.append(_date_value(to_date, date.today()).isoformat())
-    where = ' AND '.join(clauses)
-    base = f'''
-        FROM ticket_sla_clocks clock
-        JOIN ticket_sla_policy_versions policy ON policy.id = clock.policy_version_id
-        LEFT JOIN incident_tickets incident ON incident.id = clock.incident_ticket_id
-        LEFT JOIN service_requests request ON request.id = clock.service_request_id
-       WHERE {where}
-    '''
+    return ' AND '.join(clauses), params
+
+
+def _sla_breach_item(row):
+    item = dict(row)
+    for field in ('started_at', 'deadline_at', 'completed_at',
+                  'warning_sent_at', 'updated_at'):
+        item[field] = _iso_value(item.get(field))
+    return item
+
+
+def _sla_group_item(row):
+    item = dict(row)
+    for field in ('total', 'breached', 'running', 'met', 'paused', 'stopped'):
+        item[field] = int(item.get(field) or 0)
+    return item
+
+
+def _sla_breach_groups(conn, base, params):
+    rows = conn.execute(
+        f'{SLA_BREACH_GROUP_SELECT}{base} '
+        'GROUP BY 1, 2 ORDER BY breached DESC, total DESC, assignment_group_name',
+        tuple(params),
+    ).fetchall()
+    return [_sla_group_item(row) for row in rows]
+
+
+def list_sla_breaches(user, *, page=1, page_size=20, source_type='', kind='',
+                      status='breached', from_date='', to_date=''):
+    where, params = _sla_breach_filters(
+        user, source_type=source_type, kind=kind, status=status,
+        from_date=from_date, to_date=to_date,
+    )
+    page = _int_value(page, 1, minimum=1)
+    page_size = _int_value(page_size, 20, minimum=1, maximum=200)
+    base = SLA_BREACH_JOINS.format(where=where)
     with engine_connection() as conn:
         total = conn.execute(
             f'SELECT COUNT(*) AS total {base}', tuple(params),
         ).fetchone()['total']
         rows = conn.execute(
-            f'''
-            SELECT clock.id, clock.source_type, clock.kind, clock.status,
-                   clock.started_at, clock.deadline_at, clock.completed_at,
-                   clock.warning_sent_at, clock.updated_at,
-                   policy.policy_id, policy.priority, policy.version AS policy_version,
-                   COALESCE(incident.ticket_number, request.request_number) AS source_number,
-                   COALESCE(incident.title, request.title) AS source_title,
-                   COALESCE(incident.status, request.status) AS source_status
-            {base}
-            ORDER BY clock.deadline_at DESC, clock.id
-            LIMIT ? OFFSET ?
-            ''',
+            f'{SLA_BREACH_SELECT}{base} '
+            'ORDER BY clock.deadline_at DESC, clock.id LIMIT ? OFFSET ?',
             tuple(params) + (page_size, (page - 1) * page_size),
         ).fetchall()
         summary_rows = conn.execute(
@@ -717,22 +768,68 @@ def list_sla_breaches(user, *, page=1, page_size=20, source_type='', kind='',
                 GROUP BY status''',
             (_tenant(user),),
         ).fetchall()
+        groups = _sla_breach_groups(conn, base, params)
     summary = {clock_status: 0 for clock_status in SLA_CLOCK_STATUSES}
     for row in summary_rows:
         summary[str(row['status'])] = int(row['total'] or 0)
-    items = []
-    for row in rows:
-        item = dict(row)
-        for field in ('started_at', 'deadline_at', 'completed_at',
-                      'warning_sent_at', 'updated_at'):
-            item[field] = _iso_value(item.get(field))
-        items.append(item)
     return {
-        'items': items,
+        'items': [_sla_breach_item(row) for row in rows],
         'total': int(total or 0),
         'page': page,
         'page_size': page_size,
         'summary': summary,
+        'groups': groups,
+    }
+
+
+def export_sla_breaches(user, params):
+    """按当前筛选导出 SLA 违约报表（CSV/HTML/JSON，最多 5000 条）。"""
+    from . import sla_export
+
+    data = params if isinstance(params, dict) else {}
+    fmt = sla_export.normalize_format(data.get('format'))
+    where, sql_params = _sla_breach_filters(
+        user,
+        source_type=data.get('source_type'),
+        kind=data.get('kind'),
+        status=data.get('status'),
+        from_date=data.get('from'),
+        to_date=data.get('to'),
+    )
+    base = SLA_BREACH_JOINS.format(where=where)
+    with engine_connection() as conn:
+        total = conn.execute(
+            f'SELECT COUNT(*) AS total {base}', tuple(sql_params),
+        ).fetchone()['total']
+        rows = conn.execute(
+            f'{SLA_BREACH_SELECT}{base} '
+            'ORDER BY clock.deadline_at DESC, clock.id LIMIT ?',
+            tuple(sql_params) + (sla_export.MAX_EXPORT_ROWS,),
+        ).fetchall()
+        groups = _sla_breach_groups(conn, base, sql_params)
+    items = [_sla_breach_item(row) for row in rows]
+    report = {
+        'items': items,
+        'total': int(total or 0),
+        'groups': groups,
+        'filters': {
+            'source_type': str(data.get('source_type') or ''),
+            'kind': str(data.get('kind') or ''),
+            'status': str(data.get('status') or 'breached'),
+            'from': str(data.get('from') or ''),
+            'to': str(data.get('to') or ''),
+        },
+        'exported_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+        'truncated': int(total or 0) > len(items),
+    }
+    content = sla_export.render(report, fmt)
+    return {
+        'content': content,
+        'content_type': sla_export.FORMAT_META[fmt][0],
+        'filename': sla_export.filename(fmt),
+        'row_count': len(items),
+        'total': report['total'],
+        'truncated': report['truncated'],
     }
 
 

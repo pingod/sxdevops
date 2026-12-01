@@ -1,6 +1,7 @@
 """Wave 6 工单、服务申请与 SLA 接口。"""
 from __future__ import annotations
 
+from django.http import HttpResponse
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound
@@ -518,6 +519,7 @@ class SlaConfigViewSet(NetopsServiceViewSet):
         'work_calendars': 'netops.sla.view',
         'policies': 'netops.sla.view',
         'breaches': 'netops.sla.view',
+        'breaches_export': 'netops.sla.view',
         'notification_settings': 'netops.sla.view',
     }
 
@@ -584,6 +586,37 @@ class SlaConfigViewSet(NetopsServiceViewSet):
             to_date=request.query_params.get('to') or '',
         )
         return Response(payload)
+
+    @action(detail=False, methods=['get'], url_path='breaches/export')
+    def breaches_export(self, request):
+        payload = _run(
+            services.export_sla_breaches,
+            self.netops_user(),
+            request.query_params,
+        )
+        mirror_event(
+            request=request,
+            action='sla.breaches.export',
+            title=f'SLA 违约报表导出 {payload.get("filename") or ""}',
+            summary=(
+                f'明细 {payload.get("row_count", 0)} 条'
+                + ('，已截断' if payload.get('truncated') else '')
+            ),
+            resource_type='netops_sla_report',
+        )
+        response = HttpResponse(
+            payload.get('content') or b'',
+            content_type=payload.get('content_type') or 'application/octet-stream',
+        )
+        response['Content-Disposition'] = (
+            f'attachment; filename="{payload.get("filename") or "sla-breaches.csv"}"'
+        )
+        response['Content-Length'] = str(len(payload.get('content') or b''))
+        response['X-SLA-Export-Rows'] = str(int(payload.get('row_count') or 0))
+        response['X-SLA-Export-Truncated'] = 'true' if payload.get('truncated') else 'false'
+        response['Cache-Control'] = 'no-store'
+        response['X-Content-Type-Options'] = 'nosniff'
+        return response
 
     @action(detail=False, methods=['get', 'post'], url_path='notification-settings')
     def notification_settings(self, request):

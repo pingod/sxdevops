@@ -147,6 +147,18 @@
               <el-button type="primary" :loading="breaches.loading" @click="loadBreaches">查询</el-button>
             </div>
             <div class="workbench-toolbar-right">
+              <el-dropdown trigger="click" @command="exportBreaches">
+                <el-button :loading="exporting">
+                  导出报表
+                </el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item command="csv">导出 CSV</el-dropdown-item>
+                    <el-dropdown-item command="html">导出 HTML</el-dropdown-item>
+                    <el-dropdown-item command="json">导出 JSON</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
               <span class="netops-form-hint">违约通知</span>
               <el-switch
                 v-model="notification.enabled"
@@ -162,6 +174,21 @@
             <span>已暂停 <strong>{{ breaches.summary.paused || 0 }}</strong></span>
             <span>已达标 <strong>{{ breaches.summary.met || 0 }}</strong></span>
           </div>
+          <el-table
+            class="sla-group-table"
+            :data="breaches.groups"
+            size="small"
+            stripe
+            empty-text="暂无责任组统计"
+          >
+            <el-table-column prop="assignment_group_name" label="责任组" min-width="160" />
+            <el-table-column prop="total" label="总数" width="80" />
+            <el-table-column prop="breached" label="已违约" width="90" />
+            <el-table-column prop="running" label="计时中" width="90" />
+            <el-table-column prop="met" label="已达标" width="90" />
+            <el-table-column prop="paused" label="已暂停" width="90" />
+            <el-table-column prop="stopped" label="已停止" width="90" />
+          </el-table>
           <el-table v-loading="breaches.loading" :data="breaches.items" stripe>
             <el-table-column label="工单" min-width="260">
               <template #default="{ row }">
@@ -176,6 +203,9 @@
                 <span>{{ sourceTypeLabel(row.source_type) }}</span>
                 <span class="netops-device-sub">{{ clockKindLabel(row.kind) }}</span>
               </template>
+            </el-table-column>
+            <el-table-column label="责任组" width="150">
+              <template #default="{ row }">{{ row.assignment_group_name || '未分组' }}</template>
             </el-table-column>
             <el-table-column label="状态" width="100">
               <template #default="{ row }">
@@ -283,6 +313,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { RefreshRight, Timer } from '@element-plus/icons-vue'
 import {
+  exportTicketSlaBreaches,
   getTicketSlaNotificationSettings,
   listTicketSlaBreaches,
   listTicketSlaPolicies,
@@ -329,7 +360,8 @@ const breachFilters = reactive({
   page: 1,
   page_size: 20,
 })
-const breaches = reactive({ loading: false, items: [], total: 0, summary: {} })
+const breaches = reactive({ loading: false, items: [], total: 0, summary: {}, groups: [] })
+const exporting = ref(false)
 const notification = reactive({ enabled: true, saving: false })
 
 const latestPolicies = computed(() => {
@@ -431,6 +463,7 @@ async function loadBreaches() {
     breaches.items = Array.isArray(data?.items) ? data.items : []
     breaches.total = Number(data?.total || 0)
     breaches.summary = data?.summary || {}
+    breaches.groups = Array.isArray(data?.groups) ? data.groups : []
   } catch (error) {
     ElMessage.error(errorMessage(error, '加载 SLA 违约报表失败'))
   } finally {
@@ -440,6 +473,36 @@ async function loadBreaches() {
 function resetBreaches() {
   breachFilters.page = 1
   loadBreaches()
+}
+function breachExportParams() {
+  const [from, to] = breachFilters.range || []
+  return {
+    source_type: breachFilters.source_type || undefined,
+    kind: breachFilters.kind || undefined,
+    status: breachFilters.status || undefined,
+    from: from || undefined,
+    to: to || undefined,
+  }
+}
+async function exportBreaches(format) {
+  exporting.value = true
+  try {
+    const blob = await exportTicketSlaBreaches({ ...breachExportParams(), format })
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '')
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `sla-breaches-${stamp}.${format}`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+    ElMessage.success('SLA 报表已开始下载')
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    exporting.value = false
+  }
 }
 async function loadNotificationSettings() {
   try {
@@ -602,6 +665,10 @@ onMounted(loadAll)
   color: var(--el-text-color-primary);
   font-size: 15px;
   margin-left: 4px;
+}
+
+.sla-group-table {
+  margin-bottom: 16px;
 }
 
 .netops-form-hint {

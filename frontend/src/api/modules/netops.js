@@ -475,6 +475,7 @@ export const saveTicketWorkCalendar = (data) => request.post('/netops/ticket-sla
 export const listTicketSlaPolicies = () => request.get('/netops/ticket-sla/policies/')
 export const saveTicketSlaPolicy = (data) => request.post('/netops/ticket-sla/policies/', data)
 export const listTicketSlaBreaches = (params = {}) => request.get('/netops/ticket-sla/breaches/', { params })
+export const exportTicketSlaBreaches = (params = {}) => request.get('/netops/ticket-sla/breaches/export/', { params, responseType: 'blob' })
 export const getTicketSlaNotificationSettings = () => request.get('/netops/ticket-sla/notification-settings/')
 export const saveTicketSlaNotificationSettings = (data) => request.post('/netops/ticket-sla/notification-settings/', data)
 

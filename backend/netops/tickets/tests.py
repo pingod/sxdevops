@@ -1,4 +1,5 @@
 """Wave 6 工单、服务申请与 SLA 的单元测试（不访问 nexora 数据库）。"""
+import json
 import os
 from datetime import date
 
@@ -13,7 +14,7 @@ from rest_framework.test import APIRequestFactory
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
-from netops.tickets import services
+from netops.tickets import services, sla_export
 from netops.tickets.urls import router
 from netops.tickets.views import (
     AssignmentGroupViewSet,
@@ -116,6 +117,10 @@ class TicketRouteTests(SimpleTestCase):
         self.assertEqual(
             reverse('netops-ticket-sla-breaches'),
             '/api/netops/ticket-sla/breaches/',
+        )
+        self.assertEqual(
+            reverse('netops-ticket-sla-breaches-export'),
+            '/api/netops/ticket-sla/breaches/export/',
         )
         self.assertEqual(
             reverse('netops-ticket-sla-notification-settings'),
@@ -278,6 +283,10 @@ class TicketPermissionTests(SimpleTestCase):
             ('netops.sla.view',),
         )
         self.assertEqual(
+            self._codes(SlaConfigViewSet, 'breaches_export', 'GET'),
+            ('netops.sla.view',),
+        )
+        self.assertEqual(
             self._codes(SlaConfigViewSet, 'notification_settings', 'GET'),
             ('netops.sla.view',),
         )
@@ -385,3 +394,81 @@ class TicketPayloadTests(SimpleTestCase):
         self.assertEqual(
             services._paged({'items': [], 'total': 0})['total_pages'], 1
         )
+
+class SlaExportTests(SimpleTestCase):
+    def _report(self):
+        return {
+            'items': [{
+                'source_type': 'incident',
+                'kind': 'response',
+                'status': 'breached',
+                'source_number': 'INC-1',
+                'source_title': '链路中断',
+                'assignment_group_name': '网络组',
+                'started_at': '2026-12-01T08:00:00+00:00',
+                'deadline_at': '2026-12-01T09:00:00+00:00',
+                'completed_at': '',
+                'warning_sent_at': '',
+                'policy_id': 'P1-RESPONSE',
+                'priority': 'P1',
+            }],
+            'groups': [{
+                'assignment_group_name': '网络组',
+                'total': 1,
+                'breached': 1,
+                'running': 0,
+                'met': 0,
+                'paused': 0,
+                'stopped': 0,
+            }],
+            'total': 1,
+            'exported_at': '2026-12-01T10:00:00+00:00',
+            'truncated': False,
+        }
+
+    def test_format_validation(self):
+        self.assertEqual(sla_export.normalize_format('CSV'), 'csv')
+        with self.assertRaisesMessage(ValueError, '导出格式仅支持'):
+            sla_export.normalize_format('pdf')
+        with self.assertRaisesMessage(ValueError, '导出格式仅支持'):
+            services.export_sla_breaches({}, {'format': 'pdf'})
+
+    def test_csv_contains_group_stats_and_detail(self):
+        content = sla_export.render(self._report(), 'csv')
+        self.assertTrue(content.startswith(b'\xef\xbb\xbf'))
+        text = content.decode('utf-8-sig')
+        self.assertIn('责任组统计', text)
+        self.assertIn('违约明细', text)
+        self.assertIn('网络组', text)
+        self.assertIn('已违约', text)
+        self.assertIn('INC-1', text)
+        self.assertEqual(sla_export.filename('csv').split('.')[-1], 'csv')
+
+    def test_html_escapes_content(self):
+        report = self._report()
+        report['items'][0]['source_title'] = '<script>alert(1)</script>'
+        content = sla_export.render(report, 'html').decode('utf-8')
+        self.assertIn('&lt;script&gt;alert(1)&lt;/script&gt;', content)
+        self.assertNotIn('<script>alert(1)</script>', content)
+        self.assertIn('责任组统计', content)
+
+    def test_json_preserves_report(self):
+        content = sla_export.render(self._report(), 'json').decode('utf-8')
+        payload = json.loads(content)
+        self.assertEqual(payload['items'][0]['source_number'], 'INC-1')
+        self.assertEqual(payload['groups'][0]['breached'], 1)
+
+    def test_csv_escapes_formula_prefix(self):
+        report = self._report()
+        report['items'][0]['source_title'] = '=SUM(1,1)'
+        text = sla_export.render(report, 'csv').decode('utf-8-sig')
+        self.assertIn("'=SUM(1,1)", text)
+
+    def test_truncated_report_is_marked(self):
+        report = self._report()
+        report['truncated'] = True
+        csv_text = sla_export.render(report, 'csv').decode('utf-8-sig')
+        self.assertIn('仅导出前', csv_text)
+        html_text = sla_export.render(report, 'html').decode('utf-8')
+        self.assertIn('仅导出前', html_text)
+        self.assertEqual(sla_export.MAX_EXPORT_ROWS, 5000)
