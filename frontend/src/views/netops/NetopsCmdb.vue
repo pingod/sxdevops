@@ -89,6 +89,7 @@
               <el-button type="primary" @click="loadRacks">查询</el-button>
             </div>
             <div class="workbench-card-actions">
+              <el-button @click="openRackHall()">三维编排</el-button>
               <el-button v-if="canManage" type="primary" @click="openRackDialog()">新建机架</el-button>
             </div>
           </div>
@@ -386,6 +387,110 @@
       </div>
     </el-drawer>
 
+    <el-drawer v-model="rackHall.visible" :title="`机架三维编排${rackHall.siteName ? ` · ${rackHall.siteName}` : ''}`" size="94%">
+      <div v-loading="rackHall.loading">
+        <div class="netops-drawer-toolbar">
+          <span class="netops-drawer-title netops-drawer-title--inline">机房机柜视图</span>
+          <span class="netops-device-sub">拖动机柜内设备到另一机柜的 U 位即可加入迁移批次；同机柜内调整请用布局视图</span>
+          <div class="netops-drawer-toolbar-spacer" />
+          <el-checkbox v-model="rackHall.perspective">透视</el-checkbox>
+          <el-button size="small" @click="loadRackHall">刷新</el-button>
+        </div>
+        <el-alert
+          v-if="rackHall.errors.length"
+          type="error"
+          :closable="false"
+          show-icon
+          title="编排校验未通过"
+          style="margin-bottom: 12px"
+        >
+          <div v-for="item in rackHall.errors" :key="`${item.index}-${item.error}`">
+            第 {{ item.index }} 条：{{ item.error }}{{ item.details?.message ? ` · ${item.details.message}` : '' }}
+          </div>
+        </el-alert>
+        <el-alert
+          v-if="rackHall.truncated"
+          type="info"
+          :closable="false"
+          show-icon
+          :title="`共 ${rackHall.total} 个机架，当前仅展示前 ${rackHall.racks.length} 个；可按站点或搜索词缩小范围后重开`"
+          style="margin-bottom: 12px"
+        />
+        <div class="rack-hall" :class="{ 'rack-hall--perspective': rackHall.perspective }">
+          <div v-for="rack in rackHall.racks" :key="rack.id" class="rack-hall-cabinet">
+            <div class="rack-hall-head">
+              <strong>{{ rack.name }}</strong>
+              <span>{{ [rack.floor, rack.room, rack.row].filter(Boolean).join(' / ') || rack.site_name || '-' }}</span>
+              <span>{{ rack.total_used || 0 }} / {{ rack.total_u || 0 }} U</span>
+            </div>
+            <div class="rack-hall-faces">
+              <span>前</span>
+              <span>后</span>
+            </div>
+            <div
+              class="rack-hall-grid"
+              :style="{ gridTemplateRows: `repeat(${rack.total_u || 42}, 11px)` }"
+              @dragover.prevent="onHallDragOver(rack, $event)"
+              @drop.prevent="dropHallDevice(rack, $event)"
+            >
+              <template v-for="face in ['front', 'rear']" :key="`${rack.id}-${face}`">
+                <div
+                  v-for="u in (Number(rack.total_u) || 0)"
+                  :key="`${rack.id}-${face}-${u}`"
+                  class="rack-hall-slot"
+                  :class="{
+                    'rack-hall-slot--rear': face === 'rear',
+                    'rack-hall-slot--hover': hallHover === `${rack.id}-${face}-${u}`,
+                  }"
+                  :style="{ gridColumn: face === 'front' ? 1 : 2, gridRow: `${(rack.total_u || 0) - u + 1} / span 1` }"
+                />
+              </template>
+              <div
+                v-for="dev in hallUDevices(rack)"
+                :key="`${rack.id}-${dev.id}`"
+                class="rack-hall-device"
+                :class="{ 'rack-hall-device--draggable': canManage, 'rack-hall-device--rear': dev.position === 'rear' }"
+                :draggable="canManage"
+                :style="hallDeviceStyle(rack, dev)"
+                :title="`${dev.name} · U${dev.start_u} · ${dev.height_u}U`"
+                @dragstart="onHallDragStart(dev, rack)"
+                @dragend="onHallDragEnd"
+              >
+                <span>{{ dev.name }}</span>
+              </div>
+            </div>
+          </div>
+          <el-empty v-if="!rackHall.racks.length" description="没有可编排的机架" :image-size="70" />
+        </div>
+
+        <div class="netops-drawer-toolbar">
+          <span class="netops-drawer-title netops-drawer-title--inline">迁移批次</span>
+          <span class="netops-device-sub">{{ rackHall.pending.length }} 条待提交</span>
+          <div class="netops-drawer-toolbar-spacer" />
+          <el-button size="small" :disabled="!rackHall.pending.length" @click="resetRackHall">重置</el-button>
+          <el-button size="small" :disabled="!rackHall.pending.length || !canManage" :loading="rackHall.validating" @click="validateRackHall">仅校验</el-button>
+          <el-button type="primary" size="small" :disabled="!rackHall.pending.length || !canManage" :loading="rackHall.saving" @click="submitRackHall">提交编排</el-button>
+        </div>
+        <el-table :data="rackHall.pending" size="small" stripe>
+          <el-table-column prop="name" label="设备" min-width="150" />
+          <el-table-column prop="from_rack_name" label="原机架" min-width="130" />
+          <el-table-column prop="to_rack_name" label="目标机架" min-width="130" />
+          <el-table-column label="目标 U 位" width="110">
+            <template #default="{ row }">U{{ row.start_u }} · {{ row.height_u }}U</template>
+          </el-table-column>
+          <el-table-column label="安装面" width="90">
+            <template #default="{ row }">{{ row.position === 'rear' ? '后面' : '前面' }}</template>
+          </el-table-column>
+          <el-table-column label="" width="80">
+            <template #default="{ $index }">
+              <el-button link type="danger" size="small" @click="removeHallMove($index)">移除</el-button>
+            </template>
+          </el-table-column>
+          <template #empty><el-empty description="拖动机柜内设备加入迁移批次" :image-size="60" /></template>
+        </el-table>
+      </div>
+    </el-drawer>
+
     <el-dialog v-model="batchDialog.visible" title="批量上架" width="920px">
       <el-alert
         v-if="batchDialog.errors.length"
@@ -586,6 +691,7 @@ import {
   deleteCmdbVrf,
   deleteRackDevice,
   getCmdbRackLayout,
+  getCmdbRacksHall,
   getRackDevicePorts,
   listCmdbDeviceTypes,
   listCmdbRacks,
@@ -641,6 +747,23 @@ const dragDeviceId = ref('')
 const dragHover = ref('')
 const batchDialog = reactive({ visible: false, saving: false, dryRun: false, errors: [], rows: [] })
 const portDialog = reactive({ visible: false, loading: false, device: null, profile: null })
+const rackHall = reactive({
+  visible: false,
+  loading: false,
+  saving: false,
+  validating: false,
+  perspective: true,
+  siteId: '',
+  siteName: '',
+  racks: [],
+  base: [],
+  pending: [],
+  errors: [],
+  total: 0,
+  truncated: false,
+})
+const hallDrag = reactive({ deviceId: '', rackId: '' })
+const hallHover = ref('')
 
 const rackRows = computed(() => {
   const total = Number(rackLayout.rack?.total_u) || 0
@@ -1075,6 +1198,207 @@ async function removeRackDevice(row) {
   }
 }
 
+function normalizeHallRack(rack) {
+  return {
+    ...rack,
+    total_u: Number(rack.total_u) || 42,
+    devices: (rack.devices || rack.placements || []).map((device) => ({ ...device })),
+  }
+}
+
+async function openRackHall(row = null) {
+  const siteId = row?.site_id || rackFilters.site_id || ''
+  const site = sites.value.find((item) => item.id === siteId)
+  rackHall.siteId = siteId
+  rackHall.siteName = site?.site_name || row?.site_name || ''
+  rackHall.visible = true
+  await loadRackHall()
+}
+
+async function loadRackHall() {
+  rackHall.loading = true
+  try {
+    const data = await getCmdbRacksHall({ site_id: rackHall.siteId })
+    rackHall.base = (data?.items || []).map(normalizeHallRack)
+    rackHall.racks = JSON.parse(JSON.stringify(rackHall.base))
+    rackHall.pending = []
+    rackHall.errors = []
+    rackHall.total = data?.total || rackHall.base.length
+    rackHall.truncated = Boolean(data?.truncated)
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载机房机柜视图失败'))
+  } finally {
+    rackHall.loading = false
+  }
+}
+
+function hallUDevices(rack) {
+  return (rack.devices || []).filter(
+    (device) => (device.mount_kind || 'u_mount') === 'u_mount' && device.start_u,
+  )
+}
+
+function hallDeviceStyle(rack, device) {
+  const total = Number(rack.total_u) || 1
+  const start = Math.max(1, Number(device.start_u) || 1)
+  const height = Math.min(
+    Math.max(1, Number(device.height_u) || 1),
+    Math.max(1, total - start + 1),
+  )
+  return {
+    gridColumn: device.position === 'rear' ? 2 : 1,
+    gridRow: `${total - start - height + 2} / span ${height}`,
+  }
+}
+
+function hallRackOf(deviceId) {
+  return rackHall.racks.find((rack) => (rack.devices || []).some((device) => device.id === deviceId))
+}
+
+function hallBaseRackOf(deviceId) {
+  return rackHall.base.find((rack) => (rack.devices || []).some((device) => device.id === deviceId))
+}
+
+function hallDropTarget(rack, event) {
+  const rect = event.currentTarget.getBoundingClientRect()
+  const total = Number(rack.total_u) || 1
+  const rowHeight = rect.height / total
+  const topRow = Math.min(total - 1, Math.max(0, Math.floor((event.clientY - rect.top) / rowHeight)))
+  return {
+    u: total - topRow,
+    face: event.clientX - rect.left < rect.width / 2 ? 'front' : 'rear',
+  }
+}
+
+function onHallDragOver(rack, event) {
+  if (!hallDrag.deviceId) return
+  const { u, face } = hallDropTarget(rack, event)
+  hallHover.value = `${rack.id}-${face}-${u}`
+}
+
+function onHallDragStart(device, rack) {
+  if (!canManage.value) return
+  hallDrag.deviceId = device.id
+  hallDrag.rackId = rack.id
+}
+
+function onHallDragEnd() {
+  hallDrag.deviceId = ''
+  hallDrag.rackId = ''
+  hallHover.value = ''
+}
+
+function rebuildHallModel() {
+  const racks = JSON.parse(JSON.stringify(rackHall.base))
+  for (const move of rackHall.pending) {
+    let device = null
+    for (const rack of racks) {
+      const index = (rack.devices || []).findIndex((item) => item.id === move.device_id)
+      if (index >= 0) {
+        device = rack.devices.splice(index, 1)[0]
+        break
+      }
+    }
+    const target = racks.find((rack) => rack.id === move.to_rack_id)
+    if (!device || !target) continue
+    target.devices.push({
+      ...device,
+      rack_id: target.id,
+      start_u: move.start_u,
+      position: move.position,
+    })
+  }
+  rackHall.racks = racks
+}
+
+function dropHallDevice(targetRack, event) {
+  const deviceId = hallDrag.deviceId
+  onHallDragEnd()
+  if (!deviceId || !canManage.value) return
+  const sourceRack = hallRackOf(deviceId)
+  if (!sourceRack) return
+  if (sourceRack.id === targetRack.id) {
+    ElMessage.info('同一机柜内调整请使用布局视图')
+    return
+  }
+  const device = (sourceRack.devices || []).find((item) => item.id === deviceId)
+  const { u, face } = hallDropTarget(targetRack, event)
+  const height = Math.max(1, Number(device.height_u) || 1)
+  const startU = Math.max(1, Math.min(u, targetRack.total_u - height + 1))
+  const baseRack = hallBaseRackOf(deviceId) || sourceRack
+  const entry = {
+    device_id: deviceId,
+    name: device.name,
+    height_u: height,
+    from_rack_id: baseRack.id,
+    from_rack_name: baseRack.name,
+    to_rack_id: targetRack.id,
+    to_rack_name: targetRack.name,
+    start_u: startU,
+    position: face,
+  }
+  const existing = rackHall.pending.find((item) => item.device_id === deviceId)
+  if (existing) Object.assign(existing, entry)
+  else rackHall.pending.push(entry)
+  rackHall.errors = []
+  rebuildHallModel()
+}
+
+function removeHallMove(index) {
+  rackHall.pending.splice(index, 1)
+  rackHall.errors = []
+  rebuildHallModel()
+}
+
+function resetRackHall() {
+  rackHall.pending = []
+  rackHall.errors = []
+  rackHall.racks = JSON.parse(JSON.stringify(rackHall.base))
+}
+
+function hallBatchItems() {
+  return rackHall.pending.map((move) => ({
+    action: 'move',
+    id: move.device_id,
+    rack_id: move.to_rack_id,
+    start_u: move.start_u,
+    position: move.position,
+  }))
+}
+
+async function validateRackHall() {
+  if (!rackHall.pending.length) return
+  rackHall.validating = true
+  rackHall.errors = []
+  try {
+    await batchRackDevices({ items: hallBatchItems(), dry_run: true })
+    ElMessage.success(`校验通过，共 ${rackHall.pending.length} 条，未写入数据库`)
+  } catch (error) {
+    const payload = error?.response?.data || {}
+    rackHall.errors = payload.errors || []
+    ElMessage.error(payload.detail || '编排校验失败')
+  } finally {
+    rackHall.validating = false
+  }
+}
+
+async function submitRackHall() {
+  if (!rackHall.pending.length) return
+  rackHall.saving = true
+  rackHall.errors = []
+  try {
+    const data = await batchRackDevices({ items: hallBatchItems() })
+    ElMessage.success(`已提交 ${data?.items?.length || 0} 条机架迁移`)
+    await Promise.all([loadRackHall(), loadRacks()])
+  } catch (error) {
+    const payload = error?.response?.data || {}
+    rackHall.errors = payload.errors || []
+    ElMessage.error(payload.detail || '提交编排失败')
+  } finally {
+    rackHall.saving = false
+  }
+}
+
 function openDeviceTypeDialog(row = null) {
   deviceTypeDialog.id = row?.id || ''
   deviceTypeDialog.form = {
@@ -1339,5 +1663,106 @@ onMounted(async () => {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.rack-hall {
+  align-items: flex-start;
+  display: flex;
+  gap: 18px;
+  overflow-x: auto;
+  padding: 16px 10px 22px;
+}
+
+.rack-hall--perspective {
+  perspective: 1500px;
+}
+
+.rack-hall-cabinet {
+  background: var(--el-bg-color);
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 10px;
+  box-shadow: 0 10px 24px rgb(0 0 0 / 8%);
+  flex: 0 0 188px;
+  padding: 10px;
+  transition: transform 0.2s ease;
+}
+
+.rack-hall--perspective .rack-hall-cabinet {
+  transform: rotateY(-14deg) rotateX(2deg);
+}
+
+.rack-hall-head {
+  display: flex;
+  flex-direction: column;
+  font-size: 12px;
+  gap: 2px;
+  margin-bottom: 6px;
+}
+
+.rack-hall-head strong {
+  font-size: 13px;
+}
+
+.rack-hall-head span {
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+}
+
+.rack-hall-faces {
+  color: var(--el-text-color-placeholder);
+  display: grid;
+  font-size: 10px;
+  grid-template-columns: 1fr 1fr;
+  margin-bottom: 2px;
+  text-align: center;
+}
+
+.rack-hall-grid {
+  border-radius: 4px;
+  column-gap: 2px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  overflow: hidden;
+}
+
+.rack-hall-slot {
+  background: var(--el-fill-color-lighter);
+  pointer-events: none;
+}
+
+.rack-hall-slot--rear {
+  background: var(--el-fill-color);
+}
+
+.rack-hall-slot--hover {
+  background: var(--el-color-primary-light-7);
+}
+
+.rack-hall-device {
+  align-items: center;
+  background: linear-gradient(180deg, var(--el-color-primary-light-7), var(--el-color-primary-light-8));
+  border: 1px solid var(--el-color-primary-light-5);
+  border-radius: 3px;
+  color: var(--el-color-primary-dark-2);
+  display: flex;
+  font-size: 10px;
+  margin: 0 1px;
+  overflow: hidden;
+  padding: 0 3px;
+  white-space: nowrap;
+  z-index: 2;
+}
+
+.rack-hall-device--rear {
+  opacity: 0.85;
+}
+
+.rack-hall-device--draggable {
+  cursor: grab;
+}
+
+.rack-hall-device span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 </style>

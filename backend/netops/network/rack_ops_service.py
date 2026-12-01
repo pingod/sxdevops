@@ -5,13 +5,18 @@
 """
 from __future__ import annotations
 
-from netops.engine.services import rack_placement_service, rack_port_profile_service
+from netops.engine.services import (
+    rack_placement_service,
+    rack_port_profile_service,
+    rack_service,
+)
 
 from .services import RACK_DEVICE_CREATE_FIELDS, RACK_DEVICE_UPDATE_FIELDS
 
 BATCH_ACTIONS = ('install', 'move', 'uninstall')
 BATCH_MAX_ITEMS = 100
 BATCH_FIELDS = tuple(dict.fromkeys((*RACK_DEVICE_CREATE_FIELDS, *RACK_DEVICE_UPDATE_FIELDS)))
+HALL_MAX_RACKS = 12
 
 # 重复提交时，资产位于同一机架、同一 U 位且同朝向视为幂等命中。
 IDEMPOTENT_FIELDS = (
@@ -184,4 +189,64 @@ def port_profile(conn, device_id):
             'slots': [],
             'ports': [],
         },
+    }
+
+
+def parse_rack_ids(raw):
+    """解析 ``ids`` 查询参数：逗号分隔、去重、最多 ``HALL_MAX_RACKS`` 个。"""
+    if isinstance(raw, (list, tuple)):
+        values = [str(value) for value in raw]
+    else:
+        values = str(raw or '').split(',')
+    ids = []
+    for value in values:
+        rack_id = value.strip()
+        if rack_id and rack_id not in ids:
+            ids.append(rack_id)
+    if len(ids) > HALL_MAX_RACKS:
+        raise ValueError(f'单次最多加载 {HALL_MAX_RACKS} 个机架')
+    return ids
+
+
+def hall_layout(conn, *, rack_ids=None, site_id='', room='', q=''):
+    """多机架布局读模型，供三维编排视图一次取回多个机架。
+
+    显式 ``ids`` 时逐个校验机架存在；否则按站点/机房与关键词取最近更新的
+    前 ``HALL_MAX_RACKS`` 个机架。端口档案不参与编排，读取时跳过以减少
+    SNMP 聚合开销。
+    """
+    explicit = parse_rack_ids(rack_ids)
+    if explicit:
+        racks = []
+        for rack_id in explicit:
+            try:
+                racks.append(rack_service.get_rack(conn, rack_id))
+            except (LookupError, ValueError) as exc:
+                raise LookupError(f'机架不存在：{rack_id}') from exc
+        total = len(racks)
+    else:
+        payload = rack_service.list_rack_summaries(
+            conn,
+            page=1,
+            page_size=HALL_MAX_RACKS,
+            keyword=str(q or '').strip(),
+            site_id=str(site_id or '').strip(),
+            room=str(room or '').strip(),
+        )
+        racks = list(payload.get('items') or [])
+        total = int(payload.get('total') or len(racks))
+
+    layouts = []
+    for rack in racks:
+        layouts.append(rack_service.get_rack_layout(
+            conn,
+            str(rack.get('id') or ''),
+            include_ports=False,
+            rack=rack,
+        ))
+    return {
+        'items': layouts,
+        'total': total,
+        'limit': HALL_MAX_RACKS,
+        'truncated': total > len(layouts),
     }

@@ -291,6 +291,7 @@ export const deleteCmdbSite = (id, params = {}) => request.delete(`/netops/cmdb-
 export const listCmdbRacks = (params = {}) => request.get('/netops/cmdb-racks/', { params })
 export const getCmdbRack = (id) => request.get(`/netops/cmdb-racks/${id}/`)
 export const getCmdbRackLayout = (id) => request.get(`/netops/cmdb-racks/${id}/layout/`)
+export const getCmdbRacksHall = (params = {}) => request.get('/netops/cmdb-racks/hall/', { params })
 export const getCmdbRackStats = () => request.get('/netops/cmdb-racks/stats/')
 export const createCmdbRack = (data) => request.post('/netops/cmdb-racks/', data)
 export const updateCmdbRack = (id, data) => request.put(`/netops/cmdb-racks/${id}/`, data)

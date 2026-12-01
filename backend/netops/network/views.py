@@ -181,6 +181,7 @@ class RackViewSet(NetopsServiceViewSet):
         'list': 'netops.cmdb.view',
         'retrieve': 'netops.cmdb.view',
         'layout': 'netops.cmdb.view',
+        'hall': 'netops.cmdb.view',
         'stats': 'netops.cmdb.view',
         'create': 'netops.cmdb.manage',
         'update': 'netops.cmdb.manage',
@@ -219,6 +220,18 @@ class RackViewSet(NetopsServiceViewSet):
     def stats(self, request):
         with engine_connection() as conn:
             payload = self.call_service('rack_service', 'get_rack_stats', conn)
+        return Response(payload)
+
+    @action(detail=False, methods=['get'])
+    def hall(self, request):
+        with engine_connection() as conn:
+            payload = _run(
+                rack_ops_service.hall_layout, conn,
+                rack_ids=_query(request, 'ids'),
+                site_id=_query(request, 'site_id'),
+                room=_query(request, 'room'),
+                q=_query(request, 'q') or _query(request, 'keyword'),
+            )
         return Response(payload)
 
     def create(self, request):

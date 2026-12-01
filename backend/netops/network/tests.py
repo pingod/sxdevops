@@ -1,5 +1,6 @@
 """Wave 4 网络 CMDB 与 IPAM 的单元测试（不访问 nexora 数据库）。"""
 import os
+from unittest.mock import patch
 
 from django.apps import apps as django_apps
 from django.test import SimpleTestCase, override_settings
@@ -466,7 +467,72 @@ class RackBatchTests(SimpleTestCase):
         ))
 
 
+class RackHallLayoutTests(SimpleTestCase):
+    def test_hall_requires_cmdb_view(self):
+        from netops.network.views import RackViewSet
+
+        self.assertEqual(RackViewSet.rbac_permissions['hall'], 'netops.cmdb.view')
+
+    def test_parse_rack_ids_trims_and_dedupes(self):
+        self.assertEqual(
+            rack_ops_service.parse_rack_ids(' r1, r2 ,r1,'),
+            ['r1', 'r2'],
+        )
+        self.assertEqual(rack_ops_service.parse_rack_ids(''), [])
+
+    def test_parse_rack_ids_caps_hall_size(self):
+        raw = ','.join(f'r{index}' for index in range(rack_ops_service.HALL_MAX_RACKS + 1))
+        with self.assertRaisesRegex(ValueError, '最多加载'):
+            rack_ops_service.parse_rack_ids(raw)
+
+    def test_explicit_ids_skip_summary_query(self):
+        racks = {'r1': {'id': 'r1', 'name': 'R1', 'total_u': 42},
+                 'r2': {'id': 'r2', 'name': 'R2', 'total_u': 42}}
+        layouts = []
+        with patch.object(rack_ops_service.rack_service, 'get_rack', side_effect=lambda conn, rid: racks[rid]), \
+                patch.object(rack_ops_service.rack_service, 'get_rack_layout',
+                             side_effect=lambda conn, rid, **kwargs: layouts.append((rid, kwargs)) or {'id': rid}), \
+                patch.object(rack_ops_service.rack_service, 'list_rack_summaries',
+                             side_effect=AssertionError('must not query summaries')):
+            payload = rack_ops_service.hall_layout(object(), rack_ids='r2,r1')
+        self.assertEqual(payload['total'], 2)
+        self.assertFalse(payload['truncated'])
+        self.assertEqual([rid for rid, _ in layouts], ['r2', 'r1'])
+        self.assertFalse(layouts[0][1]['include_ports'])
+        self.assertEqual(layouts[0][1]['rack']['id'], 'r2')
+
+    def test_missing_explicit_rack_returns_lookup_error(self):
+        with patch.object(rack_ops_service.rack_service, 'get_rack',
+                          side_effect=ValueError('Rack not found: missing')):
+            with self.assertRaisesRegex(LookupError, 'missing'):
+                rack_ops_service.hall_layout(object(), rack_ids='missing')
+
+    def test_summary_query_honors_filters_and_truncation(self):
+        captured = {}
+
+        def summaries(conn, **kwargs):
+            captured.update(kwargs)
+            return {'items': [{'id': 'r1', 'total_u': 42}], 'total': 5}
+
+        with patch.object(rack_ops_service.rack_service, 'list_rack_summaries',
+                          side_effect=summaries), \
+                patch.object(rack_ops_service.rack_service, 'get_rack_layout',
+                             return_value={'id': 'r1', 'devices': []}):
+            payload = rack_ops_service.hall_layout(
+                object(), site_id='site-1', room='A', q='core',
+            )
+        self.assertEqual(captured['page_size'], rack_ops_service.HALL_MAX_RACKS)
+        self.assertEqual(captured['site_id'], 'site-1')
+        self.assertEqual(captured['room'], 'A')
+        self.assertEqual(captured['keyword'], 'core')
+        self.assertTrue(payload['truncated'])
+        self.assertEqual(payload['total'], 5)
+
+
 class RackOpsRouteTests(SimpleTestCase):
+    def test_hall_route_is_reversible(self):
+        url = reverse('netops-cmdb-rack-hall')
+        self.assertEqual(url, '/api/netops/cmdb-racks/hall/')
     def test_batch_route_is_reversible(self):
         url = reverse('netops-cmdb-rack-device-batch')
         self.assertEqual(url, '/api/netops/cmdb-rack-devices/batch/')
