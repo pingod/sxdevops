@@ -716,3 +716,84 @@ class SlaExportTests(SimpleTestCase):
         html_text = sla_export.render(report, 'html').decode('utf-8')
         self.assertIn('仅导出前', html_text)
         self.assertEqual(sla_export.MAX_EXPORT_ROWS, 50000)
+
+
+class _BatchConnection:
+    def __init__(self):
+        self.commits = 0
+        self.rollbacks = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        self.rollbacks += 1
+
+
+class TicketBatchRollbackTests(SimpleTestCase):
+    def test_incident_batch_rolls_back_previous_items_on_failure(self):
+        conn = _BatchConnection()
+        calls = []
+
+        def fake_action(ticket_id, user, data, conn=None):
+            calls.append((ticket_id, conn is not None))
+            if ticket_id == 't2':
+                raise ValueError('工单已关闭')
+            return {'ticket_number': f'INC-{ticket_id}', 'status': 'in_progress'}
+
+        with patch.object(services, 'engine_connection', return_value=conn), patch.object(
+            services, 'perform_incident_action', side_effect=fake_action,
+        ):
+            payload = services.batch_incident_actions(
+                ['t1', 't2'], {}, {'action': 'start', 'rollback_on_failure': True},
+            )
+        self.assertTrue(payload['rolled_back'])
+        self.assertEqual(payload['succeeded'], 0)
+        self.assertEqual(payload['failed'], 2)
+        self.assertTrue(payload['items'][0]['rolled_back'])
+        self.assertIn('工单已关闭', payload['items'][1]['message'])
+        self.assertEqual(conn.rollbacks, 1)
+        self.assertEqual(conn.commits, 0)
+        self.assertEqual(calls, [('t1', True), ('t2', True)])
+
+    def test_incident_batch_commits_once_when_all_succeed(self):
+        conn = _BatchConnection()
+
+        def fake_action(ticket_id, user, data, conn=None):
+            return {'ticket_number': f'INC-{ticket_id}', 'status': 'in_progress'}
+
+        with patch.object(services, 'engine_connection', return_value=conn), patch.object(
+            services, 'perform_incident_action', side_effect=fake_action,
+        ):
+            payload = services.batch_incident_actions(
+                ['t1', 't2'], {}, {'action': 'start', 'rollback_on_failure': True},
+            )
+        self.assertFalse(payload['rolled_back'])
+        self.assertEqual(payload['succeeded'], 2)
+        self.assertEqual(conn.commits, 1)
+        self.assertEqual(conn.rollbacks, 0)
+
+    def test_service_batch_rolls_back_on_failure(self):
+        conn = _BatchConnection()
+
+        def fake_action(request_id, user, data, conn=None):
+            if request_id == 's2':
+                raise ValueError('状态不允许')
+            return {'request_number': f'REQ-{request_id}', 'status': 'approved'}
+
+        with patch.object(services, 'engine_connection', return_value=conn), patch.object(
+            services, 'perform_service_request_action', side_effect=fake_action,
+        ):
+            payload = services.batch_service_request_actions(
+                ['s1', 's2'], {}, {'action': 'approve', 'rollback_on_failure': True},
+            )
+        self.assertTrue(payload['rolled_back'])
+        self.assertEqual(payload['failed'], 2)
+        self.assertTrue(payload['items'][0]['rolled_back'])
+        self.assertEqual(conn.rollbacks, 1)

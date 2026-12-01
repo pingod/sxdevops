@@ -112,6 +112,7 @@
             <div class="workbench-toolbar-right">
               <span class="netops-muted">已选 {{ selectedIncidents.length }} 张</span>
               <template v-if="canManage">
+                <el-checkbox v-model="batchRollback" :disabled="batchRunning">失败回滚</el-checkbox>
                 <el-button :disabled="!selectedIncidents.length || batchRunning" @click="openBatchAssign">批量指派</el-button>
                 <el-button :disabled="!selectedIncidents.length || batchRunning" @click="runBatchIncident('claim')">批量认领</el-button>
                 <el-button :disabled="!selectedIncidents.length || batchRunning" @click="runBatchIncident('start')">批量开始</el-button>
@@ -177,6 +178,7 @@
             <div class="workbench-toolbar-right">
               <span class="netops-muted">已选 {{ selectedServices.length }} 个</span>
               <template v-if="canManage">
+                <el-checkbox v-model="serviceBatchRollback" :disabled="serviceBatchRunning">失败回滚</el-checkbox>
                 <el-button :disabled="!selectedServices.length || serviceBatchRunning" @click="runBatchService('approve')">批量通过</el-button>
                 <el-button :disabled="!selectedServices.length || serviceBatchRunning" @click="runBatchService('claim')">批量认领</el-button>
                 <el-button :disabled="!selectedServices.length || serviceBatchRunning" @click="runBatchService('start')">批量开始</el-button>
@@ -576,6 +578,7 @@ const incidentTable = ref(null)
 const selectedIncidents = ref([])
 const exportingIncidents = ref(false)
 const batchRunning = ref(false)
+const batchRollback = ref(false)
 const batchAssign = reactive({ visible: false, saving: false, groupId: '', assigneeId: '' })
 
 const serviceFilters = reactive({ search: '', status: '', my_todo: false, page: 1, page_size: 20 })
@@ -584,6 +587,7 @@ const serviceTable = ref(null)
 const selectedServices = ref([])
 const exportingServices = ref(false)
 const serviceBatchRunning = ref(false)
+const serviceBatchRollback = ref(false)
 const serviceBatchAssign = reactive({ visible: false, saving: false, groupId: '', assigneeId: '' })
 
 const detail = reactive({ visible: false, loading: false, kind: '', ticket: null, events: [], linkedOrders: [] })
@@ -793,7 +797,10 @@ function batchResultMessage(payload) {
     .slice(0, 10)
     .map(item => `${item.id}：${item.message || '操作失败'}`)
     .join('\n')
-  ElMessageBox.alert(failures, `批量操作完成：成功 ${succeeded} 张，失败 ${failed} 张`, {
+  const title = payload?.rolled_back
+    ? `批量操作失败：整批已回滚，共 ${failed} 张`
+    : `批量操作完成：成功 ${succeeded} 张，失败 ${failed} 张`
+  ElMessageBox.alert(failures, title, {
     type: failed === succeeded ? 'error' : 'warning',
     confirmButtonText: '知道了',
   })
@@ -817,6 +824,7 @@ async function runBatchIncident(action, extra = {}) {
     const payload = await batchIncidentTicketActions({
       ids: selectedIncidents.value.map(row => row.id),
       action,
+      rollback_on_failure: batchRollback.value,
       ...extra,
     })
     batchResultMessage(payload)
@@ -879,7 +887,10 @@ function serviceBatchMessage(payload) {
     .slice(0, 10)
     .map(item => `${item.id}：${item.message || '操作失败'}`)
     .join('\n')
-  ElMessageBox.alert(failures, `批量操作完成：成功 ${succeeded} 个，失败 ${failed} 个`, {
+  const title = payload?.rolled_back
+    ? `批量操作失败：整批已回滚，共 ${failed} 个`
+    : `批量操作完成：成功 ${succeeded} 个，失败 ${failed} 个`
+  ElMessageBox.alert(failures, title, {
     type: failed === succeeded ? 'error' : 'warning',
     confirmButtonText: '知道了',
   })
@@ -903,6 +914,7 @@ async function runBatchService(action, extra = {}) {
     const payload = await batchServiceRequestActions({
       ids: selectedServices.value.map(row => row.id),
       action,
+      rollback_on_failure: serviceBatchRollback.value,
       ...extra,
     })
     serviceBatchMessage(payload)

@@ -195,26 +195,32 @@ def create_ticket_from_incident(incident_id, user):
     return {'ticket': ticket, 'created': bool(created)}
 
 
-def perform_incident_action(ticket_id, user, data):
+def _incident_action(conn, ticket_id, user, payload, action):
+    return _incidents().perform_ticket_action(
+        conn, ticket_id, user,
+        action=action,
+        assignment_group_id=str(payload.get('assignment_group_id') or ''),
+        assignee_id=str(payload.get('assignee_id') or ''),
+        target_ticket_id=str(payload.get('target_ticket_id') or ''),
+        reason=str(payload.get('reason') or ''),
+        summary=str(payload.get('summary') or ''),
+        evidence=payload.get('evidence'),
+    )
+
+
+def perform_incident_action(ticket_id, user, data, conn=None):
     action = str((data or {}).get('action') or '').strip().lower()
     if action not in INCIDENT_ACTIONS:
         raise ValueError('不支持的故障工单操作')
     payload = data or {}
-    with engine_connection() as conn:
+    if conn is not None:
+        return _incident_action(conn, ticket_id, user, payload, action)
+    with engine_connection() as owned:
         try:
-            result = _incidents().perform_ticket_action(
-                conn, ticket_id, user,
-                action=action,
-                assignment_group_id=str(payload.get('assignment_group_id') or ''),
-                assignee_id=str(payload.get('assignee_id') or ''),
-                target_ticket_id=str(payload.get('target_ticket_id') or ''),
-                reason=str(payload.get('reason') or ''),
-                summary=str(payload.get('summary') or ''),
-                evidence=payload.get('evidence'),
-            )
-            conn.commit()
+            result = _incident_action(owned, ticket_id, user, payload, action)
+            owned.commit()
         except Exception:
-            conn.rollback()
+            owned.rollback()
             raise
     return result
 
@@ -234,6 +240,46 @@ def _batch_ids(values):
     return result
 
 
+def _batch_in_transaction(values, action, payload, user, performer, number_key):
+    """同一连接内执行全部条目；任一条失败则整批回滚。"""
+    items = []
+    current = None
+    with engine_connection() as conn:
+        try:
+            for item_id in values:
+                current = item_id
+                result = performer(item_id, user, {**payload, 'action': action}, conn=conn)
+                items.append({
+                    'id': item_id,
+                    'ok': True,
+                    number_key: str(result.get(number_key) or ''),
+                    'status': str(result.get('status') or ''),
+                })
+            conn.commit()
+        except Exception as exc:  # noqa: BLE001 - 整批回滚并逐条说明
+            conn.rollback()
+            message = str(exc) or '操作失败'
+            for item in items:
+                item['ok'] = False
+                item['rolled_back'] = True
+                item['message'] = '因后续条目失败，已随整批回滚'
+            items.append({'id': current, 'ok': False, 'message': message})
+            return {
+                'items': items,
+                'action': action,
+                'rolled_back': True,
+                'succeeded': 0,
+                'failed': len(items),
+            }
+    return {
+        'items': items,
+        'action': action,
+        'rolled_back': False,
+        'succeeded': len(items),
+        'failed': 0,
+    }
+
+
 def batch_incident_actions(ids, user, data):
     """对多张故障工单逐条执行同一动作，失败项不影响其余工单。"""
     values = _batch_ids(ids)
@@ -243,6 +289,10 @@ def batch_incident_actions(ids, user, data):
         raise ValueError('批量操作不支持合并工单')
     if action not in BATCH_INCIDENT_ACTIONS:
         raise ValueError('不支持的故障工单操作')
+    if _as_bool(payload.get('rollback_on_failure')):
+        return _batch_in_transaction(
+            values, action, payload, user, perform_incident_action, 'ticket_number',
+        )
     items = []
     for ticket_id in values:
         try:
@@ -258,6 +308,7 @@ def batch_incident_actions(ids, user, data):
     return {
         'items': items,
         'action': action,
+        'rolled_back': False,
         'succeeded': sum(1 for item in items if item['ok']),
         'failed': sum(1 for item in items if not item['ok']),
     }
@@ -648,26 +699,32 @@ def create_service_request(user, data):
     return result
 
 
-def perform_service_request_action(request_id, user, data):
+def _service_request_action(conn, request_id, user, payload, action):
+    return _service().perform_service_request_action(
+        conn, request_id, user,
+        action=action,
+        assignment_group_id=str(payload.get('assignment_group_id') or '').strip() or None,
+        assignee_id=str(payload.get('assignee_id') or '').strip() or None,
+        reason=str(payload.get('reason') or ''),
+        summary=str(payload.get('summary') or ''),
+        evidence=payload.get('evidence'),
+        change_order_number=str(payload.get('change_order_number') or '').strip() or None,
+    )
+
+
+def perform_service_request_action(request_id, user, data, conn=None):
     payload = data or {}
     action = str(payload.get('action') or '').strip().lower()
     if action not in SERVICE_REQUEST_ACTIONS:
         raise ValueError('不支持的服务申请操作')
-    with engine_connection() as conn:
+    if conn is not None:
+        return _service_request_action(conn, request_id, user, payload, action)
+    with engine_connection() as owned:
         try:
-            result = _service().perform_service_request_action(
-                conn, request_id, user,
-                action=action,
-                assignment_group_id=str(payload.get('assignment_group_id') or '').strip() or None,
-                assignee_id=str(payload.get('assignee_id') or '').strip() or None,
-                reason=str(payload.get('reason') or ''),
-                summary=str(payload.get('summary') or ''),
-                evidence=payload.get('evidence'),
-                change_order_number=str(payload.get('change_order_number') or '').strip() or None,
-            )
-            conn.commit()
+            result = _service_request_action(owned, request_id, user, payload, action)
+            owned.commit()
         except Exception:
-            conn.rollback()
+            owned.rollback()
             raise
     return result
 
@@ -679,6 +736,11 @@ def batch_service_request_actions(ids, user, data):
     action = str(payload.get('action') or '').strip().lower()
     if action not in BATCH_SERVICE_REQUEST_ACTIONS:
         raise ValueError('不支持的服务申请操作')
+    if _as_bool(payload.get('rollback_on_failure')):
+        return _batch_in_transaction(
+            values, action, payload, user, perform_service_request_action,
+            'request_number',
+        )
     items = []
     for request_id in values:
         try:
@@ -696,6 +758,7 @@ def batch_service_request_actions(ids, user, data):
     return {
         'items': items,
         'action': action,
+        'rolled_back': False,
         'succeeded': sum(1 for item in items if item['ok']),
         'failed': sum(1 for item in items if not item['ok']),
     }
