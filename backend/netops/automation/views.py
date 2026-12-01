@@ -770,7 +770,12 @@ class PlaybookExecutionViewSet(NetopsServiceViewSet):
 
     def create(self, request):
         actor = self.netops_user()
-        payload = _run(playbook_runs.create_execution, request.data or {}, user=actor)
+        payload = _run(
+            playbook_runs.create_execution,
+            request.data or {},
+            user=actor,
+            request_user=request.user,
+        )
         awaiting = payload.get('status') == 'awaiting_approval'
         mirror_event(
             request=request,
@@ -799,6 +804,9 @@ class PlaybookExecutionViewSet(NetopsServiceViewSet):
                 'approval_count': payload.get('approval_total') or 0,
                 'change_order_id': payload.get('change_order_id') or '',
                 'change_order_number': payload.get('change_order_number') or '',
+                'mfa_verified_at': payload.get('mfa_verified_at') or '',
+                'command_check_checked': bool((payload.get('command_check') or {}).get('checked')),
+                'command_check_matched': (payload.get('command_check') or {}).get('matched'),
             },
         )
         return Response(payload, status=status.HTTP_201_CREATED)

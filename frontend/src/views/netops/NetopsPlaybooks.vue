@@ -302,6 +302,12 @@
             <el-descriptions-item label="变更工单">
               {{ executionDetail.item.change_order_number || '-' }}
             </el-descriptions-item>
+            <el-descriptions-item label="MFA 校验">
+              <el-tag v-if="executionDetail.item.mfa_verified_at" size="small" type="success">
+                {{ formatTime(executionDetail.item.mfa_verified_at) }}
+              </el-tag>
+              <span v-else>-</span>
+            </el-descriptions-item>
             <el-descriptions-item label="执行人">{{ executionDetail.item.author || '-' }}</el-descriptions-item>
             <el-descriptions-item label="设备数">{{ executionDetail.item.total_devices }}</el-descriptions-item>
             <el-descriptions-item label="成功">{{ executionDetail.item.success_count }}</el-descriptions-item>
@@ -359,6 +365,50 @@
                 <span v-else class="netops-device-sub">等待具备审批权限的账号处理</span>
               </div>
             </div>
+          </template>
+
+          <template v-if="hasCommandCheck">
+            <div class="netops-drawer-section-title">命令比对</div>
+            <el-alert
+              v-if="!commandCheck.checked"
+              :closable="false"
+              type="info"
+              :title="commandCheck.reason || '未执行命令比对'"
+            />
+            <template v-else>
+              <el-alert
+                :closable="false"
+                :type="commandCheck.matched ? 'success' : 'error'"
+                :title="commandCheck.matched
+                  ? 'Playbook 命令与变更工单冻结命令一致'
+                  : 'Playbook 命令与变更工单冻结命令不一致'"
+              />
+              <div class="playbook-command-check">
+                <div
+                  v-for="device in commandCheck.devices"
+                  :key="device.device_id || device.hostname"
+                  class="playbook-command-device"
+                >
+                  <div class="playbook-approval-line">
+                    <el-tag
+                      size="small"
+                      :type="device.matched === true ? 'success' : device.matched === false ? 'danger' : 'info'"
+                    >
+                      {{ device.matched === true ? '一致' : device.matched === false ? '不一致' : '未比对' }}
+                    </el-tag>
+                    <span class="playbook-approval-title">{{ device.hostname || device.device_id || '设备' }}</span>
+                    <span class="netops-device-sub">{{ device.platform || '-' }}</span>
+                  </div>
+                  <div v-if="device.reason" class="netops-device-sub">{{ device.reason }}</div>
+                  <div v-if="device.missing_commands?.length" class="netops-device-sub">
+                    缺少：{{ device.missing_commands.join(' / ') }}
+                  </div>
+                  <div v-if="device.unexpected_commands?.length" class="netops-device-sub">
+                    多出：{{ device.unexpected_commands.join(' / ') }}
+                  </div>
+                </div>
+              </div>
+            </template>
           </template>
 
           <div class="netops-drawer-section-title">设备结果</div>
@@ -508,6 +558,9 @@ const executionStatusOptions = [
   { value: 'cancelled', label: '已取消' },
   { value: 'dry_run_complete', label: '预演完成' },
 ]
+
+const commandCheck = computed(() => executionDetail.item?.command_check || {})
+const hasCommandCheck = computed(() => Object.keys(commandCheck.value).length > 0)
 
 const deviceResultEntries = computed(() => {
   const results = executionDetail.item?.results || {}
@@ -892,6 +945,16 @@ onMounted(() => {
 }
 .playbook-result-alert {
   margin-top: 12px;
+}
+.playbook-command-check {
+  margin-top: 10px;
+}
+.playbook-command-device {
+  padding: 10px 0;
+  border-bottom: 1px dashed var(--el-border-color-lighter);
+}
+.playbook-command-device:last-child {
+  border-bottom: none;
 }
 .playbook-result-device {
   margin-bottom: 14px;

@@ -89,6 +89,17 @@
               </div>
             </el-form-item>
           </el-col>
+          <el-col v-if="form.change_order_id && !form.dry_run" :span="12">
+            <el-form-item label="MFA 动态码">
+              <el-input
+                v-model="form.mfa_code"
+                maxlength="6"
+                placeholder="6 位动态码"
+                autocomplete="one-time-code"
+              />
+              <div class="playbook-form-hint">关联变更工单的实际执行需服务端校验；10 分钟内验证过可留空。</div>
+            </el-form-item>
+          </el-col>
           <el-col :span="12">
             <el-form-item label="并发数">
               <el-input-number v-model="form.concurrency" :min="1" :max="20" style="width: 100%" />
@@ -238,6 +249,7 @@ const form = reactive({
   scenario_id: '',
   device_ids: [],
   change_order_id: '',
+  mfa_code: '',
   concurrency: 1,
   dry_run: false,
   variables: '{}',
@@ -382,6 +394,7 @@ async function prepare() {
   form.playbook_version_id = ''
   form.scenario_id = ''
   form.change_order_id = ''
+  form.mfa_code = ''
   versions.value = []
   scenarios.value = []
   changeOrders.value = []
@@ -458,6 +471,9 @@ async function submit() {
     if (form.source === 'version') payload.playbook_version_id = form.playbook_version_id
     else payload.scenario_id = form.scenario_id
     if (form.change_order_id) payload.change_order_id = form.change_order_id
+    if (form.change_order_id && !form.dry_run && String(form.mfa_code || '').trim()) {
+      payload.mfa_code = String(form.mfa_code).trim()
+    }
     const result = await createPlaybookExecution(payload)
     execution.value = result
     events.value = []

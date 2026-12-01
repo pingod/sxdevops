@@ -15,6 +15,7 @@ import logging
 import re
 import threading
 import uuid
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 
@@ -220,12 +221,17 @@ def extract_phases(value):
     return value
 
 
-def validate_phases(value):
-    """校验阶段语法；审批型步骤由执行记录上的审批门禁接管。"""
+def validate_phases(value, *, allow_raw_commands=False):
+    """校验阶段语法；内置场景沿用历史命令步骤，自定义定义只允许受控动作。"""
     from netops.engine.playbook_scenarios import validate_controlled_phases
 
     phases = extract_phases(value)
     errors = validate_controlled_phases(phases)
+    if allow_raw_commands:
+        errors = [
+            item for item in errors
+            if item.get('code') != 'RAW_COMMAND_DISABLED'
+        ]
     if errors:
         message = errors[0].get('code') or 'INVALID_PLAYBOOK_DEFINITION'
         raise ValueError(f'Playbook 定义不合法：{message}')
@@ -296,6 +302,8 @@ def _decorate(row):
     value['partial_count'] = int(value.get('partial_count') or 0)
     value['change_order_id'] = value.get('change_order_id') or ''
     value['change_order_number'] = value.get('change_order_number') or ''
+    value['mfa_verified_at'] = value.get('mfa_verified_at') or ''
+    value['command_check'] = _json_loads(value.get('command_check_json'), {})
     value.setdefault('approval_total', 0)
     value.setdefault('approval_pending', 0)
     value.setdefault('approval_rejected', 0)
@@ -458,6 +466,8 @@ def execution_ws_snapshot(execution_id):
         'dry_run': bool(row.get('dry_run')),
         'change_order_id': row.get('change_order_id') or '',
         'change_order_number': row.get('change_order_number') or '',
+        'mfa_verified_at': row.get('mfa_verified_at') or '',
+        'command_check': _json_loads(row.get('command_check_json'), {}),
         'approval_total': len(approvals),
         'approval_pending': sum(
             1 for item in approvals if item.get('status') == 'PENDING'
@@ -518,6 +528,201 @@ def _change_order_device_ids(value):
     return ids
 
 
+def _command_lines(value):
+    """把一条工单命令拆成与实际下发一致的行；脚本块保持整体。"""
+    text = str(value or '').replace('\r\n', '\n').replace('\r', '\n').strip()
+    if not text:
+        return []
+    if text.startswith('#!'):
+        return [text]
+    return [line.strip() for line in text.split('\n') if line.strip()]
+
+
+def _change_order_commands(value):
+    """解析变更工单冻结命令；兼容字符串、字典与嵌套列表三种历史格式。"""
+    data = value
+    if isinstance(data, str):
+        data = _json_loads(data, [])
+    if isinstance(data, dict):
+        data = data.get('commands') or data.get('items') or [data]
+    if not isinstance(data, list):
+        return []
+    commands = []
+
+    def append(item):
+        if isinstance(item, str):
+            commands.extend(_command_lines(item))
+            return
+        if not isinstance(item, dict):
+            return
+        nested = item.get('commands')
+        if isinstance(nested, list):
+            for child in nested:
+                append(child)
+            return
+        for key in ('command', 'cmd', 'content', 'text'):
+            if item.get(key):
+                commands.extend(_command_lines(item[key]))
+                return
+
+    for item in data:
+        append(item)
+    return commands
+
+
+def _render_execute_commands(phases, variables, device):
+    """按设备平台渲染 execute 阶段实际会下发的命令。"""
+    from netops.engine.playbook_scenarios import resolve_platform_phases
+
+    device_phases, platform = resolve_platform_phases(
+        phases, device.get('platform'), device.get('vendor'),
+    )
+    commands, actions, _notifications = split_phase_steps(
+        device_phases.get('execute') or [], variables, device,
+    )
+    return commands, actions, platform
+
+
+def evaluate_change_order_commands(phases, variables, device_ids, order_commands):
+    """把 Playbook 实际 execute 命令与工单冻结命令逐设备比对。"""
+    result = {
+        'checked': False,
+        'matched': None,
+        'order_commands': list(order_commands or []),
+        'playbook_commands': [],
+        'devices': [],
+        'checked_at': _iso(),
+    }
+    if not result['order_commands']:
+        result['reason'] = '变更工单未登记冻结命令，未执行命令比对。'
+        return result
+
+    devices = _load_devices(device_ids) if device_ids else {}
+    targets = []
+    for device_id in device_ids:
+        device = devices.get(str(device_id))
+        if device:
+            targets.append(device)
+        else:
+            result['devices'].append({
+                'device_id': str(device_id),
+                'hostname': '',
+                'platform': '',
+                'matched': None,
+                'reason': '设备不存在，未执行命令比对。',
+                'commands': [],
+                'missing_commands': [],
+                'unexpected_commands': [],
+            })
+    if not targets:
+        targets = [{'id': '', 'hostname': '', 'platform': '', 'vendor': ''}]
+
+    expected = Counter(result['order_commands'])
+    seen_playbook_commands = []
+    evaluated = 0
+    for device in targets:
+        device_id = str(device.get('id') or '')
+        hostname = str(device.get('hostname') or device.get('ip_address') or device_id)
+        try:
+            commands, actions, platform = _render_execute_commands(
+                phases, variables, device,
+            )
+        except KeyError as exc:
+            result['devices'].append({
+                'device_id': device_id,
+                'hostname': hostname,
+                'platform': str(device.get('platform') or ''),
+                'matched': None,
+                'reason': f'无法解析设备平台，未执行命令比对：{exc}',
+                'commands': [],
+                'actions': [],
+                'missing_commands': [],
+                'unexpected_commands': [],
+            })
+            continue
+        normalized_commands = []
+        for command in commands:
+            normalized_commands.extend(_command_lines(command))
+        commands = normalized_commands
+        action_codes = [item.get('action_code') for item in actions if item.get('action_code')]
+        if not commands and action_codes:
+            result['devices'].append({
+                'device_id': device_id,
+                'hostname': hostname,
+                'platform': platform,
+                'matched': None,
+                'reason': 'execute 阶段仅包含平台动作，未执行命令级比对。',
+                'commands': [],
+                'actions': action_codes,
+                'missing_commands': [],
+                'unexpected_commands': [],
+            })
+            continue
+        actual = Counter(commands)
+        evaluated += 1
+        for command in commands:
+            if command not in seen_playbook_commands:
+                seen_playbook_commands.append(command)
+        result['devices'].append({
+            'device_id': device_id,
+            'hostname': hostname,
+            'platform': platform,
+            'matched': actual == expected,
+            'reason': '',
+            'commands': commands,
+            'actions': action_codes,
+            'missing_commands': list((expected - actual).elements()),
+            'unexpected_commands': list((actual - expected).elements()),
+        })
+
+    result['playbook_commands'] = seen_playbook_commands
+    if not evaluated:
+        result['reason'] = '没有可解析的目标设备，未执行命令比对。'
+        return result
+    result['checked'] = True
+    result['matched'] = all(
+        item.get('matched') for item in result['devices']
+        if item.get('matched') is not None
+    )
+    return result
+
+
+def command_check_error(check):
+    """把命令比对差异整理成可返回给用户的错误文案。"""
+    differences = []
+    for item in check.get('devices') or []:
+        if item.get('matched') is not False:
+            continue
+        detail = []
+        if item.get('missing_commands'):
+            detail.append('缺少 ' + ' / '.join(item['missing_commands'][:3]))
+        if item.get('unexpected_commands'):
+            detail.append('多出 ' + ' / '.join(item['unexpected_commands'][:3]))
+        name = item.get('hostname') or item.get('device_id') or '设备'
+        differences.append(f'{name}（{"；".join(detail) or "命令不一致"}）')
+    suffix = '；'.join(differences[:3])
+    if len(differences) > 3:
+        suffix += f' 等 {len(differences)} 台设备'
+    return f'Playbook 命令与变更工单冻结命令不一致：{suffix or "存在未登记命令"}。'
+
+
+def require_change_order_mfa(request_user, code):
+    """关联变更工单的实际执行需要 MFA；10 分钟验证窗口可直接复用。"""
+    from netops.core import mfa
+
+    if request_user is None:
+        raise PermissionError('关联变更工单执行需要 MFA 动态码校验。')
+    expires = mfa.recent_verification(request_user)
+    if expires is not None:
+        return _iso(expires)
+    if not str(code or '').strip():
+        raise PermissionError(
+            '关联变更工单执行需要 MFA 动态码；10 分钟内完成过验证可留空。'
+        )
+    result = mfa.verify(request_user, code)
+    return result.get('verified_until') or _iso()
+
+
 def resolve_change_order_binding(conn, reference, device_ids, *, user, dry_run=False):
     """校验并返回执行要绑定的配置变更工单；空引用返回 None。"""
     from netops.engine.core.tenant_policy import tenant_id_for_write
@@ -528,7 +733,8 @@ def resolve_change_order_binding(conn, reference, device_ids, *, user, dry_run=F
     if len(text) > 128 or '\x00' in text:
         raise ValueError('变更工单标识不合法。')
     row = conn.execute(
-        'SELECT id, order_number, title, order_type, status, target_devices_json, tenant_id '
+        'SELECT id, order_number, title, order_type, status, target_devices_json, '
+        'commands_json, tenant_id '
         'FROM change_orders WHERE id = ? OR order_number = ?',
         (text, text),
     ).fetchone()
@@ -561,6 +767,7 @@ def resolve_change_order_binding(conn, reference, device_ids, *, user, dry_run=F
         'id': str(order['id']),
         'order_number': str(order.get('order_number') or ''),
         'title': str(order.get('title') or ''),
+        'commands': _change_order_commands(order.get('commands_json')),
     }
 
 
@@ -572,13 +779,20 @@ def _change_order_binding_error(row):
     try:
         with engine_connection() as conn:
             order = conn.execute(
-                'SELECT status FROM change_orders WHERE id = ?', (reference,)
+                'SELECT status, commands_json FROM change_orders WHERE id = ?',
+                (reference,),
             ).fetchone()
     except Exception:  # noqa: BLE001 - 查询失败按不可执行处理
         logger.warning('Playbook change order revalidation failed', exc_info=True)
         return '关联变更工单校验失败，执行已终止。'
     if not order or str(order['status'] or '') != 'implementing':
         return '关联变更工单已不在实施中状态，执行已终止。'
+    check = _json_loads(row.get('command_check_json'), {})
+    snapshot = check.get('order_commands')
+    if isinstance(snapshot, list):
+        current = _change_order_commands(order.get('commands_json'))
+        if current != snapshot:
+            return '变更工单冻结命令已变更，执行已终止，请重新提交执行。'
     return ''
 
 
@@ -591,7 +805,7 @@ def _published_version(version_id, user):
     return version
 
 
-def create_execution(payload, *, user):
+def create_execution(payload, *, user, request_user=None):
     data = payload if isinstance(payload, dict) else {}
     device_ids = normalize_device_ids(data.get('device_ids'))
     variables = normalize_variables(data.get('variables'))
@@ -626,7 +840,10 @@ def create_execution(payload, *, user):
 
     if not phases_value:
         raise ValueError('请提供 Playbook 场景、已发布版本或自定义阶段。')
-    phases = validate_phases(phases_value)
+    phases = validate_phases(
+        phases_value,
+        allow_raw_commands=bool(scenario and not scenario.get('is_custom')),
+    )
 
     if platform:
         from netops.engine.playbook_scenarios import (
@@ -656,16 +873,29 @@ def create_execution(payload, *, user):
     ).strip()
 
     approvals = []
+    command_check = {}
+    mfa_verified_at = ''
     with engine_connection() as conn:
         binding = resolve_change_order_binding(
             conn, change_reference, device_ids, user=user, dry_run=dry_run,
         ) if change_reference else None
+        if binding:
+            command_check = evaluate_change_order_commands(
+                phases, variables, device_ids, binding.get('commands') or [],
+            )
+            if not dry_run and command_check.get('checked') and not command_check.get('matched'):
+                raise ValueError(command_check_error(command_check))
+            if not dry_run:
+                mfa_verified_at = require_change_order_mfa(
+                    request_user, data.get('mfa_code'),
+                )
         conn.execute(
             '''INSERT INTO playbook_executions
                (id, scenario_id, scenario_name, platform, device_ids, variables,
                 status, dry_run, author, concurrency, phases_json, total_devices,
-                tenant_id, change_order_id, change_order_number, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                tenant_id, change_order_id, change_order_number,
+                mfa_verified_at, command_check_json, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
             (
                 execution_id,
                 scenario_id or 'custom',
@@ -682,6 +912,8 @@ def create_execution(payload, *, user):
                 tenant_id,
                 (binding or {}).get('id'),
                 (binding or {}).get('order_number'),
+                mfa_verified_at,
+                _json_dumps(command_check),
                 now,
                 now,
             ),

@@ -1452,3 +1452,138 @@ class InspectionRuleTests(SimpleTestCase):
         ):
             with self.assertRaisesMessage(LookupError, '关联规则不存在'):
                 inspection_rules.delete_rule('missing')
+
+
+class PlaybookChangeOrderGuardTests(SimpleTestCase):
+    """关联变更工单的 MFA 门禁与命令级比对。"""
+
+    def test_change_order_commands_parses_legacy_shapes(self):
+        self.assertEqual(
+            playbook_runs._change_order_commands(
+                '["interface Gi0/1", {"command": "description uplink"}, '
+                '{"commands": ["shutdown"]}]'
+            ),
+            ['interface Gi0/1', 'description uplink', 'shutdown'],
+        )
+        self.assertEqual(
+            playbook_runs._change_order_commands(
+                [{'cmd': '#!/bin/bash\necho ok'}]
+            ),
+            ['#!/bin/bash\necho ok'],
+        )
+        self.assertEqual(playbook_runs._change_order_commands('not-json'), [])
+
+    def _check(self, execute_steps, order_commands):
+        phases = {'execute': execute_steps}
+        device = {
+            'id': 'dev-1', 'hostname': 'sw1', 'platform': 'cisco_ios',
+            'vendor': 'cisco', 'ip_address': '192.0.2.10',
+        }
+        with mock.patch.object(
+            playbook_runs, '_load_devices', return_value={'dev-1': device}
+        ):
+            return playbook_runs.evaluate_change_order_commands(
+                phases, {}, ['dev-1'], order_commands,
+            )
+
+    def test_matching_execute_commands_pass(self):
+        check = self._check(
+            ['interface Gi0/1', 'description uplink'],
+            ['interface Gi0/1', 'description uplink'],
+        )
+        self.assertTrue(check['checked'])
+        self.assertTrue(check['matched'])
+        self.assertEqual(check['devices'][0]['hostname'], 'sw1')
+        self.assertEqual(
+            check['playbook_commands'], ['interface Gi0/1', 'description uplink']
+        )
+        indented = self._check([' name TEST'], ['name TEST'])
+        self.assertTrue(indented['matched'])
+
+    def test_extra_or_missing_commands_are_reported(self):
+        check = self._check(
+            ['interface Gi0/1', 'shutdown'],
+            ['interface Gi0/1', 'description uplink'],
+        )
+        self.assertTrue(check['checked'])
+        self.assertFalse(check['matched'])
+        device = check['devices'][0]
+        self.assertEqual(device['unexpected_commands'], ['shutdown'])
+        self.assertEqual(device['missing_commands'], ['description uplink'])
+        message = playbook_runs.command_check_error(check)
+        self.assertIn('命令与变更工单冻结命令不一致', message)
+        self.assertIn('sw1', message)
+        self.assertIn('多出 shutdown', message)
+        self.assertIn('缺少 description uplink', message)
+
+    def test_empty_order_commands_skip_comparison(self):
+        check = self._check(['interface Gi0/1'], [])
+        self.assertFalse(check['checked'])
+        self.assertIsNone(check['matched'])
+        self.assertIn('未登记冻结命令', check['reason'])
+
+    def test_mfa_reuses_recent_verification_window(self):
+        from netops.core import mfa
+
+        expires = datetime.now(timezone.utc).replace(microsecond=0)
+        with mock.patch.object(
+            mfa, 'recent_verification', return_value=expires
+        ), mock.patch.object(mfa, 'verify') as verify:
+            value = playbook_runs.require_change_order_mfa(object(), '')
+        self.assertEqual(value, expires.isoformat())
+        verify.assert_not_called()
+
+    def test_mfa_requires_code_without_recent_window(self):
+        from netops.core import mfa
+
+        with mock.patch.object(mfa, 'recent_verification', return_value=None):
+            with self.assertRaisesMessage(PermissionError, 'MFA 动态码'):
+                playbook_runs.require_change_order_mfa(object(), '')
+            with self.assertRaisesMessage(PermissionError, 'MFA 动态码校验'):
+                playbook_runs.require_change_order_mfa(None, '123456')
+
+    def test_mfa_verifies_code_and_propagates_replay(self):
+        from netops.core import mfa
+
+        with mock.patch.object(
+            mfa, 'recent_verification', return_value=None
+        ), mock.patch.object(
+            mfa, 'verify', return_value={'verified_until': '2026-12-01T12:00:00+00:00'}
+        ) as verify:
+            value = playbook_runs.require_change_order_mfa(object(), '123456')
+        self.assertEqual(value, '2026-12-01T12:00:00+00:00')
+        verify.assert_called_once()
+
+        with mock.patch.object(
+            mfa, 'recent_verification', return_value=None
+        ), mock.patch.object(
+            mfa, 'verify', side_effect=ValueError('该验证码已使用，请等待下一个验证码')
+        ):
+            with self.assertRaisesMessage(ValueError, '验证码已使用'):
+                playbook_runs.require_change_order_mfa(object(), '123456')
+
+    def test_decorate_exposes_guard_fields(self):
+        payload = playbook_runs._decorate({
+            'id': 'exec-1',
+            'mfa_verified_at': '2026-12-01T12:00:00+00:00',
+            'command_check_json': '{"checked": true, "matched": true}',
+        })
+        self.assertEqual(payload['mfa_verified_at'], '2026-12-01T12:00:00+00:00')
+        self.assertEqual(payload['command_check'], {'checked': True, 'matched': True})
+
+    def test_builtin_scenarios_allow_legacy_raw_commands(self):
+        phases = playbook_runs.validate_phases(
+            {'execute': ['show clock']}, allow_raw_commands=True,
+        )
+        self.assertEqual(phases['execute'], ['show clock'])
+        with self.assertRaisesMessage(ValueError, 'RAW_COMMAND_DISABLED'):
+            playbook_runs.validate_phases({'execute': ['show clock']})
+
+    def test_action_only_playbook_skips_command_comparison(self):
+        check = self._check(
+            [{'action_code': 'show_version'}], ['show version'],
+        )
+        self.assertFalse(check['checked'])
+        self.assertIsNone(check['matched'])
+        self.assertIn('仅包含平台动作', check['devices'][0]['reason'])
+        self.assertEqual(check['devices'][0]['actions'], ['show_version'])
