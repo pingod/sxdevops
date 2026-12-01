@@ -78,6 +78,10 @@
 
 ## P2 · 监控、Telemetry 与告警
 
+- [x] **设备健康快照采样与覆盖统计** — 已完成（提交 2a73664）：调度器按 `NETOPS_HEALTH_SAMPLE_SECONDS`（默认 60 秒，范围 30–3600）调用引擎写入 `device_health_samples`，新增覆盖查询/手动采样接口与监控页采样状态、手动采样按钮；15 个新用例、monitoring 187 个用例、check 与前端构建通过。
+  范围：调度进程按固定间隔调用引擎 `device_health_service.record_device_health_snapshot`，把设备健康分、告警计数、接口异常与采集状态写入 `device_health_samples`（引擎自带 30 天保留）；新增健康采样覆盖查询与手动采样接口；监控总览显示最近采样时间与 24 小时样本数，管理权限用户可手动记录一次。
+  验收：采样间隔由 `NETOPS_HEALTH_SAMPLE_SECONDS` 控制（默认 60，范围 30–3600），调度任务 `max_instances=1` 且失败不影响其他任务；`GET /monitoring/health-samples/` 返回最近采样时间、总样本数、设备数、24 小时样本数、保留天数与间隔，要求 `netops.monitoring.view`；`POST` 触发一次采样并镜像事件墙，要求 `netops.monitoring.manage`；单元测试、check 与前端构建通过。
+
 - [x] **网络知识图谱浏览与路径追踪** — 已完成（提交 1a3bdaf）：新增图谱浏览/搜索/路径接口与「知识图谱」页面（ECharts 关系图、类型与上限筛选、节点搜索、路径高亮与属性抽屉），复用 `netops.topology.view`；15 个新用例、monitoring 98 个用例、模块可见性 6 个用例、check 与前端构建通过。
   范围：包装引擎 `graph_service.GraphService` 的设备/接口/VLAN/VRF/前缀/IP/路由/终端图谱；新增 `GET /api/netops/knowledge-graph/`（类型过滤、节点上限、计数与截断标记）、`GET /api/netops/knowledge-graph/search/`、`POST /api/netops/knowledge-graph/path/`；前端新增 `/netops/knowledge-graph` 页面（ECharts 图谱、类型/上限筛选、节点搜索、路径追踪与详情抽屉）、路由、菜单与模块注册；测试与文档。
   验收：`types` 仅接受 device/interface/vlan/vrf/prefix/ip_address/route/endpoint，逗号分隔可多选；`limit` 1–5000、默认 1000，边只保留两端节点都在返回集合内的记录，返回 `{nodes,edges,node_count,edge_count,returned_node_count,returned_edge_count,counts,types,limit,truncated}`；搜索 `q` 非空、结果上限 1–200，匹配节点 ID/名称/属性字符串；路径 `source`/`target` 非空，返回节点与边交替的 `path` 及 `hops_count`，无路径 404 中文说明，同节点返回单节点路径；只读、不修改图谱与拓扑；权限 `netops.topology.view`，模块开关 `monitoring`；分模块测试、check 与前端构建通过。
