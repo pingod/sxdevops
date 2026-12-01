@@ -1,10 +1,12 @@
 """知识库、目录与文档管理。
 
-首期只做目录/文档治理：浏览、详情、启用/禁用/删除与目录维护。
-文档导入（解析、分块、向量化）与重建索引依赖模型 Provider，留给后续波次，
-避免在未配置外部模型时触发 embedding 调用。
+覆盖目录/文档治理、ZIP 导入、单文件上传、重建索引与导出。
+上传与导入复用引擎解析、分块与向量化流程；未配置外部向量模型时
+使用引擎内置的本地确定性向量，不会访问外部模型。
 """
 from __future__ import annotations
+
+import os
 
 DOCUMENT_SUMMARY_FIELDS = (
     'id', 'knowledge_base_id', 'name', 'source', 'vendor', 'platform',
@@ -26,6 +28,11 @@ KNOWLEDGE_SCOPES = {'all', 'official', 'enterprise'}
 REINDEX_OPERATIONS = {'reparse', 'rechunk', 'reindex'}
 MAX_BATCH_DELETE = 100
 MAX_IMPORT_BYTES = 64 * 1024 * 1024
+MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+UPLOAD_EXTENSIONS = (
+    '.md', '.markdown', '.txt', '.text', '.log', '.html', '.htm',
+    '.json', '.yaml', '.yml', '.csv', '.xml', '.conf', '.cfg', '.ini',
+)
 EXPORT_TEXT_FIELDS = (
     ('source_type', 64),
     ('directory_path', 500),
@@ -308,6 +315,70 @@ def import_bundle(upload, user, knowledge_base_id=None):
         tenant_id=_tenant_for(user),
         knowledge_base_id=base_id,
     )
+
+
+def upload_document(upload, data, user):
+    """把单个 UTF-8 文本类文档解析、分块并写入知识库。"""
+    data = data if isinstance(data, dict) else {}
+    if upload is None:
+        raise ValueError('请选择要上传的文档')
+    filename = os.path.basename(str(getattr(upload, 'name', '') or '')).strip()
+    if not filename:
+        raise ValueError('上传文件缺少文件名')
+    if len(filename) > 256:
+        raise ValueError('文件名不能超过 256 个字符')
+    extension = os.path.splitext(filename)[1].lower()
+    if extension not in UPLOAD_EXTENSIONS:
+        raise ValueError('仅支持 ' + ' / '.join(UPLOAD_EXTENSIONS) + ' 文件')
+    size = int(getattr(upload, 'size', 0) or 0)
+    if size <= 0:
+        raise ValueError('上传文件不能为空')
+    if size > MAX_UPLOAD_BYTES:
+        raise ValueError(f'上传文件不能超过 {MAX_UPLOAD_BYTES // (1024 * 1024)} MB')
+    payload = upload.read()
+    if not payload:
+        raise ValueError('上传文件不能为空')
+    try:
+        content = payload.decode('utf-8-sig')
+    except UnicodeDecodeError as exc:
+        raise ValueError('文档必须为 UTF-8 编码') from exc
+    if not content.strip():
+        raise ValueError('文档内容不能为空')
+
+    tenant_id = _tenant_for(user)
+    service = _service()
+    base_id = _text(data.get('knowledge_base_id'), 'knowledge_base_id', 256)
+    if base_id:
+        bases = service.list_knowledge_bases(tenant_id=tenant_id)
+        if not any(str(item.get('id')) == base_id for item in bases):
+            raise ValueError('知识库不存在或不属于当前租户')
+    else:
+        created_by = str(user.get('id') or user.get('username') or 'system')
+        base = service.get_or_create_default_knowledge_base(
+            tenant_id=tenant_id, created_by=created_by
+        )
+        base_id = str(base.get('id') or '')
+        if not base_id:
+            raise ValueError('默认知识库不可用')
+    vendor = _text(data.get('vendor'), 'vendor', 128) or 'all'
+    platform = _text(data.get('platform'), 'platform', 128)
+    directory_path = _text(data.get('directory_path'), 'directory_path', 500)
+    metadata = {'source_relative_path': directory_path} if directory_path else {}
+    result = service.add_document_and_chunk(
+        knowledge_base_id=base_id,
+        name=filename,
+        content=content,
+        vendor=vendor,
+        platform=platform or None,
+        knowledge_source_type='user_document',
+        tenant_id=tenant_id,
+        source_trust_level='internal',
+        metadata=metadata,
+        source=f'upload:{filename}',
+    )
+    payload = dict(result) if isinstance(result, dict) else {}
+    payload['knowledge_base_id'] = base_id
+    return payload
 
 
 def create_reindex_job(doc_id, data, user):

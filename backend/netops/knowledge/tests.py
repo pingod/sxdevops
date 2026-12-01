@@ -101,6 +101,10 @@ class KnowledgeRouteTests(SimpleTestCase):
             '/api/netops/knowledge/documents/import/',
         )
         self.assertEqual(
+            reverse('netops-knowledge-document-upload'),
+            '/api/netops/knowledge/documents/upload/',
+        )
+        self.assertEqual(
             reverse('netops-knowledge-document-reindex', args=['d-1']),
             '/api/netops/knowledge/documents/d-1/reindex/',
         )
@@ -780,6 +784,97 @@ class DiagnosticCaseTests(SimpleTestCase):
         self.assertEqual(KnowledgeDiagnosticCaseViewSet.rbac_permissions['update'], 'netops.knowledge.manage')
 
 
+class _Upload:
+    def __init__(self, name, content, size=None):
+        self.name = name
+        self._content = content
+        self.size = len(content) if size is None else size
+
+    def read(self):
+        return self._content
+
+
+class KnowledgeUploadTests(SimpleTestCase):
+    def _fake_service(self, bases=None, default_base='kb-default'):
+        fake = mock.Mock()
+        fake.list_knowledge_bases.return_value = bases or []
+        fake.get_or_create_default_knowledge_base.return_value = {'id': default_base}
+        fake.add_document_and_chunk.return_value = {
+            'document_id': 'doc-1',
+            'name': 'guide.md',
+            'chunk_count': 3,
+            'tenant_id': 'tenant-1',
+        }
+        return fake
+
+    def _call(self, fake, upload, data=None):
+        with mock.patch.object(services, '_service', return_value=fake), \
+                mock.patch.object(services, '_tenant_for', return_value='tenant-1'):
+            return services.upload_document(upload, data or {}, {'username': 'tester'})
+
+    def test_upload_uses_default_base_and_utf8_content(self):
+        fake = self._fake_service()
+        result = self._call(fake, _Upload('../../guide.md', '\ufeff# 标题\n正文'.encode('utf-8')))
+        self.assertEqual(result['knowledge_base_id'], 'kb-default')
+        self.assertEqual(result['chunk_count'], 3)
+        kwargs = fake.add_document_and_chunk.call_args.kwargs
+        self.assertEqual(kwargs['name'], 'guide.md')
+        self.assertEqual(kwargs['content'], '# 标题\n正文')
+        self.assertEqual(kwargs['vendor'], 'all')
+        self.assertIsNone(kwargs['platform'])
+        self.assertEqual(kwargs['knowledge_source_type'], 'user_document')
+        self.assertEqual(kwargs['source_trust_level'], 'internal')
+        self.assertEqual(kwargs['source'], 'upload:guide.md')
+        self.assertEqual(kwargs['tenant_id'], 'tenant-1')
+        self.assertEqual(kwargs['metadata'], {})
+
+    def test_upload_accepts_selected_base_and_metadata(self):
+        fake = self._fake_service(bases=[{'id': 'kb-1', 'name': '网络文档'}])
+        result = self._call(
+            fake,
+            _Upload('run.log', 'line1\nline2'.encode('utf-8')),
+            {
+                'knowledge_base_id': 'kb-1',
+                'vendor': 'Huawei',
+                'platform': 'VRP',
+                'directory_path': '官方文档/Huawei',
+            },
+        )
+        self.assertEqual(result['knowledge_base_id'], 'kb-1')
+        fake.get_or_create_default_knowledge_base.assert_not_called()
+        kwargs = fake.add_document_and_chunk.call_args.kwargs
+        self.assertEqual(kwargs['vendor'], 'Huawei')
+        self.assertEqual(kwargs['platform'], 'VRP')
+        self.assertEqual(kwargs['metadata'], {'source_relative_path': '官方文档/Huawei'})
+
+    def test_upload_rejects_invalid_inputs(self):
+        fake = self._fake_service()
+        cases = (
+            (None, '请选择要上传的文档'),
+            (_Upload('', b'x'), '上传文件缺少文件名'),
+            (_Upload('guide.pdf', b'x'), '仅支持'),
+            (_Upload('guide.md', b''), '上传文件不能为空'),
+            (_Upload('guide.md', b'x', size=services.MAX_UPLOAD_BYTES + 1), '不能超过'),
+            (_Upload('guide.md', '中文'.encode('gbk')), 'UTF-8'),
+            (_Upload('guide.md', b'   \n'), '文档内容不能为空'),
+        )
+        for upload, message in cases:
+            with self.subTest(message=message):
+                with self.assertRaisesMessage(ValueError, message):
+                    self._call(fake, upload)
+        fake.add_document_and_chunk.assert_not_called()
+
+    def test_upload_rejects_unknown_knowledge_base(self):
+        fake = self._fake_service(bases=[{'id': 'kb-other'}])
+        with self.assertRaisesMessage(ValueError, '知识库不存在'):
+            self._call(
+                fake,
+                _Upload('guide.md', b'content'),
+                {'knowledge_base_id': 'kb-missing'},
+            )
+        fake.add_document_and_chunk.assert_not_called()
+
+
 class AiCenterViewTests(SimpleTestCase):
     def test_ai_center_permissions(self):
         self.assertEqual(KnowledgeAssistantViewSet.rbac_permissions['status'], 'netops.knowledge.view')
@@ -792,6 +887,7 @@ class AiCenterViewTests(SimpleTestCase):
         self.assertEqual(KnowledgeUatViewSet.rbac_permissions['sign'], 'netops.knowledge.manage')
         self.assertEqual(KnowledgeConversationViewSet.rbac_permissions['feedback'], 'netops.knowledge.manage')
         self.assertEqual(KnowledgeConversationViewSet.rbac_permissions['model'], 'netops.knowledge.manage')
+        self.assertEqual(KnowledgeDocumentViewSet.rbac_permissions['upload'], 'netops.knowledge.manage')
 
     def test_uat_list_passes_tenant_and_filters(self):
         fake = mock.Mock()

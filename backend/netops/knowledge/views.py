@@ -694,6 +694,7 @@ class KnowledgeDocumentViewSet(NetopsServiceViewSet):
         'batch_delete': 'netops.knowledge.manage',
         'export': 'netops.knowledge.manage',
         'import_bundle': 'netops.knowledge.manage',
+        'upload': 'netops.knowledge.manage',
         'reindex': 'netops.knowledge.manage',
     }
 
@@ -717,6 +718,24 @@ class KnowledgeDocumentViewSet(NetopsServiceViewSet):
             title=f'导入知识文档 {payload.get("document_count", 0)} 个',
             summary=f'来源 {payload.get("schema_version", "-")}，官方声明已降级为用户文档',
             resource_type='netops_knowledge_document',
+        )
+        return Response(payload, status=201)
+
+    @action(detail=False, methods=['post'], url_path='upload')
+    def upload(self, request):
+        payload = _run(
+            services.upload_document,
+            request.FILES.get('file'),
+            request.data or {},
+            self.netops_user(),
+        )
+        mirror_event(
+            request=request,
+            action='knowledge.document.upload',
+            title=f'上传知识文档 {_summary_text(payload, "name")}',
+            summary=f'知识库 {payload.get("knowledge_base_id") or "-"}，{payload.get("chunk_count", 0)} 个分块',
+            resource_type='netops_knowledge_document',
+            resource_id=str(payload.get('document_id') or ''),
         )
         return Response(payload, status=201)
 

@@ -602,6 +602,7 @@ export const performKnowledgeDocumentAction = (id, data) => request.post(`/netop
 export const batchDeleteKnowledgeDocuments = (data) => request.post('/netops/knowledge/documents/batch-delete/', data)
 export const exportKnowledgeDocuments = (params = {}) => request.get('/netops/knowledge/documents/export/', { params, responseType: 'blob' })
 export const importKnowledgeBundle = (data) => request.post('/netops/knowledge/documents/import/', data)
+export const uploadKnowledgeDocument = (data) => request.post('/netops/knowledge/documents/upload/', data)
 export const reindexKnowledgeDocument = (id, data) => request.post(`/netops/knowledge/documents/${id}/reindex/`, data)
 export const getKnowledgeReindexJob = (id) => request.get(`/netops/knowledge/reindex-jobs/${id}/`)
 export const listKnowledgeSources = (params = {}) => request.get('/netops/knowledge/sources/', { params })

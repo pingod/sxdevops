@@ -49,6 +49,10 @@
             <el-icon><Upload /></el-icon>
             导入 ZIP
           </el-button>
+          <el-button v-if="canManage && activeTab === 'documents'" type="primary" plain @click="openUploadDialog">
+            <el-icon><Upload /></el-icon>
+            上传文档
+          </el-button>
           <el-button
             v-if="canManage && activeTab === 'documents'"
             type="danger"
@@ -1135,6 +1139,44 @@
       </el-table>
     </el-dialog>
 
+    <el-dialog v-model="uploadDialog.visible" title="上传知识文档" width="560px">
+      <el-form label-width="92px">
+        <el-form-item label="知识库">
+          <el-select v-model="uploadDialog.knowledgeBaseId" clearable placeholder="默认知识库" style="width: 100%">
+            <el-option v-for="item in bases.items" :key="item.id" :label="item.name || item.id" :value="item.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="文档文件">
+          <el-upload
+            ref="uploadRef"
+            :auto-upload="false"
+            :limit="1"
+            :on-change="onUploadFileChange"
+            :on-remove="onUploadFileRemove"
+            accept=".md,.markdown,.txt,.text,.log,.html,.htm,.json,.yaml,.yml,.csv,.xml,.conf,.cfg,.ini"
+          >
+            <el-button>选择文件</el-button>
+            <template #tip>
+              <div class="el-upload__tip">支持 Markdown、文本、日志、HTML、JSON、YAML、CSV、XML、Conf、INI，UTF-8 编码，≤8 MB。</div>
+            </template>
+          </el-upload>
+        </el-form-item>
+        <el-form-item label="厂商">
+          <el-input v-model="uploadDialog.vendor" placeholder="可选，例如 Huawei" maxlength="128" />
+        </el-form-item>
+        <el-form-item label="平台">
+          <el-input v-model="uploadDialog.platform" placeholder="可选，例如 VRP" maxlength="128" />
+        </el-form-item>
+        <el-form-item label="目录路径">
+          <el-input v-model="uploadDialog.directoryPath" placeholder="可选，例如 官方文档/Huawei" maxlength="500" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="uploadDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="uploadDialog.saving" :disabled="!uploadDialog.file" @click="submitUpload">上传</el-button>
+      </template>
+    </el-dialog>
+
     <input ref="fileInputRef" type="file" accept=".zip,application/zip" hidden @change="onImportFile" />
   </div>
 </template>
@@ -1185,6 +1227,7 @@ import {
   getKnowledgeReindexJob,
   getKnowledgeStats,
   importKnowledgeBundle,
+  uploadKnowledgeDocument,
   listKnowledgeBases,
   listKnowledgeDirectories,
   listKnowledgeDocuments,
@@ -1229,6 +1272,16 @@ const activeTab = ref('documents')
 const exporting = ref(false)
 const importing = ref(false)
 const fileInputRef = ref(null)
+const uploadRef = ref(null)
+const uploadDialog = reactive({
+  visible: false,
+  saving: false,
+  file: null,
+  knowledgeBaseId: '',
+  vendor: '',
+  platform: '',
+  directoryPath: '',
+})
 const loading = reactive({
   stats: false,
   documents: false,
@@ -2496,6 +2549,52 @@ async function onImportFile(event) {
     // 错误提示由请求层统一处理
   } finally {
     importing.value = false
+  }
+}
+
+function openUploadDialog() {
+  Object.assign(uploadDialog, {
+    visible: true,
+    saving: false,
+    file: null,
+    knowledgeBaseId: '',
+    vendor: '',
+    platform: '',
+    directoryPath: '',
+  })
+  uploadRef.value?.clearFiles()
+  if (!bases.items.length) loadBases()
+}
+
+function onUploadFileChange(file) {
+  uploadDialog.file = file?.raw || null
+}
+
+function onUploadFileRemove() {
+  uploadDialog.file = null
+}
+
+async function submitUpload() {
+  if (!uploadDialog.file) {
+    ElMessage.warning('请选择要上传的文档')
+    return
+  }
+  uploadDialog.saving = true
+  try {
+    const form = new FormData()
+    form.append('file', uploadDialog.file)
+    if (uploadDialog.knowledgeBaseId) form.append('knowledge_base_id', uploadDialog.knowledgeBaseId)
+    if (uploadDialog.vendor.trim()) form.append('vendor', uploadDialog.vendor.trim())
+    if (uploadDialog.platform.trim()) form.append('platform', uploadDialog.platform.trim())
+    if (uploadDialog.directoryPath.trim()) form.append('directory_path', uploadDialog.directoryPath.trim())
+    const result = await uploadKnowledgeDocument(form)
+    ElMessage.success(`已上传 ${result?.name || uploadDialog.file.name}，生成 ${result?.chunk_count ?? 0} 个分块`)
+    uploadDialog.visible = false
+    await Promise.all([loadStats(), loadDocuments()])
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    uploadDialog.saving = false
   }
 }
 
