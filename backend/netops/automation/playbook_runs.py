@@ -10,6 +10,7 @@ Channels 组播给订阅同一执行记录的 WebSocket，结束后按
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -468,6 +469,7 @@ def execution_ws_snapshot(execution_id):
         'change_order_number': row.get('change_order_number') or '',
         'mfa_verified_at': row.get('mfa_verified_at') or '',
         'command_check': _json_loads(row.get('command_check_json'), {}),
+        'approval_snapshot_hash': row.get('approval_snapshot_hash') or '',
         'approval_total': len(approvals),
         'approval_pending': sum(
             1 for item in approvals if item.get('status') == 'PENDING'
@@ -796,6 +798,62 @@ def _change_order_binding_error(row):
     return ''
 
 
+def execution_approval_snapshot(row, *, order_commands=None):
+    """审批快照的规范化哈希。
+
+    覆盖执行定义、设备、变量、并发与工单冻结命令；审批后任意一项变化都会
+    导致启动前复核失败。``order_commands`` 用于启动前读取工单当前命令。
+    """
+    row = row if isinstance(row, dict) else {}
+    check = _json_loads(row.get('command_check_json'), {})
+    commands = (
+        order_commands
+        if order_commands is not None
+        else check.get('order_commands') if isinstance(check, dict) else []
+    )
+    payload = {
+        'execution_id': str(row.get('id') or ''),
+        'scenario_id': str(row.get('scenario_id') or ''),
+        'platform': str(row.get('platform') or ''),
+        'device_ids': _json_loads(row.get('device_ids'), []),
+        'variables': _json_loads(row.get('variables'), {}),
+        'concurrency': max(1, int(row.get('concurrency') or 1)),
+        'dry_run': bool(int(row.get('dry_run') or 0)),
+        'phases': _json_loads(row.get('phases_json'), {}),
+        'change_order_id': str(row.get('change_order_id') or ''),
+        'change_order_number': str(row.get('change_order_number') or ''),
+        'order_commands': list(commands or []),
+    }
+    canonical = _json_dumps(payload)
+    return hashlib.sha256(canonical.encode('utf-8')).hexdigest()
+
+
+def _approval_snapshot_error(row):
+    """启动前复核审批快照；返回错误文案或空字符串。"""
+    stored = str(row.get('approval_snapshot_hash') or '').strip()
+    if not stored:
+        return ''
+    reference = str(row.get('change_order_id') or '').strip()
+    order_commands = None
+    if reference:
+        try:
+            with engine_connection() as conn:
+                order = conn.execute(
+                    'SELECT commands_json FROM change_orders WHERE id = ?',
+                    (reference,),
+                ).fetchone()
+        except Exception:  # noqa: BLE001 - 查询失败按不可执行处理
+            logger.warning('Playbook approval snapshot revalidation failed', exc_info=True)
+            return '关联变更工单校验失败，执行已终止。'
+        if not order:
+            return '关联变更工单不存在，执行已终止。'
+        order_commands = _change_order_commands(order.get('commands_json'))
+    current = execution_approval_snapshot(row, order_commands=order_commands)
+    if current != stored:
+        return '审批快照校验失败：执行内容在审批后发生变化，执行已终止，请重新提交。'
+    return ''
+
+
 def _published_version(version_id, user):
     from netops.engine.services import playbook_version_service
 
@@ -889,13 +947,31 @@ def create_execution(payload, *, user, request_user=None):
                 mfa_verified_at = require_change_order_mfa(
                     request_user, data.get('mfa_code'),
                 )
+        snapshot_row = {
+            'id': execution_id,
+            'scenario_id': scenario_id or 'custom',
+            'platform': platform or 'custom',
+            'device_ids': _json_dumps(device_ids),
+            'variables': _json_dumps(variables),
+            'concurrency': concurrency,
+            'dry_run': int(dry_run),
+            'phases_json': _json_dumps(phases),
+            'change_order_id': (binding or {}).get('id') or '',
+            'change_order_number': (binding or {}).get('order_number') or '',
+            'command_check_json': _json_dumps(command_check),
+        }
+        approval_snapshot_hash = (
+            execution_approval_snapshot(snapshot_row)
+            if (binding or approval_steps) else ''
+        )
         conn.execute(
             '''INSERT INTO playbook_executions
                (id, scenario_id, scenario_name, platform, device_ids, variables,
                 status, dry_run, author, concurrency, phases_json, total_devices,
                 tenant_id, change_order_id, change_order_number,
-                mfa_verified_at, command_check_json, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                mfa_verified_at, command_check_json, approval_snapshot_hash,
+                created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
             (
                 execution_id,
                 scenario_id or 'custom',
@@ -914,6 +990,7 @@ def create_execution(payload, *, user, request_user=None):
                 (binding or {}).get('order_number'),
                 mfa_verified_at,
                 _json_dumps(command_check),
+                approval_snapshot_hash,
                 now,
                 now,
             ),
@@ -1656,7 +1733,7 @@ def _run_execution(execution_id, cancel_event):
         return
     if str(row.get('status') or '') != 'pending':
         return
-    binding_error = _change_order_binding_error(row)
+    binding_error = _change_order_binding_error(row) or _approval_snapshot_error(row)
     if binding_error:
         _set_status(execution_id, 'failed')
         _emit(execution_id, {

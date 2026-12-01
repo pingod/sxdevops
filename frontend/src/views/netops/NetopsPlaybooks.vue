@@ -302,6 +302,16 @@
             <el-descriptions-item label="变更工单">
               {{ executionDetail.item.change_order_number || '-' }}
             </el-descriptions-item>
+            <el-descriptions-item label="审批快照">
+              <el-tooltip
+                v-if="executionDetail.item.approval_snapshot_hash"
+                :content="executionDetail.item.approval_snapshot_hash"
+                placement="top"
+              >
+                <span class="netops-device-sub">{{ executionDetail.item.approval_snapshot_hash.slice(0, 12) }}…</span>
+              </el-tooltip>
+              <span v-else>-</span>
+            </el-descriptions-item>
             <el-descriptions-item label="MFA 校验">
               <el-tag v-if="executionDetail.item.mfa_verified_at" size="small" type="success">
                 {{ formatTime(executionDetail.item.mfa_verified_at) }}

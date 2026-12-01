@@ -1567,9 +1567,92 @@ class PlaybookChangeOrderGuardTests(SimpleTestCase):
             'id': 'exec-1',
             'mfa_verified_at': '2026-12-01T12:00:00+00:00',
             'command_check_json': '{"checked": true, "matched": true}',
+            'approval_snapshot_hash': 'a' * 64,
         })
         self.assertEqual(payload['mfa_verified_at'], '2026-12-01T12:00:00+00:00')
         self.assertEqual(payload['command_check'], {'checked': True, 'matched': True})
+        self.assertEqual(payload['approval_snapshot_hash'], 'a' * 64)
+
+    def _snapshot_row(self, **overrides):
+        row = {
+            'id': 'exec-1',
+            'scenario_id': 'pb-1',
+            'platform': 'cisco_ios',
+            'device_ids': json.dumps(['dev-1']),
+            'variables': json.dumps({'vlan': 10}),
+            'concurrency': 1,
+            'dry_run': 0,
+            'phases_json': json.dumps({'execute': ['interface Gi0/1']}),
+            'change_order_id': '',
+            'change_order_number': '',
+            'command_check_json': '{}',
+        }
+        row['approval_snapshot_hash'] = playbook_runs.execution_approval_snapshot(row)
+        row.update(overrides)
+        return row
+
+    def test_approval_snapshot_is_stable_and_sensitive(self):
+        row = self._snapshot_row()
+        digest = row['approval_snapshot_hash']
+        self.assertRegex(digest, r'^[0-9a-f]{64}$')
+        self.assertEqual(
+            playbook_runs.execution_approval_snapshot(row), digest
+        )
+        self.assertEqual(playbook_runs._approval_snapshot_error(row), '')
+        for override in (
+            {'phases_json': json.dumps({'execute': ['shutdown']})},
+            {'device_ids': json.dumps(['dev-2'])},
+            {'variables': json.dumps({'vlan': 20})},
+            {'concurrency': 2},
+        ):
+            with self.subTest(override=override):
+                tampered = dict(row, **override)
+                self.assertIn(
+                    '审批快照校验失败',
+                    playbook_runs._approval_snapshot_error(tampered),
+                )
+
+    def test_approval_snapshot_matches_current_order_commands(self):
+        row = self._snapshot_row(
+            change_order_id='CO-1',
+            command_check_json=json.dumps({'order_commands': ['interface Gi0/1']}),
+        )
+        row['approval_snapshot_hash'] = playbook_runs.execution_approval_snapshot(row)
+
+        class _Connection:
+            def __init__(self, order):
+                self.order = order
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def execute(self, *args, **kwargs):
+                return self
+
+            def fetchone(self):
+                return self.order
+
+        with mock.patch.object(
+            playbook_runs, 'engine_connection',
+            return_value=_Connection({'commands_json': '["interface Gi0/1"]'}),
+        ):
+            self.assertEqual(playbook_runs._approval_snapshot_error(row), '')
+        with mock.patch.object(
+            playbook_runs, 'engine_connection',
+            return_value=_Connection({'commands_json': '["shutdown"]'}),
+        ):
+            self.assertIn(
+                '审批快照校验失败',
+                playbook_runs._approval_snapshot_error(row),
+            )
+
+    def test_approval_snapshot_skips_legacy_rows(self):
+        self.assertEqual(
+            playbook_runs._approval_snapshot_error({'id': 'old-exec'}), ''
+        )
 
     def test_builtin_scenarios_allow_legacy_raw_commands(self):
         phases = playbook_runs.validate_phases(
