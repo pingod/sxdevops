@@ -341,17 +341,14 @@ def _format_markdown(result):
     return '\n'.join(lines)
 
 
-def export_report(conn, device_id, snapshot_a_id, snapshot_b_id, mode='normalized', fmt='markdown'):
-    result = analyze(
-        conn, device_id, snapshot_a_id, snapshot_b_id, mode=mode,
-        force_refresh=True,
-    )
-    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+def format_report(result, fmt='markdown', *, timestamp=None, prefix='config-diff'):
+    """把已生成的 Diff 分析结果格式化为可下载内容。"""
+    timestamp = timestamp or datetime.now().strftime('%Y%m%d_%H%M%S')
     if fmt == 'json':
         return (
             json.dumps(result, ensure_ascii=False, indent=2),
             'application/json; charset=utf-8',
-            f'config-diff-{timestamp}.json',
+            f'{prefix}-{timestamp}.json',
         )
     markdown = _format_markdown(result)
     if fmt == 'html':
@@ -365,8 +362,16 @@ def export_report(conn, device_id, snapshot_a_id, snapshot_b_id, mode='normalize
             'pre{font-family:Consolas,monospace}</style></head>'
             f'<body>{body}</body></html>'
         )
-        return (document, 'text/html; charset=utf-8', f'config-diff-{timestamp}.html')
-    return (markdown, 'text/markdown; charset=utf-8', f'config-diff-{timestamp}.md')
+        return (document, 'text/html; charset=utf-8', f'{prefix}-{timestamp}.html')
+    return (markdown, 'text/markdown; charset=utf-8', f'{prefix}-{timestamp}.md')
+
+
+def export_report(conn, device_id, snapshot_a_id, snapshot_b_id, mode='normalized', fmt='markdown'):
+    result = analyze(
+        conn, device_id, snapshot_a_id, snapshot_b_id, mode=mode,
+        force_refresh=True,
+    )
+    return format_report(result, fmt)
 
 
 def list_baselines(conn):

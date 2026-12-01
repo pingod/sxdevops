@@ -1,6 +1,8 @@
 """配置备份、Diff、漂移、模板、搜索与 TextFSM 的单元测试（不访问 nexora 数据库）。"""
+import json
 import os
 from datetime import datetime, timezone
+from unittest import mock
 
 from django.test import SimpleTestCase
 from rest_framework.exceptions import PermissionDenied
@@ -8,7 +10,14 @@ from rest_framework.exceptions import PermissionDenied
 # 引擎模块在导入期读取 DATABASE_URL；设置占位值不会建立连接。
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
-from netops.config import diff_service, drift_service, search_service, template_service, textfsm_service
+from netops.config import (
+    diff_reports,
+    diff_service,
+    drift_service,
+    search_service,
+    template_service,
+    textfsm_service,
+)
 from netops.config.jobs import is_policy_due
 from netops.config.urls import router
 from netops.config.views import POLICY_FIELDS, _policy_payload, _safe_filename
@@ -29,6 +38,43 @@ class FakeConn:
 
     def execute(self, sql, params=()):
         return FakeCursor({'last': self.last_started_at})
+
+
+class ReportCursor:
+    def __init__(self, rows=None, rowcount=0):
+        self._rows = list(rows or [])
+        self.rowcount = rowcount
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return list(self._rows)
+
+
+class ReportConn:
+    """按调用顺序返回预设结果，记录 SQL 与提交次数。"""
+
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.statements = []
+        self.committed = 0
+
+    def execute(self, sql, params=()):
+        self.statements.append((sql, tuple(params)))
+        response = self.responses.pop(0) if self.responses else None
+        if callable(response):
+            return response(sql, params)
+        if isinstance(response, ReportCursor):
+            return response
+        if isinstance(response, dict):
+            return ReportCursor([response])
+        if isinstance(response, list):
+            return ReportCursor(response)
+        return ReportCursor([], rowcount=1)
+
+    def commit(self):
+        self.committed += 1
 
 
 class ConfigRoutesTests(SimpleTestCase):
@@ -113,6 +159,224 @@ class DiffServiceTests(SimpleTestCase):
             diff_service.create_baseline(None, {'name': 'golden', 'source_type': 'snapshot'})
         with self.assertRaisesRegex(ValueError, '不能为空'):
             diff_service.create_baseline(None, {'name': 'golden', 'source_type': 'inline'})
+
+
+def _analysis_result():
+    return {
+        'device': {'id': 'device-1', 'hostname': 'sw01', 'ip_address': '192.0.2.10'},
+        'snapshot_a': {'id': 'snap-a', 'timestamp': '2026-11-29T02:00:00+00:00'},
+        'snapshot_b': {'id': 'snap-b', 'timestamp': '2026-11-30T02:00:00+00:00'},
+        'summary': {
+            'added_lines': 3,
+            'removed_lines': 1,
+            'changed_objects': 2,
+            'high_risk_changes': 1,
+            'risk_counts': {'high': 1},
+        },
+        'compliance': {'compliance_rate': 95, 'findings': []},
+        'source_correlation': {'message': '已找到可能的变更来源。', 'correlations': []},
+        'has_changes': True,
+        'objects': [{
+            'object_type': 'interface',
+            'object_name': 'GigabitEthernet0/1',
+            'change_type': 'modified',
+            'risk_level': 'high',
+            'risk_reason': '关闭了上行接口',
+            'potential_impact': '业务中断',
+            'before_lines': ['shutdown'],
+            'after_lines': ['no shutdown'],
+        }],
+        'unified_diff': ['@@ -1 +1 @@', '-shutdown', '+no shutdown'],
+    }
+
+
+def _report_row(**overrides):
+    analysis = _analysis_result()
+    row = {
+        'id': 'diff-report-1',
+        'device_id': 'device-1',
+        'snapshot_a_id': 'snap-a',
+        'snapshot_b_id': 'snap-b',
+        'report_type': 'risk',
+        'summary_json': json.dumps({
+            'mode': 'normalized',
+            'device': analysis['device'],
+            'snapshot_a': analysis['snapshot_a'],
+            'snapshot_b': analysis['snapshot_b'],
+            'summary': analysis['summary'],
+            'compliance': analysis['compliance'],
+            'has_changes': True,
+            'analysis': analysis,
+        }, ensure_ascii=False),
+        'status': 'ready',
+        'generated_by': 'alice',
+        'generated_at': '2026-11-30T03:00:00+00:00',
+        'expires_at': '2999-01-01T00:00:00+00:00',
+        'approval_status': 'pending',
+        'approval_note': '',
+        'approved_by': '',
+        'approved_at': '',
+        'rejected_by': '',
+        'rejected_at': '',
+        'rejected_reason': '',
+    }
+    row.update(overrides)
+    return row
+
+
+class DiffReportServiceTests(SimpleTestCase):
+    def test_generate_report_validates_input(self):
+        with self.assertRaisesRegex(ValueError, 'device_id'):
+            diff_reports.generate_report(None, {})
+        with self.assertRaisesRegex(ValueError, 'A/B 快照'):
+            diff_reports.generate_report(None, {'device_id': 'device-1', 'snapshot_a_id': 'a'})
+        with self.assertRaisesRegex(ValueError, '同一份快照'):
+            diff_reports.generate_report(None, {
+                'device_id': 'device-1', 'snapshot_a_id': 'a', 'snapshot_b_id': 'a',
+            })
+        with self.assertRaisesRegex(ValueError, 'mode'):
+            diff_reports.generate_report(None, {
+                'device_id': 'device-1', 'snapshot_a_id': 'a',
+                'snapshot_b_id': 'b', 'mode': 'semantic',
+            })
+
+    def test_generate_report_stores_pending_snapshot(self):
+        conn = ReportConn(
+            None,
+            lambda sql, params: ReportCursor([_report_row(id=params[0])]),
+        )
+        with mock.patch.object(
+            diff_reports.diff_service, 'analyze', return_value=_analysis_result(),
+        ):
+            result = diff_reports.generate_report(
+                conn,
+                {
+                    'device_id': 'device-1',
+                    'snapshot_a_id': 'snap-a',
+                    'snapshot_b_id': 'snap-b',
+                },
+                actor='alice',
+            )
+        self.assertEqual(result['approval_status'], 'pending')
+        self.assertFalse(result['change_basis_eligible'])
+        self.assertEqual(result['high_risk_changes'], 1)
+        insert_sql, insert_params = conn.statements[0]
+        self.assertIn("'pending'", insert_sql)
+        self.assertTrue(str(insert_params[0]).startswith('diff-report-'))
+        payload = json.loads(insert_params[5])
+        self.assertEqual(payload['analysis']['summary']['added_lines'], 3)
+        self.assertEqual(conn.committed, 1)
+
+    def test_approve_pending_report_transitions_to_approved(self):
+        conn = ReportConn(_report_row())
+        result = diff_reports.approve_report(
+            conn, 'diff-report-1', actor='bob', note='已核对变更范围',
+        )
+        self.assertEqual(result['approval_status'], 'approved')
+        self.assertEqual(result['approved_by'], 'bob')
+        self.assertTrue(result['approval_note'])
+        self.assertTrue(result['change_basis_eligible'])
+        update_sql, update_params = conn.statements[1]
+        self.assertIn('UPDATE config_diff_reports', update_sql)
+        self.assertEqual(update_params[:2], ('已核对变更范围', 'bob'))
+        self.assertEqual(conn.committed, 1)
+
+    def test_generator_cannot_approve_own_report(self):
+        conn = ReportConn(_report_row())
+        with self.assertRaisesRegex(ValueError, '不能是报告生成人'):
+            diff_reports.approve_report(conn, 'diff-report-1', actor='alice')
+        self.assertEqual(len(conn.statements), 1)
+
+    def test_approved_report_cannot_be_approved_again(self):
+        conn = ReportConn(_report_row(
+            approval_status='approved', approved_by='bob', approved_at='2026-11-30T04:00:00+00:00',
+        ))
+        with self.assertRaisesRegex(ValueError, '不能重复审批'):
+            diff_reports.approve_report(conn, 'diff-report-1', actor='carol')
+
+    def test_reject_requires_reason_and_blocks_follow_up_approval(self):
+        conn = ReportConn(_report_row())
+        with self.assertRaisesRegex(ValueError, '必须填写原因'):
+            diff_reports.reject_report(conn, 'diff-report-1', actor='bob', reason='  ')
+        self.assertEqual(conn.statements, [])
+
+        result = diff_reports.reject_report(
+            conn, 'diff-report-1', actor='bob', reason='风险说明不充分',
+        )
+        self.assertEqual(result['approval_status'], 'rejected')
+        self.assertEqual(result['rejected_by'], 'bob')
+        self.assertFalse(result['change_basis_eligible'])
+        rejected_conn = ReportConn(_report_row(
+            approval_status='rejected', rejected_by='bob', rejected_reason='风险说明不充分',
+        ))
+        with self.assertRaisesRegex(ValueError, '已驳回'):
+            diff_reports.approve_report(rejected_conn, 'diff-report-1', actor='carol')
+
+    def test_export_requires_approved_report(self):
+        conn = ReportConn(_report_row())
+        with self.assertRaisesRegex(ValueError, '尚未审批通过'):
+            diff_reports.export_report(conn, 'diff-report-1')
+
+    def test_export_rejects_unknown_format(self):
+        conn = ReportConn(_report_row(
+            approval_status='approved', approved_by='bob', approved_at='2026-11-30T04:00:00+00:00',
+        ))
+        with self.assertRaisesRegex(ValueError, 'fmt'):
+            diff_reports.export_report(conn, 'diff-report-1', fmt='pdf')
+
+    def test_export_approved_report_uses_stored_analysis(self):
+        conn = ReportConn(_report_row(
+            approval_status='approved', approved_by='bob', approved_at='2026-11-30T04:00:00+00:00',
+        ))
+        content, content_type, filename = diff_reports.export_report(
+            conn, 'diff-report-1', fmt='markdown',
+        )
+        self.assertIn('配置差异分析报告', content)
+        self.assertIn('shutdown', content)
+        self.assertIn('text/markdown', content_type)
+        self.assertTrue(filename.endswith('.md'))
+        self.assertIn('20261130_030000', filename)
+
+    def test_expired_report_cannot_be_approved_or_exported(self):
+        expired = {'expires_at': '2000-01-01T00:00:00+00:00'}
+        conn = ReportConn(_report_row(**expired))
+        with self.assertRaisesRegex(ValueError, '已过期'):
+            diff_reports.approve_report(conn, 'diff-report-1', actor='bob')
+        conn = ReportConn(_report_row(**expired, approval_status='approved'))
+        with self.assertRaisesRegex(ValueError, '已过期'):
+            diff_reports.export_report(conn, 'diff-report-1')
+
+    def test_list_reports_filters_and_counts(self):
+        conn = ReportConn(
+            [
+                {'approval_status': 'pending', 'total': 1},
+                {'approval_status': 'approved', 'total': 1},
+            ],
+            {'total': 2},
+            [
+                _report_row(id='diff-report-1'),
+                _report_row(id='diff-report-2', approval_status='approved'),
+            ],
+        )
+        data = diff_reports.list_reports(
+            conn, {'approval_status': 'pending'}, page=2, page_size=10,
+        )
+        self.assertEqual(data['total'], 2)
+        self.assertEqual(data['stats'], {'pending': 1, 'approved': 1, 'rejected': 0})
+        self.assertEqual([item['id'] for item in data['items']], ['diff-report-1', 'diff-report-2'])
+        stats_sql = conn.statements[0][0]
+        self.assertNotIn('approval_status = ?', stats_sql)
+        rows_sql, rows_params = conn.statements[-1]
+        self.assertIn('approval_status = ?', rows_sql)
+        self.assertEqual(rows_params[-2:], (10, 10))
+
+    def test_list_reports_rejects_unknown_approval_status(self):
+        with self.assertRaisesRegex(ValueError, 'approval_status'):
+            diff_reports.list_reports(ReportConn(), {'approval_status': 'draft'})
+
+    def test_detail_raises_for_missing_report(self):
+        with self.assertRaisesRegex(LookupError, '不存在'):
+            diff_reports.get_report(ReportConn(), 'missing')
 
 
 class DriftServiceTests(SimpleTestCase):

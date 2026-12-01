@@ -43,9 +43,20 @@
             <el-icon><Files /></el-icon>
             黄金基线
           </el-button>
-          <el-button :disabled="!canExport" :loading="exporting" @click="exportReport('markdown')">
-            <el-icon><Download /></el-icon>
-            导出报告
+          <el-button @click="openReports">
+            <el-icon><DocumentChecked /></el-icon>
+            报告审批
+          </el-button>
+          <el-button
+            v-if="canManage"
+            type="primary"
+            plain
+            :disabled="!canExport"
+            :loading="reportGenerating"
+            @click="generateReport"
+          >
+            <el-icon><DocumentAdd /></el-icon>
+            生成审批报告
           </el-button>
         </div>
       </div>
@@ -260,20 +271,225 @@
         </template>
       </el-table>
     </el-dialog>
+
+    <el-drawer v-model="reportDrawerVisible" title="Diff 报告审批" size="76%">
+      <div class="netops-report-toolbar">
+        <el-select
+          v-model="reportStatusFilter"
+          clearable
+          placeholder="全部状态"
+          style="width: 150px"
+          @change="loadReports"
+        >
+          <el-option label="待审批" value="pending" />
+          <el-option label="已通过" value="approved" />
+          <el-option label="已驳回" value="rejected" />
+        </el-select>
+        <el-button :loading="reportLoading" @click="loadReports">
+          <el-icon><RefreshRight /></el-icon>
+          刷新
+        </el-button>
+        <div class="netops-report-stats">
+          <el-tag type="warning" effect="plain">待审批 {{ reportStats.pending || 0 }}</el-tag>
+          <el-tag type="success" effect="plain">已通过 {{ reportStats.approved || 0 }}</el-tag>
+          <el-tag type="danger" effect="plain">已驳回 {{ reportStats.rejected || 0 }}</el-tag>
+        </div>
+        <div class="netops-report-spacer" />
+        <el-button
+          v-if="canManage"
+          type="primary"
+          :disabled="!canExport"
+          :loading="reportGenerating"
+          @click="generateReport"
+        >
+          <el-icon><DocumentAdd /></el-icon>
+          生成当前对比报告
+        </el-button>
+      </div>
+
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        title="报告需由生成人以外的管理员审批通过后，才可作为变更依据导出；驳回的报告需重新生成。"
+        style="margin-bottom: 12px"
+      />
+
+      <el-table v-loading="reportLoading" :data="reports" stripe size="small" max-height="560">
+        <el-table-column label="生成时间" width="170">
+          <template #default="{ row }">{{ formatTime(row.generated_at) }}</template>
+        </el-table-column>
+        <el-table-column label="设备" min-width="170" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.device?.hostname || row.device_id }}</template>
+        </el-table-column>
+        <el-table-column label="快照 A → B" min-width="250" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ formatTime(row.snapshot_a?.timestamp) }} → {{ formatTime(row.snapshot_b?.timestamp) }}
+          </template>
+        </el-table-column>
+        <el-table-column label="变更行" width="110">
+          <template #default="{ row }">
+            <span class="netops-report-delta">+{{ row.summary?.added_lines ?? 0 }} / -{{ row.summary?.removed_lines ?? 0 }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="高风险" width="80">
+          <template #default="{ row }">{{ row.high_risk_changes ?? 0 }}</template>
+        </el-table-column>
+        <el-table-column label="审批状态" width="110">
+          <template #default="{ row }">
+            <el-tag size="small" :type="approvalTagType(row)">{{ approvalLabel(row) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="generated_by" label="生成人" width="110" show-overflow-tooltip />
+        <el-table-column label="审批人" width="110" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.approved_by || row.rejected_by || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="230" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="viewReport(row)">查看</el-button>
+            <el-button
+              v-if="canManage && row.approval_status === 'pending'"
+              link
+              type="success"
+              size="small"
+              @click="approveReport(row)"
+            >通过</el-button>
+            <el-button
+              v-if="canManage && row.approval_status === 'pending'"
+              link
+              type="danger"
+              size="small"
+              @click="rejectReport(row)"
+            >驳回</el-button>
+            <el-dropdown
+              v-if="row.approval_status === 'approved'"
+              trigger="click"
+              @command="(format) => exportReportFile(row, format)"
+            >
+              <el-button link type="primary" size="small">
+                导出<el-icon><ArrowDown /></el-icon>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="markdown">Markdown</el-dropdown-item>
+                  <el-dropdown-item command="html">HTML</el-dropdown-item>
+                  <el-dropdown-item command="json">JSON</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="暂无 Diff 报告" :image-size="80" />
+        </template>
+      </el-table>
+    </el-drawer>
+
+    <el-dialog v-model="reportDetailVisible" title="Diff 报告详情" width="920px">
+      <div v-loading="reportDetailLoading">
+        <template v-if="reportDetail">
+          <el-descriptions :column="3" border size="small">
+            <el-descriptions-item label="报告">{{ reportDetail.id }}</el-descriptions-item>
+            <el-descriptions-item label="设备">{{ reportDetail.device?.hostname || reportDetail.device_id }}</el-descriptions-item>
+            <el-descriptions-item label="对比模式">{{ reportDetail.mode === 'raw' ? '原始文本' : '归一化' }}</el-descriptions-item>
+            <el-descriptions-item label="快照 A">{{ formatTime(reportDetail.snapshot_a?.timestamp) }}</el-descriptions-item>
+            <el-descriptions-item label="快照 B">{{ formatTime(reportDetail.snapshot_b?.timestamp) }}</el-descriptions-item>
+            <el-descriptions-item label="生成">{{ reportDetail.generated_by || '-' }} · {{ formatTime(reportDetail.generated_at) }}</el-descriptions-item>
+            <el-descriptions-item label="审批状态">
+              <el-tag size="small" :type="approvalTagType(reportDetail)">{{ approvalLabel(reportDetail) }}</el-tag>
+            </el-descriptions-item>
+            <el-descriptions-item label="审批人">{{ reportDetail.approved_by || reportDetail.rejected_by || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="审批时间">{{ formatTime(reportDetail.approved_at || reportDetail.rejected_at) }}</el-descriptions-item>
+            <el-descriptions-item v-if="reportDetail.approval_note" label="审批意见" :span="3">{{ reportDetail.approval_note }}</el-descriptions-item>
+            <el-descriptions-item v-if="reportDetail.rejected_reason" label="驳回原因" :span="3">{{ reportDetail.rejected_reason }}</el-descriptions-item>
+          </el-descriptions>
+
+          <el-alert
+            v-if="!reportDetail.change_basis_eligible"
+            type="warning"
+            :closable="false"
+            show-icon
+            title="该报告尚未审批通过或已过期，不能作为变更依据。"
+            style="margin-top: 12px"
+          />
+
+          <div class="netops-risk-summary" style="margin-top: 16px">
+            <el-tag type="info" effect="plain">变更对象 {{ reportDetail.summary?.changed_objects ?? 0 }}</el-tag>
+            <el-tag type="success" effect="plain">新增 {{ reportDetail.summary?.added_lines ?? 0 }}</el-tag>
+            <el-tag type="danger" effect="plain">删除 {{ reportDetail.summary?.removed_lines ?? 0 }}</el-tag>
+            <el-tag type="warning" effect="plain">高风险 {{ reportDetail.high_risk_changes ?? 0 }}</el-tag>
+            <el-tag effect="plain">合规率 {{ reportDetail.compliance?.compliance_rate ?? '-' }}%</el-tag>
+          </div>
+
+          <el-table :data="reportDetail.analysis?.objects || []" stripe size="small" max-height="260">
+            <el-table-column label="风险" width="86">
+              <template #default="{ row }">
+                <el-tag size="small" :type="riskTagType(row.risk_level)">{{ riskLabel(row.risk_level) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="object_type" label="对象类型" width="130" />
+            <el-table-column prop="object_name" label="对象名称" min-width="180" show-overflow-tooltip />
+            <el-table-column label="变化" width="90">
+              <template #default="{ row }">{{ changeTypeLabel(row.change_type) }}</template>
+            </el-table-column>
+            <el-table-column prop="risk_reason" label="风险说明" min-width="220" show-overflow-tooltip />
+            <template #empty>
+              <el-empty description="暂无差异对象" :image-size="80" />
+            </template>
+          </el-table>
+
+          <div class="netops-section-title">统一差异</div>
+          <pre v-if="reportDetail.analysis?.unified_diff?.length" class="netops-diff-pre"><code><span
+            v-for="(line, index) in reportDetail.analysis.unified_diff"
+            :key="index"
+            :class="diffLineClass(line)"
+          >{{ line }}
+</span></code></pre>
+          <el-empty v-else description="暂无差异内容" :image-size="80" />
+        </template>
+      </div>
+      <template #footer>
+        <el-button @click="reportDetailVisible = false">关闭</el-button>
+        <el-button
+          v-if="canManage && reportDetail?.approval_status === 'pending'"
+          type="success"
+          @click="approveReport(reportDetail)"
+        >通过</el-button>
+        <el-button
+          v-if="canManage && reportDetail?.approval_status === 'pending'"
+          type="danger"
+          @click="rejectReport(reportDetail)"
+        >驳回</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { DataAnalysis, DocumentCopy, Download, Files, RefreshRight, Right } from '@element-plus/icons-vue'
+import {
+  ArrowDown,
+  DataAnalysis,
+  DocumentAdd,
+  DocumentChecked,
+  DocumentCopy,
+  Files,
+  RefreshRight,
+  Right,
+} from '@element-plus/icons-vue'
 import {
   analyzeConfigDiff,
+  approveConfigDiffReport,
   createGoldenBaseline,
   deleteGoldenBaseline,
-  exportConfigDiff,
+  exportConfigDiffReport,
+  generateConfigDiffReport,
+  getConfigDiffReport,
+  listConfigDiffReports,
   listGoldenBaselines,
   listSnapshots,
+  rejectConfigDiffReport,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
 
@@ -291,7 +507,16 @@ const result = ref({})
 const activeTab = ref('objects')
 const loadingSnapshots = ref(false)
 const analyzing = ref(false)
-const exporting = ref(false)
+
+const reportDrawerVisible = ref(false)
+const reportLoading = ref(false)
+const reportGenerating = ref(false)
+const reportStatusFilter = ref('')
+const reportStats = ref({})
+const reports = ref([])
+const reportDetailVisible = ref(false)
+const reportDetailLoading = ref(false)
+const reportDetail = ref(null)
 
 const objectVisible = ref(false)
 const activeObject = ref(null)
@@ -316,6 +541,16 @@ function riskTagType(value) {
 
 function changeTypeLabel(value) {
   return CHANGE_LABELS[value] || value || '-'
+}
+
+function approvalLabel(row) {
+  if (row?.expired && row?.approval_status === 'approved') return '已过期'
+  return { pending: '待审批', approved: '已通过', rejected: '已驳回' }[row?.approval_status] || '待审批'
+}
+
+function approvalTagType(row) {
+  if (row?.expired && row?.approval_status === 'approved') return 'info'
+  return { pending: 'warning', approved: 'success', rejected: 'danger' }[row?.approval_status] || 'info'
 }
 
 function formatTime(value) {
@@ -408,23 +643,104 @@ function downloadBlob(blob, filename) {
   URL.revokeObjectURL(url)
 }
 
-async function exportReport(format) {
-  if (!canExport.value) return
-  exporting.value = true
+function openReports() {
+  reportDrawerVisible.value = true
+  loadReports()
+}
+
+async function loadReports() {
+  reportLoading.value = true
   try {
-    const blob = await exportConfigDiff({
-      device_id: result.value.device.id,
-      snapshot_a_id: result.value.snapshot_a.id,
-      snapshot_b_id: result.value.snapshot_b.id,
-      mode: mode.value,
-      format,
+    const data = await listConfigDiffReports({
+      page: 1,
+      page_size: 100,
+      approval_status: reportStatusFilter.value || undefined,
     })
-    const suffix = format === 'markdown' ? 'md' : format
-    downloadBlob(blob, `config-diff-${Date.now()}.${suffix}`)
-    ElMessage.success('报告已导出')
+    reports.value = data?.items || []
+    reportStats.value = data?.stats || {}
   } finally {
-    exporting.value = false
+    reportLoading.value = false
   }
+}
+
+async function generateReport() {
+  if (!canExport.value) return
+  reportGenerating.value = true
+  try {
+    await generateConfigDiffReport({
+      device_id: deviceId.value,
+      snapshot_a_id: snapshotA.value,
+      snapshot_b_id: snapshotB.value,
+      mode: mode.value,
+    })
+    ElMessage.success('报告已生成，等待审批')
+    reportDrawerVisible.value = true
+    reportStatusFilter.value = 'pending'
+    await loadReports()
+  } finally {
+    reportGenerating.value = false
+  }
+}
+
+async function viewReport(row) {
+  reportDetail.value = null
+  reportDetailVisible.value = true
+  reportDetailLoading.value = true
+  try {
+    reportDetail.value = await getConfigDiffReport(row.id)
+  } finally {
+    reportDetailLoading.value = false
+  }
+}
+
+async function refreshAfterDecision(row) {
+  await loadReports()
+  if (reportDetailVisible.value && reportDetail.value?.id === row.id) {
+    await viewReport(row)
+  }
+}
+
+async function approveReport(row) {
+  let note = ''
+  try {
+    const { value } = await ElMessageBox.prompt('审批意见（可选）', '通过报告', {
+      confirmButtonText: '通过',
+      cancelButtonText: '取消',
+      inputPlaceholder: '审批意见（可选）',
+    })
+    note = value || ''
+  } catch {
+    return
+  }
+  await approveConfigDiffReport(row.id, { note })
+  ElMessage.success('报告已通过')
+  await refreshAfterDecision(row)
+}
+
+async function rejectReport(row) {
+  let reason = ''
+  try {
+    const { value } = await ElMessageBox.prompt('请填写驳回原因', '驳回报告', {
+      confirmButtonText: '驳回',
+      cancelButtonText: '取消',
+      inputPlaceholder: '驳回原因（必填）',
+      inputValidator: (value) => Boolean(String(value || '').trim()) || '驳回原因不能为空',
+    })
+    reason = String(value || '').trim()
+  } catch {
+    return
+  }
+  await rejectConfigDiffReport(row.id, { reason })
+  ElMessage.success('报告已驳回')
+  await refreshAfterDecision(row)
+}
+
+async function exportReportFile(row, format) {
+  if (row.approval_status !== 'approved') return
+  const blob = await exportConfigDiffReport(row.id, { fmt: format })
+  const suffix = format === 'markdown' ? 'md' : format
+  downloadBlob(blob, `${row.id}.${suffix}`)
+  ElMessage.success('报告已导出')
 }
 
 function openObject(row) {
@@ -568,6 +884,29 @@ onMounted(loadDevices)
   flex-wrap: wrap;
   gap: 10px;
   margin-bottom: 14px;
+}
+
+.netops-report-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.netops-report-spacer {
+  flex: 1;
+}
+
+.netops-report-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.netops-report-delta {
+  font-family: Consolas, 'SFMono-Regular', Menlo, monospace;
+  font-size: 12px;
 }
 
 @media (max-width: 960px) {

@@ -4,14 +4,21 @@ from __future__ import annotations
 from django.http import HttpResponse
 from rest_framework import status
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.response import Response
 
 from netops.core.audit import mirror_event
 from netops.core.db import engine_connection
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
-from . import diff_service, drift_service, search_service, template_service, textfsm_service
+from . import (
+    diff_reports,
+    diff_service,
+    drift_service,
+    search_service,
+    template_service,
+    textfsm_service,
+)
 
 
 def _run(function, *args, **kwargs):
@@ -34,10 +41,16 @@ def _permissions_map(user, view_code='netops.config.view', manage_code='netops.c
 
 class ConfigDiffViewSet(NetopsServiceViewSet):
     netops_module = 'config'
+    lookup_value_regex = r'[^/]+'
     rbac_permissions = {
         'analysis': 'netops.config.view',
         'inline_analysis': 'netops.config.view',
         'export': 'netops.config.view',
+        'reports': 'netops.config.view',
+        'report_detail': 'netops.config.view',
+        'report_approve': 'netops.config.manage',
+        'report_reject': 'netops.config.manage',
+        'report_export': 'netops.config.view',
     }
 
     @action(detail=False, methods=['post'])
@@ -71,9 +84,10 @@ class ConfigDiffViewSet(NetopsServiceViewSet):
     @action(detail=False, methods=['get'])
     def export(self, request):
         params = request.query_params
-        fmt = str(params.get('format') or params.get('fmt') or 'markdown').lower()
+        # 不要使用 format 查询参数：DRF 会把它当成渲染器格式并提前返回 404。
+        fmt = str(params.get('fmt') or 'markdown').lower()
         if fmt not in {'markdown', 'html', 'json'}:
-            raise ValidationError('format 只能是 markdown、html 或 json。')
+            raise ValidationError('fmt 只能是 markdown、html 或 json。')
         with engine_connection() as conn:
             content, content_type, filename = _run(
                 diff_service.export_report,
@@ -84,6 +98,125 @@ class ConfigDiffViewSet(NetopsServiceViewSet):
                 mode=str(params.get('mode') or 'normalized'),
                 fmt=fmt,
             )
+        response = HttpResponse(content, content_type=content_type)
+        response['Content-Disposition'] = f'attachment; filename="{filename}"'
+        return response
+
+    def _require_manage(self, request):
+        from rbac.services import user_has_permissions
+
+        if not user_has_permissions(request.user, ['netops.config.manage']):
+            raise PermissionDenied('缺少 netops.config.manage 权限。')
+
+    @action(detail=False, methods=['get', 'post'], url_path='reports')
+    def reports(self, request):
+        if request.method == 'POST':
+            self._require_manage(request)
+            with engine_connection() as conn:
+                result = _run(
+                    diff_reports.generate_report,
+                    conn, request.data, actor=request.user.username,
+                )
+            mirror_event(
+                request,
+                action='netops.diff.report.create',
+                title=f"生成 Diff 报告 {result.get('device_id', '')}",
+                resource_type='netops.config.diff_report',
+                resource_id=result.get('id', ''),
+                resource_name=str(result.get('device_id') or ''),
+                metadata={
+                    'snapshot_a_id': result.get('snapshot_a_id'),
+                    'snapshot_b_id': result.get('snapshot_b_id'),
+                    'mode': result.get('mode'),
+                    'high_risk_changes': result.get('high_risk_changes', 0),
+                },
+            )
+            return Response(result, status=status.HTTP_201_CREATED)
+
+        pagination = self.get_pagination(default_page_size=20)
+        with engine_connection() as conn:
+            data = _run(
+                diff_reports.list_reports,
+                conn, request.query_params,
+                page=pagination.page, page_size=pagination.page_size,
+            )
+        envelope = pagination.envelope(data['items'], data['total'])
+        envelope['stats'] = data.get('stats') or {}
+        envelope['permissions'] = _permissions_map(request.user)
+        return Response(envelope)
+
+    @action(
+        detail=False, methods=['get'],
+        url_path=r'reports/(?P<report_id>[^/.]+)',
+    )
+    def report_detail(self, request, report_id=None):
+        with engine_connection() as conn:
+            result = _run(diff_reports.get_report, conn, report_id)
+        return Response(result)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'reports/(?P<report_id>[^/.]+)/approve',
+    )
+    def report_approve(self, request, report_id=None):
+        with engine_connection() as conn:
+            result = _run(
+                diff_reports.approve_report,
+                conn, report_id,
+                actor=request.user.username,
+                note=request.data.get('note') or request.data.get('approval_note') or '',
+            )
+        mirror_event(
+            request,
+            action='netops.diff.report.approve',
+            title=f'审批通过 Diff 报告 {report_id}',
+            resource_type='netops.config.diff_report',
+            resource_id=report_id,
+            metadata={'note': result.get('approval_note', '')},
+        )
+        return Response(result)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'reports/(?P<report_id>[^/.]+)/reject',
+    )
+    def report_reject(self, request, report_id=None):
+        with engine_connection() as conn:
+            result = _run(
+                diff_reports.reject_report,
+                conn, report_id,
+                actor=request.user.username,
+                reason=request.data.get('reason') or request.data.get('rejected_reason') or '',
+            )
+        mirror_event(
+            request,
+            action='netops.diff.report.reject',
+            title=f'驳回 Diff 报告 {report_id}',
+            resource_type='netops.config.diff_report',
+            resource_id=report_id,
+            metadata={'reason': result.get('rejected_reason', '')},
+        )
+        return Response(result)
+
+    @action(
+        detail=False, methods=['get'],
+        url_path=r'reports/(?P<report_id>[^/.]+)/export',
+    )
+    def report_export(self, request, report_id=None):
+        # 不要使用 format 查询参数：DRF 会把它当成渲染器格式并提前返回 404。
+        fmt = str(request.query_params.get('fmt') or 'markdown').lower()
+        with engine_connection() as conn:
+            content, content_type, filename = _run(
+                diff_reports.export_report, conn, report_id, fmt=fmt,
+            )
+        mirror_event(
+            request,
+            action='netops.diff.report.export',
+            title=f'导出 Diff 报告 {report_id}',
+            resource_type='netops.config.diff_report',
+            resource_id=report_id,
+            metadata={'format': fmt},
+        )
         response = HttpResponse(content, content_type=content_type)
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
         return response
