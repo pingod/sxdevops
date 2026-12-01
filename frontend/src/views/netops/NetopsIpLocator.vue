@@ -167,6 +167,199 @@
             <template #empty><el-empty description="暂无 ARP 事实" :image-size="70" /></template>
           </el-table>
         </el-tab-pane>
+
+        <el-tab-pane label="路由表" name="routes">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-input v-model="routeFilters.q" clearable placeholder="搜索目的网段 / 下一跳 / 设备" style="width: 260px" @keyup.enter="searchRoutes" @clear="searchRoutes" />
+              <el-select v-model="routeFilters.protocol" style="width: 140px" @change="searchRoutes">
+                <el-option label="全部协议" value="all" />
+                <el-option v-for="(count, protocol) in routeData.protocol_stats" :key="protocol" :label="`${protocol} (${count})`" :value="protocol" />
+              </el-select>
+              <span class="netops-device-sub">共 {{ routeData.total }} 条路由</span>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button type="primary" @click="searchRoutes">查询</el-button>
+              <el-button :loading="routeLoading" @click="loadRoutes">刷新</el-button>
+            </div>
+          </div>
+          <el-table v-loading="routeLoading" :data="routeData.entries" size="small" stripe max-height="560">
+            <el-table-column prop="device_name" label="设备" min-width="160">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span>{{ row.device_name || row.device_id || '-' }}</span>
+                  <span class="netops-device-sub">{{ row.site_name }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="VRF / 目的网段" min-width="200">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span>{{ row.prefix }}{{ row.mask ? ` / ${row.mask}` : '' }}</span>
+                  <span class="netops-device-sub">{{ row.vrf_name || 'default' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="next_hop" label="下一跳" width="150" />
+            <el-table-column prop="protocol" label="协议" width="100" />
+            <el-table-column prop="interface" label="出接口" width="150" />
+            <el-table-column prop="metric" label="Metric" width="90" />
+            <el-table-column label="更新时间" width="170">
+              <template #default="{ row }">{{ formatTime(row.last_update) }}</template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无路由缓存" :image-size="70" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination v-model:current-page="routeFilters.page" v-model:page-size="routeFilters.page_size" :total="routeData.total" :page-sizes="[50, 100, 200]" layout="total, sizes, prev, pager, next" @current-change="loadRoutes" @size-change="searchRoutes" />
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane label="BGP 路由" name="bgp">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-input v-model="bgpFilters.q" clearable placeholder="搜索前缀 / 下一跳 / AS Path / 设备" style="width: 280px" @keyup.enter="searchBgp" @clear="searchBgp" />
+              <span class="netops-device-sub">共 {{ bgpData.total }} 条 BGP 路由</span>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button type="primary" @click="searchBgp">查询</el-button>
+              <el-button :loading="bgpLoading" @click="loadBgp">刷新</el-button>
+            </div>
+          </div>
+          <el-table v-loading="bgpLoading" :data="bgpData.entries" size="small" stripe max-height="560">
+            <el-table-column prop="device_name" label="设备" min-width="160">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span>{{ row.device_name || row.device_id || '-' }}</span>
+                  <span class="netops-device-sub">{{ row.site_name }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="prefix" label="前缀" width="170" />
+            <el-table-column prop="next_hop" label="下一跳" width="150" />
+            <el-table-column label="VRF / AS Path" min-width="180">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span>{{ row.as_path || '-' }}</span>
+                  <span class="netops-device-sub">{{ row.vrf_name || 'default' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="Local Pref / Weight" width="150">
+              <template #default="{ row }">{{ [row.loc_pref, row.weight].filter((v) => v !== null && v !== undefined).join(' / ') || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="选路" width="110">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.is_best ? 'success' : 'info'">{{ row.is_best ? '最优' : '备选' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="metric" label="Metric" width="90" />
+            <el-table-column label="更新时间" width="170">
+              <template #default="{ row }">{{ formatTime(row.last_update) }}</template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无 BGP 路由" :image-size="70" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination v-model:current-page="bgpFilters.page" v-model:page-size="bgpFilters.page_size" :total="bgpData.total" :page-sizes="[50, 100, 200]" layout="total, sizes, prev, pager, next" @current-change="loadBgp" @size-change="searchBgp" />
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane label="路由邻居" name="neighbors">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-input v-model="neighborFilters.q" clearable placeholder="搜索邻居 / 接口 / 状态 / 设备" style="width: 260px" @keyup.enter="searchNeighbors" @clear="searchNeighbors" />
+              <el-select v-model="neighborFilters.protocol" style="width: 140px" @change="searchNeighbors">
+                <el-option label="全部协议" value="all" />
+                <el-option v-for="(count, protocol) in neighborData.protocol_stats" :key="protocol" :label="`${protocol} (${count})`" :value="protocol" />
+              </el-select>
+              <span class="netops-device-sub">共 {{ neighborData.total }} 个邻居</span>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button type="primary" @click="searchNeighbors">查询</el-button>
+              <el-button :loading="neighborLoading" @click="loadNeighbors">刷新</el-button>
+            </div>
+          </div>
+          <el-table v-loading="neighborLoading" :data="neighborData.entries" size="small" stripe max-height="560">
+            <el-table-column prop="device_name" label="设备" min-width="160">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span>{{ row.device_name || row.device_id || '-' }}</span>
+                  <span class="netops-device-sub">{{ row.site_name }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="protocol" label="协议" width="90" />
+            <el-table-column label="邻居" min-width="180">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span>{{ row.neighbor_ip || '-' }}</span>
+                  <span class="netops-device-sub">{{ row.neighbor_id || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="local_interface" label="本地接口" width="150" />
+            <el-table-column label="状态" width="120">
+              <template #default="{ row }">
+                <el-tag size="small" :type="neighborStateType(row.state)">{{ row.state || '-' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="AS / Area" width="140">
+              <template #default="{ row }">{{ [row.local_as, row.remote_as, row.area_id].filter(Boolean).join(' / ') || '-' }}</template>
+            </el-table-column>
+            <el-table-column prop="uptime" label="Uptime" min-width="140" />
+            <el-table-column label="更新时间" width="170">
+              <template #default="{ row }">{{ formatTime(row.last_update) }}</template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无路由邻居" :image-size="70" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination v-model:current-page="neighborFilters.page" v-model:page-size="neighborFilters.page_size" :total="neighborData.total" :page-sizes="[50, 100, 200]" layout="total, sizes, prev, pager, next" @current-change="loadNeighbors" @size-change="searchNeighbors" />
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane label="MAC 变更" name="mac-changes">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-input v-model="macFilters.q" clearable placeholder="搜索 IP / MAC / 设备" style="width: 260px" @keyup.enter="searchMac" @clear="searchMac" />
+              <span class="netops-device-sub">共 {{ macData.total }} 条 MAC 变更</span>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button type="primary" @click="searchMac">查询</el-button>
+              <el-button :loading="macLoading" @click="loadMac">刷新</el-button>
+            </div>
+          </div>
+          <el-table v-loading="macLoading" :data="macData.entries" size="small" stripe max-height="560">
+            <el-table-column prop="ip" label="IP" width="150" />
+            <el-table-column label="原 MAC" width="170">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span>{{ row.old_mac || '-' }}</span>
+                  <span class="netops-device-sub">{{ row.old_vendor || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="新 MAC" width="170">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span>{{ row.new_mac || '-' }}</span>
+                  <span class="netops-device-sub">{{ row.new_vendor || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="原设备" min-width="160">
+              <template #default="{ row }">{{ row.old_device || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="新设备" min-width="160">
+              <template #default="{ row }">{{ row.new_device || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="检测时间" width="180">
+              <template #default="{ row }">{{ formatTime(row.detected_at) }}</template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无 MAC 变更记录" :image-size="70" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination v-model:current-page="macFilters.page" v-model:page-size="macFilters.page_size" :total="macData.total" :page-sizes="[50, 100, 200]" layout="total, sizes, prev, pager, next" @current-change="loadMac" @size-change="searchMac" />
+          </div>
+        </el-tab-pane>
       </el-tabs>
     </div>
   </div>
@@ -176,7 +369,15 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Guide } from '@element-plus/icons-vue'
-import { getArpTable, listNetworkEndpoints, locateIp } from '@/api/modules/netops'
+import {
+  getArpTable,
+  getBgpRoutes,
+  getMacChanges,
+  getRouteCache,
+  getRoutingNeighbors,
+  listNetworkEndpoints,
+  locateIp,
+} from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
@@ -188,7 +389,19 @@ const forceRefresh = ref(false)
 const locating = ref(false)
 const locateResult = ref(null)
 const loading = reactive({ endpoints: false, arp: false })
-const loaded = reactive({ endpoints: false, arp: false })
+const loaded = reactive({ endpoints: false, arp: false, routes: false, bgp: false, neighbors: false, mac: false })
+const routeLoading = ref(false)
+const bgpLoading = ref(false)
+const neighborLoading = ref(false)
+const macLoading = ref(false)
+const routeFilters = reactive({ q: '', protocol: 'all', page: 1, page_size: 50 })
+const bgpFilters = reactive({ q: '', page: 1, page_size: 50 })
+const neighborFilters = reactive({ q: '', protocol: 'all', page: 1, page_size: 50 })
+const macFilters = reactive({ q: '', page: 1, page_size: 50 })
+const routeData = reactive({ entries: [], total: 0, protocol_stats: {} })
+const bgpData = reactive({ entries: [], total: 0 })
+const neighborData = reactive({ entries: [], total: 0, protocol_stats: {} })
+const macData = reactive({ entries: [], total: 0 })
 const endpointStats = reactive({ total: 0 })
 const arpStats = reactive({ total: 0, out_of_scope_total: 0, ttl_seconds: 0 })
 const endpoints = ref([])
@@ -268,9 +481,105 @@ async function loadArp() {
   }
 }
 
+function neighborStateType(state) {
+  const value = String(state || '').toLowerCase()
+  if (['established', 'full', 'up', 'two-way'].includes(value)) return 'success'
+  if (['idle', 'down', 'init', 'attempt'].includes(value)) return 'danger'
+  return 'info'
+}
+
+function queryParams(filters) {
+  const params = { page: filters.page, page_size: filters.page_size }
+  if (filters.q) params.q = filters.q
+  if (filters.protocol && filters.protocol !== 'all') params.protocol = filters.protocol
+  return params
+}
+
+async function loadRoutes() {
+  routeLoading.value = true
+  try {
+    const data = await getRouteCache(queryParams(routeFilters))
+    routeData.entries = data?.entries || []
+    routeData.total = data?.total || 0
+    routeData.protocol_stats = data?.protocol_stats || {}
+    loaded.routes = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载路由表失败'))
+  } finally {
+    routeLoading.value = false
+  }
+}
+
+function searchRoutes() {
+  routeFilters.page = 1
+  loadRoutes()
+}
+
+async function loadBgp() {
+  bgpLoading.value = true
+  try {
+    const data = await getBgpRoutes(queryParams(bgpFilters))
+    bgpData.entries = data?.entries || []
+    bgpData.total = data?.total || 0
+    loaded.bgp = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载 BGP 路由失败'))
+  } finally {
+    bgpLoading.value = false
+  }
+}
+
+function searchBgp() {
+  bgpFilters.page = 1
+  loadBgp()
+}
+
+async function loadNeighbors() {
+  neighborLoading.value = true
+  try {
+    const data = await getRoutingNeighbors(queryParams(neighborFilters))
+    neighborData.entries = data?.entries || []
+    neighborData.total = data?.total || 0
+    neighborData.protocol_stats = data?.protocol_stats || {}
+    loaded.neighbors = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载路由邻居失败'))
+  } finally {
+    neighborLoading.value = false
+  }
+}
+
+function searchNeighbors() {
+  neighborFilters.page = 1
+  loadNeighbors()
+}
+
+async function loadMac() {
+  macLoading.value = true
+  try {
+    const data = await getMacChanges(queryParams(macFilters))
+    macData.entries = data?.entries || []
+    macData.total = data?.total || 0
+    loaded.mac = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载 MAC 变更失败'))
+  } finally {
+    macLoading.value = false
+  }
+}
+
+function searchMac() {
+  macFilters.page = 1
+  loadMac()
+}
+
 function onTabChange(name) {
   if (name === 'endpoints' && !loaded.endpoints) loadEndpoints()
   if (name === 'arp' && !loaded.arp) loadArp()
+  if (name === 'routes' && !loaded.routes) loadRoutes()
+  if (name === 'bgp' && !loaded.bgp) loadBgp()
+  if (name === 'neighbors' && !loaded.neighbors) loadNeighbors()
+  if (name === 'mac-changes' && !loaded.mac) loadMac()
 }
 
 onMounted(() => {
@@ -307,5 +616,11 @@ onMounted(() => {
   flex-direction: column;
   gap: 8px;
   margin-top: 16px;
+}
+
+.netops-pagination {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
 }
 </style>

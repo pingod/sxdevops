@@ -1,6 +1,8 @@
 """Wave 4：网络 CMDB（站点/机架/VLAN/VRF）、IPAM、对账与 IP 定位接口。"""
 from __future__ import annotations
 
+import logging
+
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, ValidationError
@@ -10,8 +12,12 @@ from netops.core.audit import mirror_event
 from netops.core.db import engine_connection
 from netops.core.views import NetopsConflict, NetopsServiceViewSet, translate_engine_exception
 
+from . import locator_ops_service
 from . import rack_ops_service
+from . import reconciliation_ops_service
 from . import services as helpers
+
+logger = logging.getLogger(__name__)
 
 
 def _run(function, *args, **kwargs):
@@ -1194,7 +1200,24 @@ class ReconciliationViewSet(NetopsServiceViewSet):
         'request_action': 'netops.reconcile.operate',
         'approve_action': 'netops.reconcile.operate',
         'reject_action': 'netops.reconcile.operate',
+        'actions': 'netops.reconcile.view',
+        'ignore_rules': 'netops.reconcile.view',
+        'ignore_rule_detail': 'netops.reconcile.operate',
     }
+
+    def get_permissions(self):
+        if (
+            getattr(self, 'action', None) == 'ignore_rules'
+            and getattr(self.request, 'method', 'GET') == 'POST'
+        ):
+            from rest_framework.permissions import IsAuthenticated
+            from rbac.permissions import build_rbac_permission
+
+            return [
+                IsAuthenticated(),
+                build_rbac_permission('netops.reconcile.operate')(),
+            ]
+        return super().get_permissions()
 
     def list(self, request):
         page, page_size = _paged(request, 50)
@@ -1207,13 +1230,97 @@ class ReconciliationViewSet(NetopsServiceViewSet):
 
     @action(detail=False, methods=['get'])
     def findings(self, request):
+        page, page_size = _paged(request, 50)
         rows = self.call_service(
             'reconciliation_service', 'list_findings',
             run_id=_query(request, 'run_id'),
             status=_query(request, 'status'),
             risk_level=_query(request, 'risk_level'),
         )
+        with engine_connection() as conn:
+            rows = _run(reconciliation_ops_service.annotate_findings, conn, rows)
+        total = len(rows)
+        start = (page - 1) * page_size
+        return Response({
+            'items': rows[start:start + page_size],
+            'total': total,
+            'page': page,
+            'page_size': page_size,
+        })
+
+    @action(detail=False, methods=['get'])
+    def actions(self, request):
+        page, page_size = _paged(request, 50)
+        with engine_connection() as conn:
+            payload = _run(
+                reconciliation_ops_service.list_actions, conn,
+                status=_query(request, 'status', 'all') or 'all',
+                finding_id=_query(request, 'finding_id'),
+                page=page, page_size=page_size,
+            )
+        return Response(payload)
+
+    @action(detail=False, methods=['get', 'post'], url_path='ignore-rules')
+    def ignore_rules(self, request):
+        if request.method == 'POST':
+            fields = {
+                key: request.data.get(key)
+                for key in reconciliation_ops_service.RULE_CREATE_FIELDS
+                if key in request.data
+            }
+            if not str(fields.get('finding_type') or '').strip():
+                raise ValidationError('finding_type 不能为空')
+            with engine_connection() as conn:
+                rule = _run(
+                    reconciliation_ops_service.create_ignore_rule, conn,
+                    created_by=request.user.username, **fields,
+                )
+            mirror_event(
+                request, action='netops.reconcile.ignore.create',
+                title='创建对账忽略规则',
+                summary=str(rule.get('finding_type') or ''),
+                resource_type='reconciliation_ignore_rule',
+                resource_id=str(rule.get('id') or ''),
+            )
+            return Response(rule, status=status.HTTP_201_CREATED)
+        with engine_connection() as conn:
+            rows = _run(
+                reconciliation_ops_service.list_ignore_rules, conn,
+                status=_query(request, 'status', 'all') or 'all',
+                q=_query(request, 'q'),
+            )
         return Response({'items': rows, 'total': len(rows)})
+
+    @action(
+        detail=False, methods=['patch', 'delete'],
+        url_path=r'ignore-rules/(?P<rule_id>[^/.]+)',
+    )
+    def ignore_rule_detail(self, request, rule_id=None):
+        with engine_connection() as conn:
+            if request.method == 'DELETE':
+                payload = _run(reconciliation_ops_service.delete_ignore_rule, conn, rule_id)
+                action = 'netops.reconcile.ignore.delete'
+                title = '删除对账忽略规则'
+                result_status = status.HTTP_204_NO_CONTENT
+            else:
+                fields = {
+                    key: request.data.get(key)
+                    for key in reconciliation_ops_service.RULE_UPDATE_FIELDS
+                    if key in request.data
+                }
+                payload = _run(
+                    reconciliation_ops_service.update_ignore_rule, conn, rule_id, **fields,
+                )
+                action = 'netops.reconcile.ignore.update'
+                title = '更新对账忽略规则'
+                result_status = status.HTTP_200_OK
+        mirror_event(
+            request, action=action, title=title,
+            resource_type='reconciliation_ignore_rule', resource_id=rule_id,
+        )
+        if result_status == status.HTTP_204_NO_CONTENT:
+            return Response(status=result_status)
+        return Response(payload)
 
     @action(detail=False, methods=['post'])
     def materialize(self, request):
@@ -1256,10 +1363,20 @@ class ReconciliationViewSet(NetopsServiceViewSet):
         url_path=r'actions/(?P<action_id>[^/.]+)/approve',
     )
     def approve_action(self, request, action_id=None):
+        with engine_connection() as conn:
+            action_row = _run(reconciliation_ops_service.get_action, conn, action_id)
         result = self.call_service(
             'reconciliation_service', 'approve_action',
             action_id, approved_by=request.user.username,
         )
+        if action_row and action_row.get('action_type') == 'ignore_rule':
+            try:
+                with engine_connection() as conn:
+                    reconciliation_ops_service.create_rule_from_action(
+                        conn, action_id, created_by=request.user.username,
+                    )
+            except Exception:  # noqa: BLE001 - 动作已生效，规则补写失败只记录日志
+                logger.warning('reconciliation ignore rule creation failed', exc_info=True)
         mirror_event(
             request, action='netops.reconcile.action.approve', title='审批对账处理动作',
             resource_type='reconciliation_action', resource_id=action_id,
@@ -1292,6 +1409,8 @@ class IpLocatorViewSet(NetopsServiceViewSet):
         'arp_table': 'netops.locate.view',
         'mac_changes': 'netops.locate.view',
         'route_cache': 'netops.locate.view',
+        'bgp_routes': 'netops.locate.view',
+        'routing_neighbors': 'netops.locate.view',
     }
 
     @action(detail=False, methods=['post', 'get'])
@@ -1326,14 +1445,49 @@ class IpLocatorViewSet(NetopsServiceViewSet):
 
     @action(detail=False, methods=['get'], url_path='mac-changes')
     def mac_changes(self, request):
-        limit = helpers.int_param(request.query_params.get('limit'), 200, maximum=1000)
-        offset = helpers.int_param(request.query_params.get('offset'), 0, minimum=0)
-        payload = self.call_service(
-            'ip_locator_service', 'get_mac_changes', limit, offset
-        )
+        page, page_size = _paged(request, 50)
+        with engine_connection() as conn:
+            payload = _run(
+                locator_ops_service.list_mac_changes, conn,
+                page=page, page_size=page_size,
+                q=_query(request, 'q'),
+            )
         return Response(payload)
 
     @action(detail=False, methods=['get'], url_path='route-cache')
     def route_cache(self, request):
-        payload = self.call_service('ip_locator_service', 'get_route_cache')
+        page, page_size = _paged(request, 50)
+        with engine_connection() as conn:
+            payload = _run(
+                locator_ops_service.list_route_cache, conn,
+                page=page, page_size=page_size,
+                q=_query(request, 'q'),
+                protocol=_query(request, 'protocol', 'all') or 'all',
+                device_id=_query(request, 'device_id'),
+            )
+        return Response(payload)
+
+    @action(detail=False, methods=['get'], url_path='bgp-routes')
+    def bgp_routes(self, request):
+        page, page_size = _paged(request, 50)
+        with engine_connection() as conn:
+            payload = _run(
+                locator_ops_service.list_bgp_routes, conn,
+                page=page, page_size=page_size,
+                q=_query(request, 'q'),
+                device_id=_query(request, 'device_id'),
+            )
+        return Response(payload)
+
+    @action(detail=False, methods=['get'], url_path='routing-neighbors')
+    def routing_neighbors(self, request):
+        page, page_size = _paged(request, 50)
+        with engine_connection() as conn:
+            payload = _run(
+                locator_ops_service.list_routing_neighbors, conn,
+                page=page, page_size=page_size,
+                q=_query(request, 'q'),
+                protocol=_query(request, 'protocol', 'all') or 'all',
+                device_id=_query(request, 'device_id'),
+            )
         return Response(payload)

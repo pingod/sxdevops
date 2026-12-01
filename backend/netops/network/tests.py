@@ -10,8 +10,14 @@ from rest_framework.test import APIRequestFactory
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
-from netops.network import rack_ops_service, services
+from netops.network import (
+    locator_ops_service,
+    rack_ops_service,
+    reconciliation_ops_service,
+    services,
+)
 from netops.network.urls import router
+from netops.core.views import NetopsTimeout, translate_engine_exception
 from netops.network.views import (
     SubnetViewSet,
     _id_list,
@@ -82,6 +88,37 @@ class NetworkRouteTests(SimpleTestCase):
         )
         self.assertEqual(
             url, '/api/netops/reconciliation/findings/finding-1/actions/'
+        )
+
+    def test_reconciliation_ignore_rule_routes_are_reversible(self):
+        self.assertEqual(
+            reverse('netops-reconciliation-actions'),
+            '/api/netops/reconciliation/actions/',
+        )
+        self.assertEqual(
+            reverse('netops-reconciliation-ignore-rules'),
+            '/api/netops/reconciliation/ignore-rules/',
+        )
+        self.assertEqual(
+            reverse(
+                'netops-reconciliation-ignore-rule-detail',
+                kwargs={'rule_id': 'rule-1'},
+            ),
+            '/api/netops/reconciliation/ignore-rules/rule-1/',
+        )
+
+    def test_locator_routing_routes_are_reversible(self):
+        self.assertEqual(
+            reverse('netops-ip-locator-route-cache'),
+            '/api/netops/ip-locator/route-cache/',
+        )
+        self.assertEqual(
+            reverse('netops-ip-locator-bgp-routes'),
+            '/api/netops/ip-locator/bgp-routes/',
+        )
+        self.assertEqual(
+            reverse('netops-ip-locator-routing-neighbors'),
+            '/api/netops/ip-locator/routing-neighbors/',
         )
 
 
@@ -156,6 +193,98 @@ class AddressSpacePayloadTests(SimpleTestCase):
         with self.assertRaisesRegex(Exception, '大于等于 1'):
             _revision_value(0)
         self.assertEqual(_revision_value('3'), 3)
+
+
+class ReconciliationRuleTests(SimpleTestCase):
+    def _finding(self, **overrides):
+        finding = {
+            'finding_type': 'undocumented_endpoint',
+            'target_type': 'ip_address',
+            'target_id': '10.0.0.10',
+            'site_id': 'site-1',
+            'tenant_id': 'tenant-default',
+        }
+        finding.update(overrides)
+        return finding
+
+    def test_rule_matches_exact_signature(self):
+        rule = {
+            'status': 'active', 'finding_type': 'undocumented_endpoint',
+            'target_type': 'ip_address', 'target_id': '10.0.0.10',
+            'site_id': 'site-1', 'tenant_id': 'tenant-default',
+        }
+        self.assertTrue(reconciliation_ops_service._rule_matches(self._finding(), rule))
+
+    def test_rule_rejects_disabled_or_other_target(self):
+        rule = {
+            'status': 'disabled', 'finding_type': 'undocumented_endpoint',
+            'target_type': 'ip_address', 'target_id': '10.0.0.10',
+        }
+        self.assertFalse(reconciliation_ops_service._rule_matches(self._finding(), rule))
+        rule['status'] = 'active'
+        self.assertFalse(reconciliation_ops_service._rule_matches(
+            self._finding(target_id='10.0.0.11'), rule,
+        ))
+
+    def test_rule_wildcards_empty_scope_fields(self):
+        rule = {'status': 'active', 'finding_type': 'stale_ip_address'}
+        self.assertTrue(reconciliation_ops_service._rule_matches(
+            self._finding(finding_type='stale_ip_address'), rule,
+        ))
+
+    def test_page_size_is_capped(self):
+        self.assertEqual(
+            reconciliation_ops_service._page_params(1, 9999)[1],
+            reconciliation_ops_service.MAX_PAGE_SIZE,
+        )
+        self.assertEqual(
+            locator_ops_service._page_params(0, 0),
+            (1, 1),
+        )
+
+
+class TimeoutTranslationTests(SimpleTestCase):
+    def test_timeout_error_maps_to_504(self):
+        translated = translate_engine_exception(TimeoutError('查询超时'))
+        self.assertIsInstance(translated, NetopsTimeout)
+        self.assertEqual(translated.status_code, 504)
+        self.assertIn('查询超时', str(translated.detail))
+
+
+class LocatorBoundedQueryTests(SimpleTestCase):
+    class Conn:
+        def __init__(self):
+            self.calls = []
+
+        def execute(self, sql, params=()):
+            self.calls.append(sql)
+
+    def test_bounded_query_sets_statement_timeout(self):
+        conn = self.Conn()
+        self.assertEqual(
+            locator_ops_service._run_bounded(conn, lambda: 'ok'), 'ok',
+        )
+        self.assertEqual(
+            conn.calls,
+            [f'SET LOCAL statement_timeout = {locator_ops_service.STATEMENT_TIMEOUT_MS}'],
+        )
+
+    def test_statement_cancel_maps_to_timeout(self):
+        class Cancelled(Exception):
+            pgcode = '57014'
+
+        def _raise():
+            raise Cancelled('canceling statement due to statement timeout')
+
+        with self.assertRaisesRegex(TimeoutError, '查询超时'):
+            locator_ops_service._run_bounded(self.Conn(), _raise)
+
+    def test_other_errors_are_not_swallowed(self):
+        def _raise():
+            raise RuntimeError('boom')
+
+        with self.assertRaisesRegex(RuntimeError, 'boom'):
+            locator_ops_service._run_bounded(self.Conn(), _raise)
 
 
 class RackBatchTests(SimpleTestCase):

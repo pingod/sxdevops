@@ -42,6 +42,12 @@ class NetopsConflict(APIException):
     default_code = 'conflict'
 
 
+class NetopsTimeout(APIException):
+    status_code = status.HTTP_504_GATEWAY_TIMEOUT
+    default_detail = '网络运维查询超时，请缩小范围后重试。'
+    default_code = 'netops_timeout'
+
+
 def _split_codes(value):
     if value is None:
         return []
@@ -90,7 +96,7 @@ def translate_engine_exception(exc):
     if isinstance(exc, (ValueError, KeyError, TypeError)):
         return ValidationError(str(exc) or '请求参数不合法。')
     if isinstance(exc, TimeoutError):
-        return NetopsEngineError('网络运维操作超时，请稍后重试。')
+        return NetopsTimeout(str(exc) or '网络运维查询超时，请缩小范围后重试。')
 
     logger.exception('netops engine call failed', exc_info=exc)
     if settings.DEBUG:
