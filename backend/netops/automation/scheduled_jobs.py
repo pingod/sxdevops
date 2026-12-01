@@ -396,13 +396,19 @@ def _assert_ticket_access(conn, grant, user):
         get_ticket_detail(conn, grant.get('ticket_id'), user)
     else:
         get_service_request_detail(conn, grant.get('ticket_id'), user)
-
-
-def _reject_unsupported_grant_fields(grant):
-    if not isinstance(grant, dict):
+    change_order_id = str(grant.get('change_order_id') or '').strip()
+    if not change_order_id:
         return
-    if str(grant.get('change_order_id') or '').strip():
-        raise ValueError('暂不支持关联变更单授权，请先清空 change_order_id')
+    from netops.engine.services.change_order_service import get_change_order
+
+    order = get_change_order(conn, change_order_id)
+    if not order:
+        raise ValueError('关联变更单不存在')
+    if not _rbac().is_global_administrator(user):
+        order_tenant = str(order.get('tenant_id') or '').strip()
+        user_tenant = str(_tenant(user) or '').strip()
+        if order_tenant and user_tenant and order_tenant != user_tenant:
+            raise PermissionError('关联变更单不在当前租户范围内')
 
 
 def _validate_job_fields(manifest, user):
@@ -481,7 +487,6 @@ def build_manifest(data, *, user, operation, job_id=''):
         if operation in {'CREATE', 'UPDATE', 'ENABLE'}:
             if not isinstance(grant, dict):
                 raise ValueError('计划作业必须包含有界授权条款')
-            _reject_unsupported_grant_fields(grant)
             source['authorization_grant'] = grant
         else:
             source.pop('authorization_grant', None)

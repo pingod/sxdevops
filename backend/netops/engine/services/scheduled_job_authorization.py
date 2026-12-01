@@ -414,12 +414,18 @@ def assert_authorization_grant_link_access(conn, grant: dict[str, Any], user: di
         from netops.engine.services.service_request_service import get_service_request_detail
         get_service_request_detail(conn, normalized["ticket_id"], user)
     if normalized.get("change_order_id"):
-        from api.change_orders.core import _require_change_order_access
         from netops.engine.services.change_order_service import get_change_order
+        from netops.engine.core.rbac import is_global_administrator
+        from netops.engine.core.tenant_policy import tenant_id_for_write
+
         order = get_change_order(conn, normalized["change_order_id"])
         if not order:
             raise ValueError("关联变更单不存在")
-        _require_change_order_access(order, user, "view")
+        if not is_global_administrator(user):
+            order_tenant = str(order.get("tenant_id") or "").strip()
+            user_tenant = str(tenant_id_for_write(user=user) or "").strip()
+            if order_tenant and user_tenant and order_tenant != user_tenant:
+                raise PermissionError("关联变更单不在当前租户范围内")
 
 
 def create_authorization_grant(

@@ -1,6 +1,7 @@
 """Wave 5 作业中心与巡检的单元测试（不访问 nexora 数据库）。"""
 import os
 from datetime import datetime, timezone
+from unittest import mock
 
 from django.apps import apps as django_apps
 from django.test import SimpleTestCase, override_settings
@@ -617,6 +618,38 @@ class ScheduledJobPayloadTests(SimpleTestCase):
                     scheduled_jobs._validate_job_fields(
                         manifest, {'id': 'u1', 'role': 'Administrator'}
                     )
+
+    def test_change_order_link_is_checked_against_tenant(self):
+        grant = {
+            'ticket_source_type': 'incident',
+            'ticket_id': 'INC-1',
+            'change_order_id': 'CO-1',
+        }
+        user = {'id': 'u1', 'role': 'Operator', 'tenant_id': 'tenant-a'}
+        with mock.patch(
+            'netops.engine.services.incident_ticket_service.get_ticket_detail'
+        ) as ticket_detail, mock.patch(
+            'netops.engine.services.change_order_service.get_change_order',
+            return_value={'id': 'CO-1', 'tenant_id': 'tenant-a'},
+        ), mock.patch.object(scheduled_jobs, '_tenant', return_value='tenant-a'):
+            scheduled_jobs._assert_ticket_access(object(), grant, user)
+        ticket_detail.assert_called_once()
+
+    def test_change_order_link_rejects_foreign_tenant(self):
+        grant = {
+            'ticket_source_type': 'incident',
+            'ticket_id': 'INC-1',
+            'change_order_id': 'CO-1',
+        }
+        user = {'id': 'u1', 'role': 'Operator', 'tenant_id': 'tenant-a'}
+        with mock.patch(
+            'netops.engine.services.incident_ticket_service.get_ticket_detail'
+        ), mock.patch(
+            'netops.engine.services.change_order_service.get_change_order',
+            return_value={'id': 'CO-1', 'tenant_id': 'tenant-b'},
+        ), mock.patch.object(scheduled_jobs, '_tenant', return_value='tenant-a'):
+            with self.assertRaisesMessage(PermissionError, '租户'):
+                scheduled_jobs._assert_ticket_access(object(), grant, user)
 
     def test_parse_moment_accepts_utc_and_naive(self):
         aware = scheduled_jobs._parse_moment('2026-01-01T00:00:00Z')

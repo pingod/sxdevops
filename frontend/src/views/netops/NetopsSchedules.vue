@@ -219,6 +219,9 @@
                 {{ grantLabel(detail.job.authorization_grant) }}
               </el-tag>
             </el-descriptions-item>
+            <el-descriptions-item label="关联变更单">
+              {{ detail.job.authorization_grant.change_order_number || detail.job.authorization_grant.change_order_id || '未关联' }}
+            </el-descriptions-item>
             <el-descriptions-item label="到期">{{ formatTime(detail.job.authorization_grant.valid_until) }}</el-descriptions-item>
             <el-descriptions-item label="次数">{{ grantRunsText(detail.job.authorization_grant) }}</el-descriptions-item>
             <el-descriptions-item label="目标上限">{{ detail.job.authorization_grant.max_targets || '不限' }}</el-descriptions-item>
@@ -353,6 +356,16 @@
             />
           </el-select>
         </el-form-item>
+        <el-form-item label="关联变更单">
+          <el-select v-model="form.change_order_id" clearable filterable style="width: 100%" placeholder="可选：选择已关联该工单的变更单">
+            <el-option
+              v-for="item in changeOrders"
+              :key="item.id"
+              :label="`${item.order_number || item.id} · ${item.title || ''}`"
+              :value="item.id"
+            />
+          </el-select>
+        </el-form-item>
         <el-form-item label="授权到期">
           <el-date-picker v-model="form.valid_until" type="datetime" placeholder="必须晚于当前时间（UTC 提交）" style="width: 100%" />
         </el-form-item>
@@ -427,6 +440,16 @@
                 v-for="item in ticketOptions"
                 :key="item.id"
                 :label="`${item.ticket_number || item.request_number || item.id} · ${item.title || ''}`"
+                :value="item.id"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="关联变更单">
+            <el-select v-model="actionDialog.change_order_id" clearable filterable style="width: 100%" placeholder="可选：变更单须已关联该工单">
+              <el-option
+                v-for="item in changeOrders"
+                :key="item.id"
+                :label="`${item.order_number || item.id} · ${item.title || ''}`"
                 :value="item.id"
               />
             </el-select>
@@ -521,6 +544,7 @@ import {
   listAutomationScheduleRuns,
   listAutomationSchedules,
   listAutomationScripts,
+  listChangeOrders,
   listIncidentTickets,
   listServiceRequests,
   previewAutomationCron,
@@ -588,6 +612,7 @@ const scripts = ref([])
 const approvers = ref([])
 const incidents = ref([])
 const serviceRequests = ref([])
+const changeOrders = ref([])
 
 const detail = reactive({
   visible: false,
@@ -625,6 +650,7 @@ const actionDialog = reactive({
   verification_method: 'mfa',
   reason: '',
   ticket_id: '',
+  change_order_id: '',
   valid_until: null,
   max_runs: 1,
   max_targets: 0,
@@ -654,6 +680,7 @@ function emptyForm() {
     enabled: true,
     ticket_source_type: 'incident',
     ticket_id: '',
+    change_order_id: '',
     valid_until: null,
     max_runs: 1,
     max_targets: 0,
@@ -802,16 +829,18 @@ async function loadFuture() {
 
 async function loadReference() {
   try {
-    const [scriptData, approverData, incidentData, requestData] = await Promise.all([
+    const [scriptData, approverData, incidentData, requestData, changeData] = await Promise.all([
       listAutomationScripts({ status: 'released', page_size: 200 }),
       listAutomationScheduleApprovers(),
       listIncidentTickets({ page_size: 100 }),
       listServiceRequests({ page_size: 100 }),
+      listChangeOrders({ page_size: 100 }),
     ])
     scripts.value = scriptData.items || []
     approvers.value = approverData.items || []
     incidents.value = incidentData.items || []
     serviceRequests.value = requestData.items || []
+    changeOrders.value = changeData.items || []
   } catch (error) {
     // 参考数据按需失败：页面仍可浏览
   }
@@ -898,6 +927,7 @@ function openEdit(row) {
   if (row.authorization_grant) {
     form.ticket_source_type = row.authorization_grant.ticket_source_type || 'incident'
     form.ticket_id = row.authorization_grant.ticket_id || ''
+    form.change_order_id = row.authorization_grant.change_order_id || ''
     form.valid_until = row.authorization_grant.valid_until ? new Date(row.authorization_grant.valid_until) : null
     form.max_runs = Number(row.authorization_grant.max_runs || 0)
     form.max_targets = Number(row.authorization_grant.max_targets || 0)
@@ -940,7 +970,7 @@ function approvalPayload(operation, jobId = '') {
     scope: { type: form.device_scope, filter: scopeFilter },
     ticket_source_type: form.ticket_source_type,
     ticket_id: form.ticket_id,
-    change_order_id: '',
+    change_order_id: form.change_order_id || '',
   }
   return {
     operation,
@@ -1048,6 +1078,7 @@ function openToggle(row) {
   actionDialog.verification_method = 'mfa'
   actionDialog.reason = ''
   actionDialog.ticket_id = row.authorization_grant?.ticket_id || ''
+  actionDialog.change_order_id = row.authorization_grant?.change_order_id || ''
   actionDialog.valid_until = null
   actionDialog.max_runs = Number(row.authorization_grant?.max_runs || 1)
   actionDialog.max_targets = Number(row.authorization_grant?.max_targets || 0)
@@ -1092,7 +1123,7 @@ function actionPayload() {
         scope: { type: row.device_scope || 'all', filter: row.device_filter || '' },
         ticket_source_type: grant.ticket_source_type || 'incident',
         ticket_id: actionDialog.ticket_id,
-        change_order_id: '',
+        change_order_id: actionDialog.change_order_id || '',
       },
     }
   }
