@@ -66,6 +66,8 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `NETOPS_BACKUP_RUN_TIMEOUT_SECONDS` | 配置备份执行超时秒数，默认 `21600`（6 小时）；worker 按 `heartbeat_at`/`started_at` 判断，超时标记为 `failed`，最小 `60` |
 | `NETOPS_ROTATION_QUEUED_TIMEOUT` | 凭据轮换排队超时秒数，默认 `600`；调度器把超过时限且尚未开始的 `queued` 任务重新派发执行 |
 | `NETOPS_ROTATION_RUN_TIMEOUT` | 凭据轮换执行超时秒数，默认 `3600`；超过时限的 `preflight`/`running` 任务标记为 `manual_intervention` 并释放凭据锁 |
+| `NETOPS_IMPORT_QUEUED_TIMEOUT` | 设备后台导入排队超时秒数，默认 `600`；调度器把超过时限仍为 `queued` 的任务标记为失败并要求重新上传 |
+| `NETOPS_IMPORT_RUN_TIMEOUT` | 设备后台导入执行超时秒数，默认 `3600`；超过时限的 `running` 任务标记为失败，设备写入状态需人工核对 |
 | `NETOPS_INSPECTION_MASTER_CRON` | `netops_scheduler` 检查巡检计划是否到期的 cron，默认 `* * * * *`（每分钟）；计划自身仍按各自 `cron_expr` 或一次性 `scheduled_at` 触发 |
 | `NETOPS_CAPACITY_SNAPSHOT_CRON` | `netops_scheduler` 生成容量规划快照的 cron，默认 `17 2 * * *`（每天 02:17）；同一日期只保留一条自动快照 |
 | `NETOPS_CREDENTIAL_ENCRYPTION_KEY` | 网络设备与配置凭据的 PBKDF2 主密钥，与 `CMDB_PASSWORD_ENCRYPTION_KEY` 相互独立。保存任何网络凭据前配置并单独备份；留空时加密/解密直接报错，不会退化为明文 |
