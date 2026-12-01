@@ -49,7 +49,11 @@
             <el-icon><RefreshRight /></el-icon>
             刷新
           </el-button>
-          <el-button :loading="loading.export" @click="exportOrders">
+          <el-button
+            :loading="loading.export"
+            title="按当前筛选流式导出，单次最多 50000 行"
+            @click="exportOrders"
+          >
             <el-icon><Download /></el-icon>
             导出
           </el-button>

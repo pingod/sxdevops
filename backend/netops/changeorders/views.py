@@ -1,7 +1,7 @@
 """变更工单接口。"""
 from __future__ import annotations
 
-from django.http import FileResponse, HttpResponse
+from django.http import FileResponse, StreamingHttpResponse
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
@@ -253,14 +253,26 @@ class ChangeOrderViewSet(NetopsServiceViewSet):
 
     @action(detail=False, methods=['get'], url_path='export')
     def export(self, request):
-        rows = _run(
-            collaboration.export_rows, request.query_params, self.netops_user(),
+        rows, total, truncated = _run(
+            collaboration.export_plan, request.query_params, self.netops_user(),
         )
-        content = '﻿' + collaboration.export_csv(rows)
-        response = HttpResponse(content, content_type='text/csv; charset=utf-8')
+
+        def stream():
+            yield '\ufeff' + collaboration.export_csv_header()
+            for row in rows:
+                yield collaboration.export_csv_row(row)
+
+        response = StreamingHttpResponse(
+            stream(), content_type='text/csv; charset=utf-8',
+        )
         response['Content-Disposition'] = (
             'attachment; filename="netops-change-orders.csv"'
         )
+        response['Cache-Control'] = 'no-store'
+        response['X-Netops-Export-Rows'] = str(
+            min(total, collaboration.MAX_EXPORT_ROWS)
+        )
+        response['X-Netops-Export-Truncated'] = '1' if truncated else '0'
         return response
 
 

@@ -30,7 +30,9 @@ PREVIEW_CONTENT_TYPES = {
 COMMENT_TYPES = ('comment', 'approval', 'rejection', 'result_review')
 MAX_COMMENT_LENGTH = 4000
 MAX_BULK_ORDERS = 100
-MAX_EXPORT_ROWS = 5000
+# 导出改为分页流式输出，单次上限提高到 50000 行，避免一次性加载全部工单。
+MAX_EXPORT_ROWS = 50000
+EXPORT_PAGE_SIZE = 100
 FINAL_STATUSES = {'completed', 'rolled_back', 'cancelled', 'rejected'}
 RESULT_REVIEW_STATUSES = {'implementation_review', 'implementation_result_review'}
 
@@ -410,26 +412,52 @@ def bulk_transition(ids, status, user):
     }
 
 
-def export_rows(params, user):
+def _export_filters(params):
     params = params if isinstance(params, dict) else {}
-    base = {
+    return {
         'status': str(params.get('status') or ''),
         'priority': str(params.get('priority') or ''),
         'search': str(params.get('search') or ''),
         'order_type': str(params.get('order_type') or ''),
     }
-    rows, page = [], 1
-    while len(rows) < MAX_EXPORT_ROWS:
-        payload = services.list_orders(
-            {**base, 'page': page, 'page_size': 100}, user,
-        )
-        items = payload.get('items') or []
-        rows.extend(items)
-        total = int(payload.get('total') or 0)
-        if not items or len(rows) >= total:
-            break
-        page += 1
-    return rows[:MAX_EXPORT_ROWS]
+
+
+def export_plan(params, user, *, limit=MAX_EXPORT_ROWS):
+    """返回 (逐行迭代器, 总数, 是否截断)，按页读取，避免一次性加载。
+
+    第一页立即查询以取得总数与截断标记；后续页在迭代时按需查询，
+    供视图用 ``StreamingHttpResponse`` 边取边写。
+    """
+    base = _export_filters(params)
+    page_size = EXPORT_PAGE_SIZE
+    first = services.list_orders({**base, 'page': 1, 'page_size': page_size}, user)
+    first_items = list(first.get('items') or [])
+    total = int(first.get('total') or 0)
+    capped = max(0, min(total, int(limit or 0)))
+
+    def rows():
+        yielded = 0
+        page_items, page = first_items, 1
+        while page_items and yielded < capped:
+            for item in page_items:
+                if yielded >= capped:
+                    return
+                yielded += 1
+                yield item
+            if yielded >= total:
+                return
+            page += 1
+            payload = services.list_orders(
+                {**base, 'page': page, 'page_size': page_size}, user,
+            )
+            page_items = list(payload.get('items') or [])
+
+    return rows(), total, total > capped
+
+
+def export_rows(params, user, *, limit=MAX_EXPORT_ROWS):
+    rows, _total, _truncated = export_plan(params, user, limit=limit)
+    return list(rows)
 
 
 EXPORT_COLUMNS = (
@@ -456,10 +484,19 @@ def _csv_cell(value):
     return text
 
 
-def export_csv(rows):
+def export_csv_header():
     buffer = io.StringIO()
-    writer = csv.writer(buffer)
-    writer.writerow([label for _key, label in EXPORT_COLUMNS])
-    for row in rows:
-        writer.writerow([_csv_cell(row.get(key)) for key, _label in EXPORT_COLUMNS])
+    csv.writer(buffer).writerow([label for _key, label in EXPORT_COLUMNS])
     return buffer.getvalue()
+
+
+def export_csv_row(row):
+    buffer = io.StringIO()
+    csv.writer(buffer).writerow([
+        _csv_cell(row.get(key)) for key, _label in EXPORT_COLUMNS
+    ])
+    return buffer.getvalue()
+
+
+def export_csv(rows):
+    return export_csv_header() + ''.join(export_csv_row(row) for row in rows)

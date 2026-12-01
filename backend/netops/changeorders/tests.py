@@ -314,6 +314,49 @@ class ChangeOrderCollaborationTests(SimpleTestCase):
                 'cancelled', {'username': 't'},
             )
 
+    def _fake_list_orders(self, total, calls):
+        def fake(params, _user):
+            calls.append(params['page'])
+            start = (params['page'] - 1) * params['page_size']
+            count = max(0, min(params['page_size'], total - start))
+            return {
+                'items': [
+                    {'order_number': f'CHG-{start + index}'} for index in range(count)
+                ],
+                'total': total,
+            }
+        return fake
+
+    def test_export_plan_streams_all_pages(self):
+        calls = []
+        with mock.patch.object(
+            services, 'list_orders', side_effect=self._fake_list_orders(250, calls),
+        ):
+            rows, total, truncated = collaboration.export_plan({}, {'id': 'u-1'})
+            items = list(rows)
+        self.assertEqual(total, 250)
+        self.assertEqual(len(items), 250)
+        self.assertFalse(truncated)
+        self.assertEqual(calls, [1, 2, 3])
+
+    def test_export_plan_truncates_at_limit(self):
+        calls = []
+        with mock.patch.object(
+            services, 'list_orders', side_effect=self._fake_list_orders(250, calls),
+        ):
+            rows, total, truncated = collaboration.export_plan(
+                {}, {'id': 'u-1'}, limit=150,
+            )
+            items = list(rows)
+        self.assertEqual(total, 250)
+        self.assertEqual(len(items), 150)
+        self.assertTrue(truncated)
+        self.assertEqual(calls, [1, 2])
+
+    def test_export_csv_row_escapes_formula(self):
+        content = collaboration.export_csv_row({'order_number': '=SUM(A1)'})
+        self.assertIn("'=SUM(A1)", content)
+
     def test_export_csv_has_bom_columns(self):
         content = collaboration.export_csv([{
             'order_number': 'CHG-1', 'title': '测试变更', 'status': 'draft',
