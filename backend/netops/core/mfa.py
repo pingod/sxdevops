@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import logging
 import re
 import secrets
 import struct
@@ -281,6 +282,41 @@ def clear_recent_verification(user):
 
 
 # ── 用户自助接口 ────────────────────────────────────────────────────
+
+
+def login_required(user):
+    """登录二次验证：账号已启用 MFA 时返回 True。
+
+    登录路径只读查询，不在这里创建 nexora 用户行；网络运维库不可用时放行
+    登录（记录告警），避免数据库故障导致全站无法登录。
+    """
+    if not getattr(user, 'is_authenticated', False):
+        return False
+    username = user.get_username()
+    if not username:
+        return False
+    from .users import netops_user_id
+
+    try:
+        with engine_connection() as conn:
+            row = conn.execute(
+                'SELECT mfa_enabled, mfa_secret FROM users '
+                'WHERE id = ? OR username = ? '
+                'ORDER BY (id = ?) DESC LIMIT 1',
+                (netops_user_id(username), username, netops_user_id(username)),
+            ).fetchone()
+    except Exception:  # noqa: BLE001 - 库不可用不阻断平台登录
+        logging.getLogger(__name__).warning(
+            'netops MFA login check unavailable', exc_info=True
+        )
+        return False
+    if not row:
+        return False
+    data = dict(row)
+    return bool(
+        int(data.get('mfa_enabled') or 0) == 1
+        and str(data.get('mfa_secret') or '').strip()
+    )
 
 
 def status(user):

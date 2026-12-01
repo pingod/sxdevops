@@ -10,10 +10,14 @@ def _build():
 
     if not features.module_enabled('pam'):
         return []
-    from .consumers import PamTerminalConsumer
+    from .consumers import PamTakeoverConsumer, PamTerminalConsumer
     from .remote_desktop_consumer import PamRemoteDesktopConsumer
 
     return [
+        re_path(
+            r'ws/netops/pam/takeover/(?P<session_id>[A-Za-z0-9_-]{1,100})/$',
+            PamTakeoverConsumer.as_asgi(),
+        ),
         re_path(
             r'ws/netops/pam/remote-desktop/(?P<ticket>[A-Za-z0-9_-]{32,100})/$',
             PamRemoteDesktopConsumer.as_asgi(),

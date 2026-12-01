@@ -1,5 +1,8 @@
 """Wave 7 PAM 会话审计与访问申请的单元测试（不访问 nexora 数据库）。"""
+import json
 import os
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from django.apps import apps as django_apps
 from django.test import SimpleTestCase, override_settings
@@ -9,14 +12,16 @@ from django.urls import reverse
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
-from netops.pam import jit, remote_desktop, services, terminal
+from netops.pam import control, jit, remote_desktop, replay, services, terminal, transfers
 from netops.pam.urls import router
 from netops.pam.views import (
     PamAccessRequestViewSet,
     PamAssetViewSet,
+    PamBatchOperationViewSet,
     PamJitGrantViewSet,
     PamRemoteDesktopViewSet,
     PamSessionViewSet,
+    PamTacacsViewSet,
 )
 
 
@@ -31,6 +36,8 @@ class PamRouteTests(SimpleTestCase):
                 'pam/assets',
                 'pam/jit-grants',
                 'pam/remote-desktop',
+                'pam/batch-operations',
+                'pam/tacacs',
             },
         )
 
@@ -54,6 +61,49 @@ class PamRouteTests(SimpleTestCase):
         self.assertEqual(
             reverse('netops-pam-session-recording', kwargs={'pk': 's1'}),
             '/api/netops/pam/sessions/s1/recording/',
+        )
+        self.assertEqual(
+            reverse('netops-pam-session-replay', kwargs={'pk': 's1'}),
+            '/api/netops/pam/sessions/s1/replay/',
+        )
+        self.assertEqual(
+            reverse('netops-pam-session-interventions', kwargs={'pk': 's1'}),
+            '/api/netops/pam/sessions/s1/interventions/',
+        )
+        self.assertEqual(
+            reverse('netops-pam-session-takeover', kwargs={'pk': 's1'}),
+            '/api/netops/pam/sessions/s1/takeover/',
+        )
+        self.assertEqual(
+            reverse('netops-pam-session-files', kwargs={'pk': 's1'}),
+            '/api/netops/pam/sessions/s1/files/',
+        )
+        self.assertEqual(
+            reverse('netops-pam-session-file-download', kwargs={'pk': 's1'}),
+            '/api/netops/pam/sessions/s1/files/download/',
+        )
+        self.assertEqual(
+            reverse('netops-pam-session-file-upload', kwargs={'pk': 's1'}),
+            '/api/netops/pam/sessions/s1/files/upload/',
+        )
+        self.assertEqual(
+            reverse('netops-pam-session-transfers', kwargs={'pk': 's1'}),
+            '/api/netops/pam/sessions/s1/transfers/',
+        )
+        self.assertEqual(
+            reverse('netops-pam-batch-operation-list'),
+            '/api/netops/pam/batch-operations/',
+        )
+        self.assertEqual(
+            reverse('netops-pam-batch-operation-progress', kwargs={'pk': 'b1'}),
+            '/api/netops/pam/batch-operations/b1/progress/',
+        )
+        self.assertEqual(
+            reverse('netops-pam-tacacs-list'), '/api/netops/pam/tacacs/'
+        )
+        self.assertEqual(
+            reverse('netops-pam-tacacs-reconcile'),
+            '/api/netops/pam/tacacs/reconcile/',
         )
 
     def test_remote_desktop_routes_are_reversible(self):
@@ -135,6 +185,8 @@ class PamFeatureTests(SimpleTestCase):
             PamAssetViewSet,
             PamJitGrantViewSet,
             PamRemoteDesktopViewSet,
+            PamBatchOperationViewSet,
+            PamTacacsViewSet,
         ):
             self.assertEqual(view_class.netops_module, 'pam', view_class.__name__)
 
@@ -158,6 +210,35 @@ class PamPermissionTests(SimpleTestCase):
         )
         self.assertEqual(
             self._codes(PamSessionViewSet, 'create'), ('netops.pam.request',)
+        )
+        for action_name in ('replay', 'interventions', 'files', 'transfers'):
+            self.assertEqual(
+                self._codes(PamSessionViewSet, action_name),
+                ('netops.pam.view',),
+                action_name,
+            )
+        for action_name in ('takeover', 'file_download', 'file_upload'):
+            self.assertEqual(
+                self._codes(PamSessionViewSet, action_name),
+                ('netops.pam.operate',),
+                action_name,
+            )
+
+    def test_batch_and_tacacs_permissions(self):
+        self.assertEqual(
+            self._codes(PamBatchOperationViewSet, 'list'), ('netops.pam.view',)
+        )
+        self.assertEqual(
+            self._codes(PamBatchOperationViewSet, 'create'), ('netops.pam.operate',)
+        )
+        self.assertEqual(
+            self._codes(PamBatchOperationViewSet, 'progress'), ('netops.pam.operate',)
+        )
+        self.assertEqual(
+            self._codes(PamTacacsViewSet, 'list'), ('netops.pam.view',)
+        )
+        self.assertEqual(
+            self._codes(PamTacacsViewSet, 'reconcile'), ('netops.pam.operate',)
         )
 
     def test_remote_desktop_permissions(self):
@@ -445,8 +526,9 @@ class PamWebSocketRoutingTests(SimpleTestCase):
         from netops.pam import routing
 
         patterns = [item.pattern.regex.pattern for item in routing._build()]
-        self.assertEqual(len(patterns), 2)
+        self.assertEqual(len(patterns), 3)
         self.assertTrue(any('remote-desktop' in pattern for pattern in patterns))
+        self.assertTrue(any('takeover' in pattern for pattern in patterns))
         self.assertTrue(any(pattern.startswith('ws/netops/pam/') for pattern in patterns))
 
     @override_settings(NETOPS_ENABLED=True, NETOPS_MODULES=['core'])
@@ -460,3 +542,148 @@ class PamWebSocketRoutingTests(SimpleTestCase):
         from netops.pam import routing
 
         self.assertEqual(routing._build(), [])
+
+
+class PamReplayTests(SimpleTestCase):
+    def test_parse_cast_returns_timeline(self):
+        header = json.dumps({'version': 2, 'width': 100, 'height': 30})
+        lines = [
+            header,
+            json.dumps([0.5, 'o', 'show version\r\n']),
+            json.dumps([1.0, 'i', 'show version\r']),
+            json.dumps([2.0, 'r', '120x40']),
+            'not-json',
+        ]
+        fmt, parsed_header, events, truncated = replay._parse_cast('\n'.join(lines))
+        self.assertEqual(fmt, 'asciicast')
+        self.assertEqual(parsed_header['width'], 100)
+        self.assertEqual([item['type'] for item in events], ['output', 'input', 'resize'])
+        self.assertFalse(truncated)
+
+    def test_parse_cast_truncates_at_event_limit(self):
+        lines = [json.dumps({'version': 2}), json.dumps([0, 'o', 'a']), json.dumps([1, 'o', 'b'])]
+        with patch.object(replay, 'MAX_REPLAY_EVENTS', 1):
+            fmt, _header, events, truncated = replay._parse_cast('\n'.join(lines))
+        self.assertEqual(fmt, 'asciicast')
+        self.assertEqual(len(events), 1)
+        self.assertTrue(truncated)
+
+    @staticmethod
+    def _guac(*args):
+        return ','.join(f'{len(str(value))}.{value}' for value in args) + ';'
+
+    def test_parse_guac_reads_sync_and_input(self):
+        stream = ''.join([
+            self._guac('size', '80', '24'),
+            self._guac('sync', '1500'),
+            self._guac('key', '65', '1'),
+            self._guac('clipboard', 'hello'),
+            self._guac('sync', '2500'),
+        ])
+        fmt, header, events, truncated = replay._parse_guac(stream.encode('latin-1'))
+        self.assertEqual(fmt, 'guacamole')
+        self.assertEqual(header, {'width': '80', 'height': '24'})
+        self.assertEqual([item['type'] for item in events], ['sync', 'input', 'input', 'sync'])
+        self.assertEqual(events[0]['time'], 1.5)
+        self.assertEqual(events[-1]['time'], 2.5)
+        self.assertFalse(truncated)
+
+    def test_guac_decoder_skips_truncated_instruction(self):
+        stream = '4.size,2.80,2.24;' + '99.sy'
+        fmt, header, events, _truncated = replay._parse_guac(stream.encode('latin-1'))
+        self.assertEqual(fmt, 'guacamole')
+        self.assertEqual(header['width'], '80')
+        self.assertEqual(events, [])
+
+
+class PamTransferTests(SimpleTestCase):
+    def test_safe_remote_path_normalizes(self):
+        self.assertEqual(transfers._safe_remote_path('etc/config'), '/etc/config')
+        self.assertEqual(transfers._safe_remote_path('/var/log/'), '/var/log')
+
+    def test_safe_remote_path_rejects_parent(self):
+        with self.assertRaisesMessage(ValueError, '上级目录'):
+            transfers._safe_remote_path('/var/../etc')
+
+    def test_transfer_limits_are_bounded(self):
+        self.assertEqual(transfers.MAX_DOWNLOAD_BYTES, 20 * 1024 * 1024)
+        self.assertEqual(transfers.MAX_UPLOAD_BYTES, 10 * 1024 * 1024)
+        self.assertEqual(transfers.MAX_DIRECTORY_ENTRIES, 500)
+
+
+class PamControlTests(SimpleTestCase):
+    def test_group_name_is_channel_safe(self):
+        self.assertEqual(control.group_name('session-1/a:b'), 'pam-session-session-1ab')
+
+    def test_intervention_actions_include_takeover(self):
+        self.assertIn('takeover', control.INTERVENTION_ACTIONS)
+        self.assertIn('takeover_end', control.INTERVENTION_ACTIONS)
+        self.assertIn('notify', control.ENGINE_ACTIONS)
+
+    def test_notify_requires_message(self):
+        with patch.object(
+            control,
+            '_session_row',
+            return_value={'id': 's1', 'tenant_id': 't', 'status': 'active'},
+        ):
+            with self.assertRaisesMessage(ValueError, '要发送给会话用户的消息'):
+                control.record_intervention(
+                    session_id='s1', action='notify', actor_id='ops', reason=''
+                )
+
+    def test_unknown_action_is_rejected(self):
+        with self.assertRaisesMessage(ValueError, '不支持的会话干预动作'):
+            control.record_intervention(
+                session_id='s1', action='reboot', actor_id='ops'
+            )
+
+    def test_takeover_requires_open_session(self):
+        with patch.object(
+            control,
+            '_session_row',
+            return_value={'id': 's1', 'tenant_id': 't', 'status': 'closed'},
+        ):
+            with self.assertRaisesMessage(ValueError, '会话已结束'):
+                control.record_intervention(
+                    session_id='s1', action='takeover', actor_id='ops'
+                )
+
+
+class PamLoginMfaTests(SimpleTestCase):
+    @override_settings(NETOPS_ENABLED=True)
+    def test_missing_code_requests_mfa(self):
+        from rbac.views import _verify_login_mfa
+
+        user = SimpleNamespace(get_username=lambda: 'ops')
+        with patch('netops.core.mfa.login_required', return_value=True):
+            response = _verify_login_mfa(None, user, '')
+        self.assertEqual(response.status_code, 400)
+        self.assertTrue(response.data['mfa_required'])
+
+    @override_settings(NETOPS_ENABLED=True)
+    def test_invalid_code_returns_mfa_required(self):
+        from rbac.views import _verify_login_mfa
+
+        user = SimpleNamespace(get_username=lambda: 'ops')
+        with patch('netops.core.mfa.login_required', return_value=True):
+            with patch('netops.core.mfa.verify', side_effect=ValueError('验证码错误，请重新输入')):
+                response = _verify_login_mfa(None, user, '123456')
+        self.assertEqual(response.status_code, 400)
+        self.assertTrue(response.data['mfa_required'])
+        self.assertIn('验证码错误', response.data['detail'])
+
+    @override_settings(NETOPS_ENABLED=True)
+    def test_valid_code_passes(self):
+        from rbac.views import _verify_login_mfa
+
+        user = SimpleNamespace(get_username=lambda: 'ops')
+        with patch('netops.core.mfa.login_required', return_value=True):
+            with patch('netops.core.mfa.verify', return_value={'verified': True}):
+                self.assertIsNone(_verify_login_mfa(None, user, '123456'))
+
+    @override_settings(NETOPS_ENABLED=False)
+    def test_netops_disabled_skips_mfa(self):
+        from rbac.views import _verify_login_mfa
+
+        user = SimpleNamespace(get_username=lambda: 'ops')
+        self.assertIsNone(_verify_login_mfa(None, user, ''))

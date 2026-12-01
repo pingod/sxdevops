@@ -1,4 +1,5 @@
-﻿from django.contrib.auth import authenticate, get_user_model
+﻿from django.conf import settings
+from django.contrib.auth import authenticate, get_user_model
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -380,6 +381,36 @@ def system_module_settings_view(request):
     return Response({'success': True, 'data': get_system_module_settings()})
 
 
+def _verify_login_mfa(request, user, code):
+    """已启用网络运维 MFA 的账号，登录时校验动态码。
+
+    返回 ``None`` 表示通过（或未启用），否则返回带 ``mfa_required`` 的响应。
+    """
+    if not getattr(settings, 'NETOPS_ENABLED', False):
+        return None
+    try:
+        from netops.core import mfa as netops_mfa
+
+        required = netops_mfa.login_required(user)
+    except Exception:  # noqa: BLE001 - 检查失败不阻断登录
+        return None
+    if not required:
+        return None
+    if not code:
+        return Response(
+            {'detail': '该账号已启用 MFA，请输入动态验证码。', 'mfa_required': True},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    try:
+        netops_mfa.verify(user, code)
+    except Exception as exc:  # noqa: BLE001 - 统一返回可读的失败原因
+        return Response(
+            {'detail': str(exc) or 'MFA 验证失败。', 'mfa_required': True},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    return None
+
+
 @api_view(['POST'])
 @authentication_classes([])
 @permission_classes([AllowAny])
@@ -395,6 +426,9 @@ def login_view(request):
         return Response({'detail': '用户名或密码错误。'}, status=status.HTTP_400_BAD_REQUEST)
     if not user.is_active:
         return Response({'detail': '用户已被禁用。'}, status=status.HTTP_403_FORBIDDEN)
+    mfa_error = _verify_login_mfa(request, user, serializer.validated_data.get('mfa_code') or '')
+    if mfa_error is not None:
+        return mfa_error
     token, _ = Token.objects.get_or_create(user=user)
     User.objects.filter(pk=user.pk).update(last_login=timezone.now())
     user.refresh_from_db(fields=['last_login'])

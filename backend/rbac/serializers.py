@@ -323,3 +323,4 @@ class UserSerializer(serializers.ModelSerializer):
 class LoginSerializer(serializers.Serializer):
     username = serializers.CharField()
     password = serializers.CharField(trim_whitespace=False)
+    mfa_code = serializers.CharField(required=False, allow_blank=True, trim_whitespace=True)

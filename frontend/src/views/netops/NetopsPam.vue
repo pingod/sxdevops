@@ -104,9 +104,10 @@
             <el-table-column label="开始时间" min-width="160">
               <template #default="{ row }">{{ formatTime(row.connected_at || row.created_at) }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="150" fixed="right">
+            <el-table-column label="操作" width="220" fixed="right">
               <template #default="{ row }">
                 <el-button link type="primary" size="small" @click.stop="openSession(row)">详情</el-button>
+                <el-button v-if="row.recording_available" link type="primary" size="small" @click.stop="openReplay(row)">回放</el-button>
                 <el-button v-if="canOperate && ['active', 'connecting'].includes(row.status)" link type="danger" size="small" @click.stop="killSession(row)">强制关闭</el-button>
               </template>
             </el-table-column>
@@ -230,6 +231,100 @@
             <template #empty><el-empty description="暂无 JIT 授权" :image-size="80" /></template>
           </el-table>
         </el-tab-pane>
+
+        <el-tab-pane label="批量操作" name="batch">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-select v-model="batchFilters.state" clearable placeholder="状态" style="width: 160px">
+                <el-option label="待审批" value="pending_approval" />
+                <el-option label="已审批" value="approved" />
+                <el-option label="执行中" value="running" />
+                <el-option label="已完成" value="completed" />
+                <el-option label="已停止" value="stopped" />
+              </el-select>
+              <el-button type="primary" @click="loadBatchOperations">查询</el-button>
+              <el-button v-if="canOperate" type="primary" plain @click="openBatchDialog">登记批量操作</el-button>
+            </div>
+          </div>
+          <el-table v-loading="loading.batch" :data="batchOperations.items" stripe>
+            <el-table-column label="操作" min-width="220">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.id }}</span>
+                  <span class="netops-device-sub">{{ row.created_by || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="target_count" label="目标数" width="90" />
+            <el-table-column label="爆炸半径" width="130">
+              <template #default="{ row }">
+                <el-tag size="small" :type="riskCodeTag(row.command_risk_level)">{{ row.command_risk_level || '-' }}</el-tag>
+                <span class="netops-device-sub">评分 {{ row.blast_radius?.risk_score ?? '-' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="进度" min-width="150">
+              <template #default="{ row }">完成 {{ row.completed_count || 0 }} / 失败 {{ row.failed_count || 0 }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="130">
+              <template #default="{ row }">
+                <el-tag size="small" :type="batchStateTag(row.state)">{{ batchStateLabel(row.state) }}</el-tag>
+                <span v-if="row.stopped_reason" class="netops-device-sub">{{ row.stopped_reason }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="concurrency" label="并发" width="80" />
+            <el-table-column label="创建时间" min-width="170">
+              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+            </el-table-column>
+            <el-table-column v-if="canOperate" label="操作" width="120" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="openBatchProgress(row)">更新进度</el-button>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无批量操作登记" :image-size="80" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination v-model:current-page="batchFilters.page" v-model:page-size="batchFilters.page_size" :total="batchOperations.total" :page-sizes="[10, 20, 50]" layout="total, sizes, prev, pager, next" @current-change="loadBatchOperations" @size-change="resetBatchOperations" />
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane label="TACACS 对账" name="tacacs">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-select v-model="tacacsFilters.matched" clearable placeholder="对账结果" style="width: 140px">
+                <el-option label="一致" value="matched" />
+                <el-option label="不一致" value="mismatch" />
+              </el-select>
+              <el-input v-model="tacacsFilters.session_id" clearable placeholder="会话 ID" style="width: 220px" />
+              <el-button type="primary" @click="loadTacacs">查询</el-button>
+              <el-button v-if="canOperate" type="primary" plain @click="openTacacsDialog">手动对账</el-button>
+              <span class="netops-device-sub">不一致 {{ tacacs.mismatched }} 条</span>
+            </div>
+          </div>
+          <el-table v-loading="loading.tacacs" :data="tacacs.items" stripe>
+            <el-table-column label="对账记录" min-width="200">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.id }}</span>
+                  <span class="netops-device-sub">{{ row.session_id || '未关联会话' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="nexora_action" label="平台动作" min-width="150" />
+            <el-table-column prop="external_action" label="外部审计动作" min-width="150" />
+            <el-table-column label="结果" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.matched ? 'success' : 'danger'">{{ row.matched ? '一致' : '不一致' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="时间" min-width="170">
+              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无 TACACS 对账记录" :image-size="80" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination v-model:current-page="tacacsFilters.page" v-model:page-size="tacacsFilters.page_size" :total="tacacs.total" :page-sizes="[10, 20, 50]" layout="total, sizes, prev, pager, next" @current-change="loadTacacs" @size-change="resetTacacs" />
+          </div>
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -277,6 +372,31 @@
             <el-descriptions-item label="可回放">{{ detail.session.recording_available ? '是' : '否' }}</el-descriptions-item>
             <el-descriptions-item label="风险摘要">{{ detail.session.risk_summary || '-' }}</el-descriptions-item>
           </el-descriptions>
+
+          <div class="netops-drawer-section-title">实时干预与文件</div>
+          <div class="pam-detail-actions">
+            <el-button size="small" @click="openReplay(detail.session)">浏览器回放</el-button>
+            <el-button size="small" @click="openFiles">文件传输</el-button>
+            <template v-if="canOperate && isDetailActive">
+              <el-button size="small" type="warning" @click="openTakeover">实时接管</el-button>
+              <el-button size="small" @click="openIntervene('notify')">发送消息</el-button>
+              <el-button size="small" @click="openIntervene('pause')">暂停输入</el-button>
+              <el-button size="small" @click="openIntervene('resume')">恢复输入</el-button>
+              <el-button size="small" type="danger" @click="openIntervene('terminate')">终止会话</el-button>
+            </template>
+          </div>
+          <el-timeline v-if="detail.interventions.length">
+            <el-timeline-item
+              v-for="item in detail.interventions"
+              :key="item.id"
+              :timestamp="formatTime(item.created_at)"
+              :type="interventionTag(item.action)"
+            >
+              <span>{{ interventionLabel(item.action) }}</span>
+              <span class="netops-device-sub">{{ item.actor_id }} {{ item.reason }}</span>
+            </el-timeline-item>
+          </el-timeline>
+          <el-empty v-else description="暂无干预记录" :image-size="60" />
 
           <div class="netops-drawer-section-title">命令流水</div>
           <el-timeline v-if="detail.commands.length">
@@ -496,6 +616,102 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="interveneDialog.visible" :title="interveneDialog.title" width="520px">
+      <el-form label-width="90px" size="small">
+        <el-form-item v-if="interveneDialog.action === 'notify'" label="消息" required>
+          <el-input v-model="interveneDialog.message" type="textarea" :rows="3" maxlength="500" show-word-limit placeholder="消息会实时显示在会话用户的终端上" />
+        </el-form-item>
+        <el-form-item v-else label="原因/备注">
+          <el-input v-model="interveneDialog.message" type="textarea" :rows="2" maxlength="500" placeholder="可选，写入干预审计" />
+        </el-form-item>
+        <el-alert v-if="interveneDialog.action === 'terminate'" type="warning" :closable="false" show-icon title="终止会立即断开受控会话，并记录干预与关闭审计。" />
+      </el-form>
+      <template #footer>
+        <el-button @click="interveneDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="interveneDialog.saving" @click="submitIntervene">确认</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="batchDialog.visible" title="登记 PAM 批量操作" width="640px">
+      <el-form label-width="120px" size="small">
+        <el-form-item label="目标 ID" required>
+          <el-input v-model="batchDialog.form.target_ids" type="textarea" :rows="3" placeholder="设备或资产 ID，逗号或换行分隔" />
+        </el-form-item>
+        <el-form-item label="命令风险分">
+          <el-input-number v-model="batchDialog.form.command_risk_score" :min="0" :max="100" />
+          <span class="netops-form-hint">0–100，越高越接近 L4</span>
+        </el-form-item>
+        <el-form-item label="资产重要度">
+          <el-select v-model="batchDialog.form.asset_criticality" style="width: 180px">
+            <el-option label="低" value="low" />
+            <el-option label="普通" value="normal" />
+            <el-option label="高" value="high" />
+            <el-option label="关键" value="critical" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="拓扑影响">
+          <el-input-number v-model="batchDialog.form.topology_impact" :min="0" :max="20" />
+        </el-form-item>
+        <el-form-item label="并发度">
+          <el-input-number v-model="batchDialog.form.concurrency" :min="1" :max="100" />
+        </el-form-item>
+        <el-form-item label="金丝雀数量">
+          <el-input-number v-model="batchDialog.form.canary_count" :min="0" :max="100" />
+        </el-form-item>
+        <el-form-item label="失败阈值">
+          <el-input-number v-model="batchDialog.form.failure_threshold" :min="0.01" :max="1" :step="0.05" :precision="2" />
+          <span class="netops-form-hint">失败率超过该比例自动停止</span>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="batchDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="batchDialog.saving" @click="submitBatch">登记</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="batchProgress.visible" title="更新批量操作进度" width="460px">
+      <el-form label-width="100px" size="small">
+        <el-form-item label="操作 ID"><span>{{ batchProgress.row?.id }}</span></el-form-item>
+        <el-form-item label="已完成">
+          <el-input-number v-model="batchProgress.completed_count" :min="0" />
+        </el-form-item>
+        <el-form-item label="失败数">
+          <el-input-number v-model="batchProgress.failed_count" :min="0" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="batchProgress.visible = false">取消</el-button>
+        <el-button type="primary" :loading="batchProgress.saving" @click="submitBatchProgress">提交</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="tacacsDialog.visible" title="TACACS 对账" width="560px">
+      <el-form label-width="110px" size="small">
+        <el-form-item label="会话 ID">
+          <el-input v-model="tacacsDialog.form.session_id" placeholder="可选，关联受控会话" />
+        </el-form-item>
+        <el-form-item label="命令事件 ID">
+          <el-input v-model="tacacsDialog.form.command_event_id" placeholder="可选" />
+        </el-form-item>
+        <el-form-item label="平台动作" required>
+          <el-input v-model="tacacsDialog.form.nexora_action" placeholder="如 show run / config change" />
+        </el-form-item>
+        <el-form-item label="外部动作" required>
+          <el-input v-model="tacacsDialog.form.external_action" placeholder="TACACS 审计记录中的动作" />
+        </el-form-item>
+        <el-form-item label="元数据">
+          <el-input v-model="tacacsDialog.form.metadata" type="textarea" :rows="2" placeholder="可选 JSON，例如 {&quot;source&quot;:&quot;tacacs&quot;}" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="tacacsDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="tacacsDialog.saving" @click="submitTacacs">提交对账</el-button>
+      </template>
+    </el-dialog>
+
+    <PamSessionReplayDialog v-model="replayDialog.visible" :session-id="replayDialog.sessionId" :title="replayDialog.title" />
+    <PamTakeoverDialog v-model="takeoverDialog.visible" :session-id="takeoverDialog.sessionId" :title="takeoverDialog.title" />
+    <PamSessionFilesDialog v-model="filesDialog.visible" :session-id="filesDialog.sessionId" :title="filesDialog.title" />
     <PamTerminalDialog v-model="terminalDialog.visible" :token="terminalDialog.token" :title="terminalDialog.title" />
     <PamRemoteDesktopDialog v-model="rdpDialog.visible" :ws-url="rdpDialog.wsUrl" :title="rdpDialog.title" />
   </div>
@@ -506,11 +722,15 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Lock, RefreshRight } from '@element-plus/icons-vue'
 import PamRemoteDesktopDialog from '@/components/netops/PamRemoteDesktopDialog.vue'
+import PamSessionFilesDialog from '@/components/netops/PamSessionFilesDialog.vue'
+import PamSessionReplayDialog from '@/components/netops/PamSessionReplayDialog.vue'
+import PamTakeoverDialog from '@/components/netops/PamTakeoverDialog.vue'
 import PamTerminalDialog from '@/components/netops/PamTerminalDialog.vue'
 import {
   approvePamAccessRequest,
   checkPamJitGrant,
   createPamAccessRequest,
+  createPamBatchOperation,
   createPamJitGrant,
   createPamRemoteDesktopSession,
   createPamTerminalSession,
@@ -519,15 +739,21 @@ import {
   getPamSession,
   getPamSessionCommands,
   getPamSessionRecording,
+  intervenePamSession,
   killPamSession,
   listPamAccessRequests,
   listPamAssets,
+  listPamBatchOperations,
   listPamJitGrants,
+  listPamSessionInterventions,
   listPamSessions,
+  listPamTacacs,
+  reconcilePamTacacs,
   rejectPamAccessRequest,
   reviewPamBreakGlass,
   revokePamJitGrant,
   savePamRemoteDesktopProfile,
+  updatePamBatchOperationProgress,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
 
@@ -545,7 +771,7 @@ const statusOptions = [
 ]
 
 const activeTab = ref('sessions')
-const loading = reactive({ sessions: false, requests: false, jit: false })
+const loading = reactive({ sessions: false, requests: false, jit: false, batch: false, tacacs: false })
 const exporting = ref(false)
 const sessionFilters = reactive({
   search: '', status: '', access_level: '', connect_method: '', risk_level: '', page: 1, page_size: 20,
@@ -574,7 +800,7 @@ function emptyJitForm() {
   }
 }
 
-const detail = reactive({ visible: false, loading: false, session: null, commands: [] })
+const detail = reactive({ visible: false, loading: false, session: null, commands: [], interventions: [] })
 const recordingLoading = ref(false)
 const requestDialog = reactive({ visible: false, saving: false, assetLoading: false, assets: [], form: { asset_id: '', access_level: 'normal', reason: '' } })
 const reviewDialog = reactive({ visible: false, saving: false, mode: 'approve', row: null, form: { ttl_minutes: 5, comment: '' } })
@@ -591,6 +817,44 @@ const launchDialog = reactive({
 })
 const terminalDialog = reactive({ visible: false, token: '', title: 'PAM 受控终端' })
 const rdpDialog = reactive({ visible: false, wsUrl: '', title: 'PAM 远程桌面' })
+const replayDialog = reactive({ visible: false, sessionId: '', title: '会话回放' })
+const takeoverDialog = reactive({ visible: false, sessionId: '', title: '实时接管' })
+const filesDialog = reactive({ visible: false, sessionId: '', title: '会话文件传输' })
+const interveneDialog = reactive({
+  visible: false,
+  saving: false,
+  sessionId: '',
+  action: 'notify',
+  message: '',
+  title: '会话干预',
+})
+
+const batchFilters = reactive({ state: '', page: 1, page_size: 20 })
+const batchOperations = reactive({ items: [], total: 0 })
+const batchDialog = reactive({
+  visible: false,
+  saving: false,
+  form: {
+    target_ids: '',
+    command_risk_score: 70,
+    asset_criticality: 'normal',
+    topology_impact: 0,
+    concurrency: 1,
+    canary_count: 1,
+    failure_threshold: 0.1,
+  },
+})
+const batchProgress = reactive({ visible: false, saving: false, row: null, completed_count: 0, failed_count: 0 })
+
+const tacacsFilters = reactive({ matched: '', session_id: '', page: 1, page_size: 20 })
+const tacacs = reactive({ items: [], total: 0, mismatched: 0 })
+const tacacsDialog = reactive({
+  visible: false,
+  saving: false,
+  form: { session_id: '', command_event_id: '', nexora_action: '', external_action: '', metadata: '' },
+})
+
+const isDetailActive = computed(() => ['active', 'connecting'].includes(detail.session?.status))
 
 function resetLaunchProfile(protocol) {
   Object.assign(launchDialog.profile, {
@@ -860,11 +1124,15 @@ function reloadActive() {
   loadSessions()
   loadRequests()
   loadJitGrants()
+  if (activeTab.value === 'batch') loadBatchOperations()
+  if (activeTab.value === 'tacacs') loadTacacs()
 }
 function onTabChange(name) {
   if (name === 'requests' && !requests.items.length) loadRequests()
   if (name === 'sessions' && !sessions.items.length) loadSessions()
   if (name === 'jit' && !jitGrants.items.length) loadJitGrants()
+  if (name === 'batch' && !batchOperations.items.length) loadBatchOperations()
+  if (name === 'tacacs' && !tacacs.items.length) loadTacacs()
 }
 
 async function openSession(row) {
@@ -872,13 +1140,16 @@ async function openSession(row) {
   detail.loading = true
   detail.session = null
   detail.commands = []
+  detail.interventions = []
   try {
-    const [session, commandData] = await Promise.all([
+    const [session, commandData, interventionData] = await Promise.all([
       getPamSession(row.id),
       getPamSessionCommands(row.id),
+      listPamSessionInterventions(row.id),
     ])
     detail.session = session || null
     detail.commands = commandData?.commands || []
+    detail.interventions = interventionData?.items || []
   } catch (error) {
     ElMessage.error(errorMessage(error, '加载会话详情失败'))
   } finally {
@@ -920,6 +1191,251 @@ async function downloadRecording() {
     ElMessage.error(errorMessage(error, '下载录像失败'))
   } finally {
     recordingLoading.value = false
+  }
+}
+
+function openReplay(row) {
+  const sessionId = row?.id || detail.session?.id
+  if (!sessionId) return
+  replayDialog.sessionId = sessionId
+  replayDialog.title = `会话回放 · ${row?.asset_hostname || row?.target_hostname || sessionId}`
+  replayDialog.visible = true
+}
+
+function openTakeover() {
+  if (!detail.session?.id) return
+  takeoverDialog.sessionId = detail.session.id
+  takeoverDialog.title = `实时接管 · ${detail.session.asset_hostname || detail.session.target_hostname || detail.session.id}`
+  takeoverDialog.visible = true
+}
+
+function openFiles() {
+  if (!detail.session?.id) return
+  filesDialog.sessionId = detail.session.id
+  filesDialog.title = `会话文件传输 · ${detail.session.asset_hostname || detail.session.target_hostname || detail.session.id}`
+  filesDialog.visible = true
+}
+
+function openIntervene(action) {
+  if (!detail.session?.id) return
+  const titles = { notify: '发送消息', pause: '暂停输入', resume: '恢复输入', terminate: '终止会话' }
+  interveneDialog.sessionId = detail.session.id
+  interveneDialog.action = action
+  interveneDialog.message = ''
+  interveneDialog.title = titles[action] || '会话干预'
+  interveneDialog.visible = true
+}
+
+async function submitIntervene() {
+  const action = interveneDialog.action
+  if (action === 'notify' && !interveneDialog.message.trim()) {
+    ElMessage.warning('请填写要发送的消息')
+    return
+  }
+  interveneDialog.saving = true
+  try {
+    await intervenePamSession(interveneDialog.sessionId, {
+      action,
+      message: interveneDialog.message.trim(),
+    })
+    ElMessage.success('干预已执行并记录审计')
+    interveneDialog.visible = false
+    await Promise.all([loadSessions(), refreshDetailInterventions()])
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '执行会话干预失败'))
+  } finally {
+    interveneDialog.saving = false
+  }
+}
+
+async function refreshDetailInterventions() {
+  if (!detail.session?.id) return
+  try {
+    const data = await listPamSessionInterventions(detail.session.id)
+    detail.interventions = data?.items || []
+  } catch {
+    detail.interventions = []
+  }
+}
+
+function interventionLabel(action) {
+  const labels = {
+    notify: '发送消息',
+    pause: '暂停输入',
+    resume: '恢复输入',
+    terminate: '终止会话',
+    takeover: '开始接管',
+    takeover_end: '结束接管',
+  }
+  return labels[action] || action || '-'
+}
+
+function interventionTag(action) {
+  if (action === 'terminate') return 'danger'
+  if (action === 'takeover' || action === 'pause' || action === 'notify') return 'warning'
+  return 'primary'
+}
+
+function batchStateLabel(value) {
+  const labels = {
+    pending_approval: '待审批',
+    approved: '已审批',
+    running: '执行中',
+    completed: '已完成',
+    stopped: '已停止',
+    cancelled: '已取消',
+  }
+  return labels[value] || value || '-'
+}
+
+function batchStateTag(value) {
+  if (value === 'completed') return 'success'
+  if (value === 'stopped' || value === 'cancelled') return 'danger'
+  if (value === 'running') return 'warning'
+  return 'info'
+}
+
+function riskCodeTag(value) {
+  if (['L4', 'L3'].includes(String(value || '').toUpperCase())) return 'danger'
+  if (String(value || '').toUpperCase() === 'L2') return 'warning'
+  return 'success'
+}
+
+async function loadBatchOperations() {
+  loading.batch = true
+  try {
+    const params = { page: batchFilters.page, page_size: batchFilters.page_size }
+    if (batchFilters.state) params.state = batchFilters.state
+    const data = await listPamBatchOperations(params)
+    batchOperations.items = data?.items || []
+    batchOperations.total = data?.total || 0
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载批量操作失败'))
+  } finally {
+    loading.batch = false
+  }
+}
+
+function resetBatchOperations() {
+  batchFilters.page = 1
+  loadBatchOperations()
+}
+
+function openBatchDialog() {
+  batchDialog.form = {
+    target_ids: '',
+    command_risk_score: 70,
+    asset_criticality: 'normal',
+    topology_impact: 0,
+    concurrency: 1,
+    canary_count: 1,
+    failure_threshold: 0.1,
+  }
+  batchDialog.visible = true
+}
+
+async function submitBatch() {
+  const targets = splitActions(batchDialog.form.target_ids)
+  if (!targets.length) {
+    ElMessage.warning('请填写至少一个目标 ID')
+    return
+  }
+  batchDialog.saving = true
+  try {
+    await createPamBatchOperation({ ...batchDialog.form, target_ids: targets })
+    ElMessage.success('批量操作已登记，状态为待审批')
+    batchDialog.visible = false
+    await loadBatchOperations()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '登记批量操作失败'))
+  } finally {
+    batchDialog.saving = false
+  }
+}
+
+function openBatchProgress(row) {
+  batchProgress.row = row
+  batchProgress.completed_count = row.completed_count || 0
+  batchProgress.failed_count = row.failed_count || 0
+  batchProgress.visible = true
+}
+
+async function submitBatchProgress() {
+  if (!batchProgress.row) return
+  batchProgress.saving = true
+  try {
+    await updatePamBatchOperationProgress(batchProgress.row.id, {
+      completed_count: batchProgress.completed_count,
+      failed_count: batchProgress.failed_count,
+    })
+    ElMessage.success('进度已更新')
+    batchProgress.visible = false
+    await loadBatchOperations()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '更新批量操作进度失败'))
+  } finally {
+    batchProgress.saving = false
+  }
+}
+
+async function loadTacacs() {
+  loading.tacacs = true
+  try {
+    const params = { page: tacacsFilters.page, page_size: tacacsFilters.page_size }
+    if (tacacsFilters.matched) params.matched = tacacsFilters.matched
+    if (tacacsFilters.session_id.trim()) params.session_id = tacacsFilters.session_id.trim()
+    const data = await listPamTacacs(params)
+    tacacs.items = data?.items || []
+    tacacs.total = data?.total || 0
+    tacacs.mismatched = data?.mismatched || 0
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载 TACACS 对账失败'))
+  } finally {
+    loading.tacacs = false
+  }
+}
+
+function resetTacacs() {
+  tacacsFilters.page = 1
+  loadTacacs()
+}
+
+function openTacacsDialog() {
+  tacacsDialog.form = { session_id: '', command_event_id: '', nexora_action: '', external_action: '', metadata: '' }
+  tacacsDialog.visible = true
+}
+
+async function submitTacacs() {
+  const form = tacacsDialog.form
+  if (!form.nexora_action.trim() || !form.external_action.trim()) {
+    ElMessage.warning('请填写平台动作与外部审计动作')
+    return
+  }
+  let metadata = {}
+  if (form.metadata.trim()) {
+    try {
+      metadata = JSON.parse(form.metadata)
+    } catch {
+      ElMessage.warning('元数据必须是合法 JSON')
+      return
+    }
+  }
+  tacacsDialog.saving = true
+  try {
+    const payload = await reconcilePamTacacs({
+      session_id: form.session_id.trim() || undefined,
+      command_event_id: form.command_event_id.trim() || undefined,
+      nexora_action: form.nexora_action.trim(),
+      external_action: form.external_action.trim(),
+      metadata,
+    })
+    ElMessage.success(payload?.matched ? '动作一致' : '动作不一致，已记录')
+    tacacsDialog.visible = false
+    await loadTacacs()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '提交 TACACS 对账失败'))
+  } finally {
+    tacacsDialog.saving = false
   }
 }
 
@@ -1174,5 +1690,11 @@ onMounted(() => {
   margin-left: 10px;
   color: var(--el-text-color-secondary);
   font-size: 12px;
+}
+.pam-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
 }
 </style>

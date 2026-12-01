@@ -4,9 +4,11 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     PamAccessRequestViewSet,
     PamAssetViewSet,
+    PamBatchOperationViewSet,
     PamJitGrantViewSet,
     PamRemoteDesktopViewSet,
     PamSessionViewSet,
+    PamTacacsViewSet,
 )
 
 router = DefaultRouter()
@@ -21,5 +23,11 @@ router.register(
 )
 router.register('pam/assets', PamAssetViewSet, basename='netops-pam-asset')
 router.register('pam/jit-grants', PamJitGrantViewSet, basename='netops-pam-jit-grant')
+router.register(
+    'pam/batch-operations',
+    PamBatchOperationViewSet,
+    basename='netops-pam-batch-operation',
+)
+router.register('pam/tacacs', PamTacacsViewSet, basename='netops-pam-tacacs')
 
 urlpatterns = [*router.urls]

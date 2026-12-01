@@ -13,7 +13,7 @@ from rest_framework.response import Response
 from netops.core.audit import mirror_event
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
-from . import jit, remote_desktop, services, terminal
+from . import control, jit, operations, remote_desktop, replay, services, terminal, transfers
 
 
 def _run(function, *args, **kwargs):
@@ -57,9 +57,25 @@ class PamSessionViewSet(NetopsServiceViewSet):
         'commands': 'netops.pam.view',
         'export': 'netops.pam.view',
         'recording': 'netops.pam.view',
+        'replay': 'netops.pam.view',
+        'interventions': 'netops.pam.view',
+        'files': 'netops.pam.view',
+        'transfers': 'netops.pam.view',
+        'file_download': 'netops.pam.operate',
+        'file_upload': 'netops.pam.operate',
+        'takeover': 'netops.pam.operate',
         'kill': 'netops.pam.operate',
         'create': 'netops.pam.request',
     }
+
+    def get_permissions(self):
+        # 干预记录可读；真正的实时干预动作需要操作权限。
+        if getattr(self, 'action', '') == 'interventions' and self.request.method == 'POST':
+            from rbac.permissions import build_rbac_permission
+            from rest_framework.permissions import IsAuthenticated
+
+            return [IsAuthenticated(), build_rbac_permission('netops.pam.operate')()]
+        return super().get_permissions()
 
     def create(self, request):
         data = request.data if isinstance(request.data, dict) else {}
@@ -153,6 +169,130 @@ class PamSessionViewSet(NetopsServiceViewSet):
         response['Cache-Control'] = 'no-store'
         response['X-Content-Type-Options'] = 'nosniff'
         return response
+
+    @action(detail=True, methods=['get'])
+    def replay(self, request, pk=None):
+        """浏览器内回放时间线；不返回录像原文。"""
+        payload = _run(replay.build_replay, pk)
+        mirror_event(
+            request=request,
+            action='pam.session.replay',
+            title=f'回放 PAM 会话 {pk}',
+            summary=f'{payload.get("format")} / {payload.get("event_count")} 事件',
+            resource_type='netops_pam_session',
+            resource_id=pk,
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['get', 'post'])
+    def interventions(self, request, pk=None):
+        if request.method == 'GET':
+            return Response(_run(control.list_interventions, pk))
+        data = request.data if isinstance(request.data, dict) else {}
+        action_value = str(data.get('action') or '').strip().lower()
+        message = str(data.get('message') or data.get('reason') or '').strip()
+        payload = _run(
+            control.intervene,
+            session_id=pk,
+            action=action_value,
+            actor_id=request.user.get_username(),
+            reason=message,
+        )
+        mirror_event(
+            request=request,
+            action=f'pam.session.intervene.{payload.get("action")}',
+            title=f'会话干预 {payload.get("action")} · {pk}',
+            summary=message or f'操作人 {request.user.get_username()}',
+            severity='warning',
+            resource_type='netops_pam_session',
+            resource_id=pk,
+            metadata={'intervention_id': payload.get('id')},
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'])
+    def takeover(self, request, pk=None):
+        payload = _run(control.issue_takeover, session_id=pk, user=request.user)
+        mirror_event(
+            request=request,
+            action='pam.session.takeover',
+            title=f'接管 PAM 会话 {pk}',
+            summary=f'{request.user.get_username()} 进入实时接管',
+            severity='warning',
+            resource_type='netops_pam_session',
+            resource_id=pk,
+            metadata={'intervention_id': payload.get('intervention_id')},
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['get'], url_path='files')
+    def files(self, request, pk=None):
+        return Response(_run(
+            transfers.list_files, pk, path=request.query_params.get('path') or '/'
+        ))
+
+    @action(detail=True, methods=['get'], url_path='files/download')
+    def file_download(self, request, pk=None):
+        payload = _run(
+            transfers.download_file,
+            pk,
+            request.query_params.get('path') or '',
+            actor_id=request.user.get_username(),
+            user=request.user,
+            mfa_code=request.query_params.get('mfa_code') or '',
+        )
+        mirror_event(
+            request=request,
+            action='pam.transfer.download',
+            title=f'PAM 会话文件下载 {payload.get("filename")}',
+            summary=f'{payload.get("audit", {}).get("size_bytes", 0)} 字节',
+            severity='warning',
+            resource_type='netops_pam_session',
+            resource_id=pk,
+        )
+        response = FileResponse(
+            io.BytesIO(payload['content']),
+            as_attachment=True,
+            filename=payload['filename'],
+            content_type='application/octet-stream',
+        )
+        response['Cache-Control'] = 'no-store'
+        response['X-Content-Type-Options'] = 'nosniff'
+        return response
+
+    @action(detail=True, methods=['post'], url_path='files/upload')
+    def file_upload(self, request, pk=None):
+        upload = request.FILES.get('file')
+        if upload is None:
+            raise ValidationError('请选择要上传的文件')
+        content = upload.read(transfers.MAX_UPLOAD_BYTES + 1)
+        payload = _run(
+            transfers.upload_file,
+            pk,
+            (request.data or {}).get('path') or '/',
+            upload.name,
+            content,
+            actor_id=request.user.get_username(),
+            user=request.user,
+            mfa_code=(request.data or {}).get('mfa_code') or '',
+        )
+        mirror_event(
+            request=request,
+            action='pam.transfer.upload',
+            title=f'PAM 会话文件上传 {payload.get("filename")}',
+            summary=f'{payload.get("size_bytes", 0)} 字节',
+            severity='warning',
+            resource_type='netops_pam_session',
+            resource_id=pk,
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['get'])
+    def transfers(self, request, pk=None):
+        return Response(_run(
+            transfers.list_transfers, pk,
+            limit=request.query_params.get('limit') or 100,
+        ))
 
     @action(detail=True, methods=['post'])
     def kill(self, request, pk=None):
@@ -534,3 +674,120 @@ class PamJitGrantViewSet(NetopsServiceViewSet):
             severity='warning',
         )
         return Response(payload)
+
+
+class PamBatchOperationViewSet(NetopsServiceViewSet):
+    """PAM 批量操作登记与进度收敛。"""
+
+    netops_module = 'pam'
+    rbac_permissions = {
+        'list': 'netops.pam.view',
+        'retrieve': 'netops.pam.view',
+        'create': 'netops.pam.operate',
+        'progress': 'netops.pam.operate',
+    }
+
+    def list(self, request):
+        page, page_size = _paged(request)
+        payload = _run(
+            operations.list_batch_operations,
+            tenant_id=str(self.netops_user().get('tenant_id') or ''),
+            page=page,
+            page_size=page_size,
+            state=request.query_params.get('state') or '',
+        )
+        return Response(payload)
+
+    def retrieve(self, request, pk=None):
+        payload = _run(
+            operations.list_batch_operations,
+            tenant_id=str(self.netops_user().get('tenant_id') or ''),
+            page=1,
+            page_size=200,
+        )
+        for item in payload.get('items') or []:
+            if str(item.get('id')) == str(pk):
+                return Response(item)
+        raise NotFound('批量操作不存在')
+
+    def create(self, request):
+        user = self.netops_user()
+        payload = _run(
+            operations.create_batch,
+            tenant_id=str(user.get('tenant_id') or ''),
+            created_by=str(user.get('username') or request.user.get_username()),
+            payload=request.data or {},
+        )
+        mirror_event(
+            request=request,
+            action='pam.batch.create',
+            title=f'登记 PAM 批量操作 {payload.get("id")}',
+            summary=f'{len(payload.get("target_ids") or [])} 个目标 / {payload.get("command_risk_level")}',
+            severity='warning',
+            resource_type='netops_pam_batch_operation',
+            resource_id=str(payload.get('id') or ''),
+            metadata={'blast_radius': payload.get('blast_radius')},
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'])
+    def progress(self, request, pk=None):
+        data = request.data if isinstance(request.data, dict) else {}
+        payload = _run(
+            operations.update_batch,
+            operation_id=pk,
+            tenant_id=str(self.netops_user().get('tenant_id') or ''),
+            completed_count=data.get('completed_count') or 0,
+            failed_count=data.get('failed_count') or 0,
+        )
+        mirror_event(
+            request=request,
+            action='pam.batch.progress',
+            title=f'更新 PAM 批量操作进度 {pk}',
+            summary=f'状态 {payload.get("state")} / 失败率 {payload.get("failure_rate")}',
+            severity='warning' if payload.get('state') == 'stopped' else 'info',
+            resource_type='netops_pam_batch_operation',
+            resource_id=str(pk),
+        )
+        return Response(payload)
+
+
+class PamTacacsViewSet(NetopsServiceViewSet):
+    """TACACS 对账：平台动作与外部审计动作比对。"""
+
+    netops_module = 'pam'
+    rbac_permissions = {
+        'list': 'netops.pam.view',
+        'reconcile': 'netops.pam.operate',
+    }
+
+    def list(self, request):
+        page, page_size = _paged(request)
+        payload = _run(
+            operations.list_tacacs,
+            tenant_id=str(self.netops_user().get('tenant_id') or ''),
+            page=page,
+            page_size=page_size,
+            matched=request.query_params.get('matched') or '',
+            session_id=request.query_params.get('session_id') or '',
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['post'])
+    def reconcile(self, request):
+        payload = _run(
+            operations.reconcile_tacacs,
+            tenant_id=str(self.netops_user().get('tenant_id') or ''),
+            payload=request.data or {},
+        )
+        mirror_event(
+            request=request,
+            action='pam.tacacs.reconcile',
+            title='TACACS 对账',
+            summary=f'{payload.get("nexora_action")} / {payload.get("external_action")} '
+                    f'{"一致" if payload.get("matched") else "不一致"}',
+            severity='info' if payload.get('matched') else 'warning',
+            resource_type='netops_pam_tacacs_reconciliation',
+            resource_id=str(payload.get('id') or ''),
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)

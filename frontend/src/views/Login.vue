@@ -98,6 +98,19 @@
                   @keyup.enter="handleLogin"
                 />
               </el-form-item>
+              <el-form-item v-if="mfaRequired" label="MFA 动态验证码">
+                <el-input
+                  v-model.trim="form.mfa_code"
+                  :prefix-icon="Key"
+                  autocomplete="one-time-code"
+                  inputmode="numeric"
+                  maxlength="6"
+                  size="large"
+                  placeholder="身份验证器上的 6 位动态码"
+                  @keyup.enter="handleLogin"
+                />
+                <div class="mfa-hint">该账号已启用 MFA，请输入动态验证码完成登录。</div>
+              </el-form-item>
               <el-button
                 type="primary"
                 native-type="submit"
@@ -130,6 +143,7 @@ import { ElMessage } from 'element-plus'
 import {
   ArrowRight,
   Bell,
+  Key,
   Lock,
   Service,
   Tickets,
@@ -145,9 +159,11 @@ const route = useRoute()
 const authStore = useAuthStore()
 const siteStore = useSiteStore()
 const loading = ref(false)
+const mfaRequired = ref(false)
 const form = reactive({
   username: '',
   password: '',
+  mfa_code: '',
 })
 const visitorAccess = import.meta.env.VITE_PUBLIC_VISITOR_USERNAME && import.meta.env.VITE_PUBLIC_VISITOR_PASSWORD
   ? {
@@ -197,12 +213,26 @@ async function handleLogin() {
     ElMessage.warning('请输入用户名和密码')
     return
   }
+  if (mfaRequired.value && !/^\d{6}$/.test(form.mfa_code)) {
+    ElMessage.warning('请输入 6 位 MFA 动态验证码')
+    return
+  }
 
   loading.value = true
   try {
-    const response = await authStore.login(form)
+    const response = await authStore.login({
+      username: form.username,
+      password: form.password,
+      mfa_code: mfaRequired.value ? form.mfa_code : undefined,
+    })
+    mfaRequired.value = false
     ElMessage.success('登录成功')
     await router.replace(authorizedLandingPath(router, [route.query.redirect, response.default_page]))
+  } catch (error) {
+    if (error?.response?.data?.mfa_required) {
+      mfaRequired.value = true
+      form.mfa_code = ''
+    }
   } finally {
     loading.value = false
   }
@@ -620,6 +650,12 @@ async function handleLogin() {
   line-height: 1.7;
 }
 
+.mfa-hint {
+  margin-top: 4px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
 .login-form {
   width: 100%;
 }

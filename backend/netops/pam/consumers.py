@@ -7,7 +7,8 @@ import threading
 import time
 
 import paramiko
-from channels.generic.websocket import WebsocketConsumer
+from asgiref.sync import async_to_sync
+from channels.generic.websocket import AsyncWebsocketConsumer, WebsocketConsumer
 
 from netops.engine.services.pam_audit_service import (
     CommandAssembler,
@@ -20,7 +21,7 @@ from netops.engine.services.pam_audit_service import (
 )
 from netops.engine.services.pam_recording_storage import recording_spool_path
 
-from . import terminal
+from . import control, services, terminal
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +103,10 @@ class PamTerminalConsumer(WebsocketConsumer):
             return
 
         self.accept()
+        self._paused = False
+        self._takeover_actor = ''
+        self._joined_group = False
+        self._join_group()
         try:
             self._connect_ssh(password, port)
         except Exception as exc:  # noqa: BLE001 - 统一转换为安全提示
@@ -141,6 +146,76 @@ class PamTerminalConsumer(WebsocketConsumer):
         }, ensure_ascii=False))
 
     # ── SSH ────────────────────────────────────────────────────────
+
+    # ── 实时干预 ────────────────────────────────────────────────────
+
+    def _join_group(self):
+        try:
+            async_to_sync(self.channel_layer.group_add)(
+                control.group_name(self.session_id), self.channel_name
+            )
+            self._joined_group = True
+        except Exception:  # noqa: BLE001 - 无消息层时退化为单机终端
+            self._joined_group = False
+            logger.warning('PAM session group join failed', exc_info=True)
+
+    def _leave_group(self):
+        if not getattr(self, '_joined_group', False):
+            return
+        try:
+            async_to_sync(self.channel_layer.group_discard)(
+                control.group_name(self.session_id), self.channel_name
+            )
+        except Exception:  # noqa: BLE001 - 断开阶段忽略
+            pass
+        self._joined_group = False
+
+    def pam_control(self, event):
+        """处理管理员干预与接管方输入（组播事件）。"""
+        payload = (event or {}).get('payload') or {}
+        action = str(payload.get('action') or '').strip().lower()
+        actor = str(payload.get('actor') or '').strip()
+        reason = str(payload.get('reason') or '').strip()
+        if action == 'notify':
+            self._notice(f'管理员 {actor or ""}：{reason}', 'warning')
+        elif action == 'pause':
+            self._paused = True
+            self._notice(f'管理员 {actor or ""} 已暂停本会话输入。', 'warning')
+        elif action == 'resume':
+            self._paused = False
+            self._notice('管理员已恢复本会话输入。', 'info')
+        elif action == 'takeover':
+            self._takeover_actor = actor
+            self._notice(
+                f'管理员 {actor or ""} 已接管本会话，您的输入暂被锁定。', 'warning'
+            )
+        elif action == 'takeover_end':
+            self._takeover_actor = ''
+            self._notice('管理员已结束接管，输入已恢复。', 'info')
+        elif action == 'terminate':
+            self._notice('管理员已终止本会话。', 'error')
+            self._stop('admin_terminate')
+        elif action == 'input':
+            if self._takeover_actor and not self._paused:
+                raw = str(payload.get('data') or '')
+                channel = getattr(self, 'ssh_channel', None)
+                if raw and channel:
+                    self._last_activity = time.monotonic()
+                    try:
+                        channel.send(raw)
+                    except Exception:  # noqa: BLE001 - SSH 已断开
+                        pass
+                    for command in self._assembler.feed(raw):
+                        self._record_command(command, actor=self._takeover_actor)
+        elif action == 'resize':
+            if self._takeover_actor:
+                try:
+                    cols = max(20, min(int(payload.get('cols') or 80), 400))
+                    rows = max(5, min(int(payload.get('rows') or 24), 200))
+                    if getattr(self, 'ssh_channel', None):
+                        self.ssh_channel.resize_pty(width=cols, height=rows)
+                except Exception:  # noqa: BLE001 - 尺寸调整失败忽略
+                    pass
 
     def _connect_ssh(self, password, port):
         from ops.ssh_known_hosts import policy
@@ -222,6 +297,8 @@ class PamTerminalConsumer(WebsocketConsumer):
         kind = data.get('type')
         if kind == 'input':
             self._last_activity = time.monotonic()
+            if getattr(self, '_paused', False) or getattr(self, '_takeover_actor', ''):
+                return
             raw = str(data.get('data') or '')
             if not raw:
                 return
@@ -241,7 +318,7 @@ class PamTerminalConsumer(WebsocketConsumer):
         elif kind == 'ping':
             self.send(text_data=json.dumps({'type': 'pong'}))
 
-    def _record_command(self, command):
+    def _record_command(self, command, actor=None):
         try:
             platform = str(self.device.get('platform') or 'unknown')
             decision = assess_command(
@@ -260,7 +337,7 @@ class PamTerminalConsumer(WebsocketConsumer):
             submission = build_command_submission(
                 tenant_id=str(self.session.get('tenant_id') or terminal.DEFAULT_TENANT),
                 session_id=self.session_id,
-                actor_id=str(self.session.get('requester_username') or ''),
+                actor_id=str(actor or self.session.get('requester_username') or ''),
                 device_id=str(self.session.get('device_id') or ''),
                 source_type='interactive',
                 command_index=self._command_index,
@@ -320,6 +397,17 @@ class PamTerminalConsumer(WebsocketConsumer):
                 self.send(text_data=json.dumps({'type': 'output', 'data': text}, ensure_ascii=False))
         except Exception:  # noqa: BLE001 - 客户端已断开
             self._reading = False
+        if self._takeover_actor:
+            try:
+                async_to_sync(self.channel_layer.group_send)(
+                    control.group_name(self.session_id),
+                    {
+                        'type': 'pam.control',
+                        'payload': {'action': 'output', 'data': text},
+                    },
+                )
+            except Exception:  # noqa: BLE001 - 无接管方或消息层不可用
+                pass
 
     def _record_output(self, text):
         command_id = self._active_command_id
@@ -382,6 +470,7 @@ class PamTerminalConsumer(WebsocketConsumer):
 
     def disconnect(self, close_code):
         self._reading = False
+        self._leave_group()
         self._cleanup_transport()
         reader = getattr(self, '_read_thread', None)
         if reader and reader.is_alive():
@@ -438,3 +527,132 @@ def terminal_record_error(session_id, code):
         severity='warning',
         resource_id=session_id,
     )
+
+class PamTakeoverConsumer(AsyncWebsocketConsumer):
+    """管理员实时接管终端：加入会话组，转发输入并广播接管状态。
+
+    使用一次性 WebSocket 票据认证（``?ticket=...``），票据在连接时消费；
+    会话组按会话 ID 命名，只有持 ``netops.pam.operate`` 的管理员能加入。
+    """
+
+    async def connect(self):
+        from urllib.parse import parse_qs
+
+        from channels.db import database_sync_to_async
+
+        from rbac.services import user_has_permissions
+        from rbac.ws_tickets import consume_websocket_ticket
+
+        self.session_id = str(
+            self.scope['url_route']['kwargs'].get('session_id') or ''
+        )
+        query = parse_qs((self.scope.get('query_string') or b'').decode('latin-1'))
+        ticket_key = (query.get('ticket') or [''])[0]
+        self.user = await database_sync_to_async(consume_websocket_ticket)(ticket_key)
+        if not self.user:
+            await self.close(code=4401)
+            return
+        allowed = bool(
+            getattr(self.user, 'is_superuser', False)
+            or await database_sync_to_async(user_has_permissions)(
+                self.user, ['netops.pam.operate']
+            )
+        )
+        if not allowed:
+            await self.close(code=4403)
+            return
+        session = await database_sync_to_async(services.get_session)(self.session_id)
+        if not session:
+            await self.close(code=4404)
+            return
+        if str(session.get('status') or '') not in terminal.OPEN_STATUSES:
+            await self.close(code=4409)
+            return
+        self.group = control.group_name(self.session_id)
+        self.actor = self.user.get_username()
+        self.closed = False
+        await self.channel_layer.group_add(self.group, self.channel_name)
+        await self.accept()
+        await self.send(text_data=json.dumps({
+            'type': 'takeover_ready',
+            'session_id': self.session_id,
+            'actor': self.actor,
+            'target': str(session.get('target_hostname') or ''),
+            'requester': str(session.get('requester_username') or ''),
+        }, ensure_ascii=False))
+
+    async def receive(self, text_data=None, bytes_data=None):
+        if not text_data:
+            return
+        try:
+            data = json.loads(text_data)
+        except (TypeError, ValueError):
+            return
+        kind = data.get('type')
+        if kind == 'input':
+            raw = str(data.get('data') or '')
+            if not raw:
+                return
+            await self.channel_layer.group_send(self.group, {
+                'type': 'pam.control',
+                'payload': {'action': 'input', 'data': raw, 'actor': self.actor},
+            })
+        elif kind == 'resize':
+            await self.channel_layer.group_send(self.group, {
+                'type': 'pam.control',
+                'payload': {
+                    'action': 'resize',
+                    'cols': data.get('cols') or 80,
+                    'rows': data.get('rows') or 24,
+                    'actor': self.actor,
+                },
+            })
+        elif kind == 'ping':
+            await self.send(text_data=json.dumps({'type': 'pong'}))
+
+    async def pam_control(self, event):
+        """接管方接收终端输出与其他干预通知。"""
+        payload = (event or {}).get('payload') or {}
+        action = str(payload.get('action') or '').strip().lower()
+        try:
+            if action == 'output' and payload.get('data'):
+                await self.send(text_data=json.dumps({
+                    'type': 'output', 'data': payload['data'],
+                }, ensure_ascii=False))
+            elif action in {'notify', 'pause', 'resume', 'takeover', 'takeover_end', 'terminate'}:
+                await self.send(text_data=json.dumps({
+                    'type': 'notice',
+                    'action': action,
+                    'actor': str(payload.get('actor') or ''),
+                    'message': str(payload.get('reason') or ''),
+                }, ensure_ascii=False))
+        except Exception:  # noqa: BLE001 - 客户端已断开
+            pass
+
+    async def disconnect(self, close_code):
+        if getattr(self, 'closed', True):
+            return
+        self.closed = True
+        from channels.db import database_sync_to_async
+
+        try:
+            await self.channel_layer.group_discard(self.group, self.channel_name)
+            await database_sync_to_async(control.record_intervention)(
+                session_id=self.session_id,
+                action='takeover_end',
+                actor_id=self.actor,
+                reason='结束实时接管',
+            )
+        except Exception:  # noqa: BLE001 - 收尾失败不回滚接管审计
+            logger.warning('PAM takeover cleanup failed', exc_info=True)
+        try:
+            await self.channel_layer.group_send(self.group, {
+                'type': 'pam.control',
+                'payload': {
+                    'action': 'takeover_end',
+                    'actor': self.actor,
+                    'reason': '结束实时接管',
+                },
+            })
+        except Exception:  # noqa: BLE001 - 组已空
+            pass
