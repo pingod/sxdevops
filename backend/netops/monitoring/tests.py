@@ -1,18 +1,20 @@
 """Wave 3 监控、告警、拓扑、WAN 与容量的单元测试（不访问 nexora 数据库）。"""
 import json
 import os
+import tempfile
+from pathlib import Path
 from datetime import datetime
 from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 # 引擎模块在导入期读取 DATABASE_URL；设置占位值不会建立连接。
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops.monitoring import (
     alert_config_service, alert_service, capacity_history_service, capacity_service,
-    incident_service, notification_channels, services, snmp_service,
-    topology_overrides, topology_service,
+    collector_compile_service, incident_service, notification_channels, services,
+    snmp_service, topology_overrides, topology_service,
 )
 from netops.core import notification_settings
 from netops.monitoring.urls import router
@@ -864,3 +866,243 @@ class TopologyOverrideTests(SimpleTestCase):
         self.assertEqual(
             TopologyViewSet.rbac_permissions['edge_relation'], 'netops.topology.view',
         )
+
+
+class _CompileCursor:
+    def __init__(self, rows):
+        self._rows = list(rows)
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+
+class _CompileConn:
+    """覆盖采集配置编译/发布所需的 SQL 分支。"""
+
+    def __init__(self, collector=None, devices=(), modules=(), variants=(),
+                 plans=(), credentials=()):
+        self.collector = collector
+        self.devices = list(devices)
+        self.modules = list(modules)
+        self.variants = list(variants)
+        self.plans = list(plans)
+        self.credentials = list(credentials)
+        self.versions = []
+        self.snapshots = []
+        self.assignments = {}
+        self.statements = []
+        self.commits = 0
+
+    def _max_version(self):
+        return max([item['config_version'] for item in self.versions] or [0])
+
+    def execute(self, sql, params=()):
+        text = ' '.join(sql.split())
+        self.statements.append((text, params))
+        if text.startswith('SELECT * FROM monitoring_collectors WHERE id'):
+            row = self.collector
+            if row and str(row.get('id')) == str(params[0]):
+                return _CompileCursor([dict(row)])
+            return _CompileCursor([])
+        if 'COALESCE(MAX(config_version)' in text:
+            return _CompileCursor([{'version': self._max_version()}])
+        if text.startswith('SELECT * FROM snmp_modules'):
+            return _CompileCursor([dict(item) for item in self.modules])
+        if text.startswith('SELECT * FROM snmp_module_variants'):
+            return _CompileCursor([dict(item) for item in self.variants])
+        if text.startswith('SELECT * FROM monitoring_collectors WHERE enabled'):
+            items = [dict(item) for item in [self.collector] if item and int(item.get('enabled') or 0)]
+            return _CompileCursor(items)
+        if text.startswith('SELECT * FROM monitoring_collection_plans'):
+            return _CompileCursor([dict(item) for item in self.plans])
+        if 'FROM devices d' in text or text.startswith('SELECT * FROM devices'):
+            return _CompileCursor([dict(item) for item in self.devices])
+        if 'FROM physical_assets' in text or 'FROM interfaces' in text:
+            return _CompileCursor([])
+        if 'FROM credentials' in text:
+            return _CompileCursor([dict(item) for item in self.credentials])
+        if 'FROM monitoring_config_versions' in text:
+            if 'status IN' in text:
+                limit = int(text.rsplit('LIMIT ', 1)[1].split()[0])
+                rows = sorted(
+                    (item for item in self.versions
+                     if item['status'] in ('APPLIED', 'COMPILED')),
+                    key=lambda item: -item['config_version'],
+                )[:limit]
+                return _CompileCursor([
+                    {'config_version': item['config_version'],
+                     'artifact_path': item['artifact_path']}
+                    for item in rows
+                ])
+            rows = sorted(self.versions, key=lambda item: -item['config_version'])
+            if 'LIMIT 1' in text:
+                return _CompileCursor([dict(rows[0])] if rows else [])
+            limit = int(text.rsplit('LIMIT ', 1)[1].split()[0]) if 'LIMIT ?' not in text else int(params[-1])
+            return _CompileCursor([dict(item) for item in rows[:limit]])
+        if 'FROM monitoring_target_snapshots' in text:
+            rows = sorted(
+                self.snapshots,
+                key=lambda item: (-int(item.get('is_last_known_good') or 0),
+                                  -item['config_version']),
+            )
+            return _CompileCursor([dict(rows[0])] if rows else [])
+        if text.startswith('INSERT INTO monitoring_collection_assignments'):
+            self.assignments[str(params[0])] = {
+                'asset_id': params[1], 'collector_id': params[2],
+                'variant': params[3], 'version': params[12],
+            }
+        elif text.startswith('INSERT INTO monitoring_target_snapshots'):
+            self.snapshots.append({
+                'collector_id': params[1], 'config_version': params[2],
+                'snapshot_json': params[3], 'checksum': params[4],
+                'is_last_known_good': 0, 'created_at': params[5],
+            })
+        elif text.startswith('INSERT INTO monitoring_config_versions'):
+            self.versions.append({
+                'id': params[0], 'collector_id': params[1],
+                'config_version': params[2], 'status': 'COMPILED',
+                'artifact_path': params[3], 'manifest_json': params[4],
+                'checksum': params[5], 'error_code': '', 'error_message': '',
+                'created_at': params[6], 'applied_at': None,
+                'rolled_back_at': None,
+            })
+        elif text.startswith("UPDATE monitoring_config_versions SET status = 'ROLLED_BACK'"):
+            for item in self.versions:
+                if item['config_version'] > int(params[2]):
+                    item['status'] = 'ROLLED_BACK'
+                    item['rolled_back_at'] = params[0]
+        elif text.startswith("UPDATE monitoring_config_versions SET status = 'APPLIED'"):
+            for item in self.versions:
+                if item['collector_id'] == params[1] and item['config_version'] == int(params[2]):
+                    item['status'] = 'APPLIED'
+                    item['applied_at'] = params[0]
+        elif text.startswith('UPDATE monitoring_target_snapshots'):
+            for item in self.snapshots:
+                item['is_last_known_good'] = int(item['config_version'] == int(params[0]))
+        return _CompileCursor([])
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        pass
+
+
+def _compile_collector(enabled=True, **overrides):
+    collector = {
+        'id': 'collector-1', 'name': 'collector', 'code': 'collector',
+        'collector_type': 'LOCAL', 'enabled': 1 if enabled else 0,
+        'status': 'UNKNOWN',
+    }
+    collector.update(overrides)
+    return collector
+
+
+class CollectorCompileTests(SimpleTestCase):
+    def test_compile_disabled_local_collector_writes_empty_artifact(self):
+        conn = _CompileConn(collector=_compile_collector(enabled=False))
+        with tempfile.TemporaryDirectory() as root,                 override_settings(NETOPS_MONITORING_ARTIFACT_ROOT=root):
+            payload = collector_compile_service.compile_collector(conn, 'collector-1')
+            self.assertEqual(payload['status'], 'COMPILED')
+            self.assertEqual(payload['config_version'], 1)
+            self.assertEqual(payload['assignment_count'], 0)
+            self.assertEqual(conn.versions[0]['status'], 'COMPILED')
+            self.assertTrue(os.path.isdir(payload['artifact_path']))
+            self.assertTrue(os.path.isfile(os.path.join(payload['artifact_path'], 'manifest.json')))
+
+    def test_compile_enabled_collector_builds_assignment(self):
+        module = {
+            'id': 'module-generic', 'module_key': 'generic', 'vendor': 'generic',
+            'enabled': 1, 'cli_platform': 'generic',
+        }
+        variant = {
+            'id': 'variant-generic-if-mib-std', 'module_id': 'module-generic',
+            'variant_key': 'generic_ifmib_interface_std', 'status': 'PUBLISHED',
+            'enabled': 1, 'supported_platforms': '[]', 'supported_models': '[]',
+            'supported_version_scope': '[]', 'max_repetitions': 25, 'retries': 2,
+            'request_timeout_ms': 3000, 'scrape_timeout_ms': 20000,
+            'oid_config_json': '{}',
+        }
+        plan = {
+            'id': 'plan-generic', 'name': 'generic', 'cli_platform': 'generic',
+            'enabled': 1,
+            'config_json': json.dumps({'modules': [{
+                'module': 'generic', 'variant': 'generic_ifmib_interface_std',
+                'interval': 60, 'scrape_timeout': 20,
+            }]}),
+        }
+        device = {
+            'id': 'dev-1', 'asset_id': 'asset-1', 'hostname': 'sw1',
+            'ip_address': '10.0.0.1', 'platform': 'generic', 'status': 'online',
+            'role': 'switch', 'snmp_credential_id': 'cred-1',
+        }
+        credential = {
+            'id': 'cred-1', 'credential_type': 'snmpv2', 'username': '',
+            'snmp_community': 'public', 'encrypted_password': '',
+            'snmp_security_level': 'authPriv', 'snmp_auth_protocol': 'SHA',
+            'snmp_auth_password': '', 'snmp_priv_protocol': 'AES',
+            'snmp_priv_password': '', 'snmp_context_name': '',
+        }
+        conn = _CompileConn(
+            collector=_compile_collector(), devices=[device], modules=[module],
+            variants=[variant], plans=[plan], credentials=[credential],
+        )
+        with tempfile.TemporaryDirectory() as root,                 override_settings(NETOPS_MONITORING_ARTIFACT_ROOT=root), \
+                patch(
+                    'netops.engine.services.vault_service.resolve_collector_credentials',
+                    return_value={'snmp': {'community': 'public'}},
+                ):
+            payload = collector_compile_service.compile_collector(conn, 'collector-1')
+        self.assertEqual(payload['assignment_count'], 1)
+        self.assertEqual(len(conn.assignments), 1)
+        assignment = next(iter(conn.assignments.values()))
+        self.assertEqual(assignment['asset_id'], 'asset-1')
+        self.assertEqual(assignment['version'], 1)
+
+    def test_compile_rejects_missing_and_disabled_remote_collectors(self):
+        with self.assertRaisesMessage(LookupError, '采集器不存在'):
+            collector_compile_service.compile_collector(_CompileConn(), 'missing')
+        conn = _CompileConn(
+            collector=_compile_collector(enabled=False, collector_type='REMOTE'),
+        )
+        with self.assertRaisesMessage(ValueError, '远程采集器不能编译'):
+            collector_compile_service.compile_collector(conn, 'collector-1')
+
+    def test_publish_and_rollback_keep_previous_artifact(self):
+        conn = _CompileConn(collector=_compile_collector())
+        with tempfile.TemporaryDirectory() as root,                 override_settings(NETOPS_MONITORING_ARTIFACT_ROOT=root), \
+                patch.dict(os.environ, {'NETOPS_SNMP_EXPORTER_RELOAD_URL': ''}):
+            first = collector_compile_service.compile_collector(conn, 'collector-1')
+            published = collector_compile_service.publish_collector(conn, 'collector-1')
+            self.assertEqual(published['status'], 'APPLIED')
+            self.assertEqual(published['reload']['status'], 'not_configured')
+            second = collector_compile_service.compile_collector(conn, 'collector-1')
+            self.assertEqual(second['config_version'], first['config_version'] + 1)
+            collector_compile_service.publish_collector(conn, 'collector-1')
+            rolled = collector_compile_service.rollback_collector(conn, 'collector-1')
+            self.assertEqual(rolled['status'], 'ROLLED_BACK')
+            self.assertEqual(rolled['config_version'], first['config_version'])
+            runtime_state = json.loads(
+                (Path(root) / 'runtime' / 'current_version.json').read_text(encoding='utf-8')
+            )
+            self.assertEqual(runtime_state['config_version'], first['config_version'])
+
+    def test_publish_requires_compiled_version(self):
+        conn = _CompileConn(collector=_compile_collector())
+        with self.assertRaisesMessage(ValueError, '请先编译'):
+            collector_compile_service.publish_collector(conn, 'collector-1')
+
+    def test_list_configs_and_snapshot(self):
+        conn = _CompileConn(collector=_compile_collector(enabled=False))
+        with tempfile.TemporaryDirectory() as root, \
+                override_settings(NETOPS_MONITORING_ARTIFACT_ROOT=root):
+            collector_compile_service.compile_collector(conn, 'collector-1')
+        listed = collector_compile_service.list_collector_configs(conn, 'collector-1')
+        self.assertEqual(listed['total'], 1)
+        self.assertEqual(listed['items'][0]['manifest']['collector_id'], 'collector-1')
+        snapshot = collector_compile_service.get_target_snapshot(conn, 'collector-1')
+        self.assertEqual(snapshot['config_version'], 1)
+        self.assertEqual(snapshot['targets'], [])

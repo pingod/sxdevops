@@ -51,6 +51,10 @@
             <el-icon><Plus /></el-icon>
             新建变体
           </el-button>
+          <el-button v-if="canManage && activeTab === 'collectors'" type="primary" @click="openCollectorDialog()">
+            <el-icon><Plus /></el-icon>
+            新建采集器
+          </el-button>
         </div>
       </div>
 
@@ -182,6 +186,55 @@
             </el-table-column>
             <template #empty>
               <el-empty description="暂无采集变体" :image-size="80" />
+            </template>
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane label="采集器" name="collectors">
+          <el-table v-loading="loading" :data="collectors" stripe>
+            <el-table-column label="采集器" min-width="200">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.name }}</span>
+                  <span class="netops-device-sub">{{ row.code }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="collector_type" label="类型" width="110" />
+            <el-table-column label="状态" width="110">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.status === 'CONNECTED' ? 'success' : 'info'">
+                  {{ row.status || 'UNKNOWN' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="启用" width="80">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '是' : '否' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="配置版本" width="170">
+              <template #default="{ row }">
+                <span v-if="row.last_config_version">v{{ row.last_config_version }}</span>
+                <span v-else class="netops-muted">未编译</span>
+                <el-tag v-if="row.last_config_status" size="small" style="margin-left: 6px"
+                  :type="configStatusType(row.last_config_status)">
+                  {{ row.last_config_status }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="并发上限" width="100">
+              <template #default="{ row }">{{ row.max_concurrency ?? '-' }}</template>
+            </el-table-column>
+            <el-table-column v-if="canManage" label="操作" width="200" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="openConfigDialog(row)">配置</el-button>
+                <el-button link type="primary" size="small" @click="openCollectorDialog(row)">编辑</el-button>
+                <el-button link type="danger" size="small" @click="removeCollector(row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无 SNMP 采集器" :image-size="80" />
             </template>
           </el-table>
         </el-tab-pane>
@@ -369,6 +422,80 @@
         </el-table>
       </div>
     </el-dialog>
+    <el-dialog v-model="collectorDialogVisible"
+      :title="collectorEditing ? '编辑 SNMP 采集器' : '新建 SNMP 采集器'" width="560px">
+      <el-form label-width="110px">
+        <el-form-item label="名称" required>
+          <el-input v-model="collectorForm.name" maxlength="160" />
+        </el-form-item>
+        <el-form-item label="编码" required>
+          <el-input v-model="collectorForm.code" maxlength="160" :disabled="Boolean(collectorEditing)" />
+        </el-form-item>
+        <el-form-item label="类型">
+          <el-select v-model="collectorForm.collector_type" style="width: 100%">
+            <el-option label="本地采集器" value="LOCAL" />
+            <el-option label="远程采集器" value="REMOTE" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="管理地址">
+          <el-input v-model="collectorForm.management_address" placeholder="留空表示本机" />
+        </el-form-item>
+        <el-form-item label="远程写地址">
+          <el-input v-model="collectorForm.remote_write_endpoint" placeholder="远程采集器的 remote write 地址" />
+        </el-form-item>
+        <el-form-item label="并发上限">
+          <el-input-number v-model="collectorForm.max_concurrency" :min="1" :max="1024" />
+        </el-form-item>
+        <el-form-item label="队列上限(MB)">
+          <el-input-number v-model="collectorForm.queue_disk_limit_mb" :min="128" :max="1048576" />
+        </el-form-item>
+        <el-form-item label="启用">
+          <el-switch v-model="collectorForm.enabled" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="collectorDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="collectorSaving" @click="saveCollector">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="configDialogVisible" :title="`采集配置 · ${configCollector?.name || ''}`" width="820px">
+      <div class="netops-detail-toolbar">
+        <el-button :loading="configLoading" @click="loadConfigs">刷新</el-button>
+        <el-button type="primary" :loading="configBusy === 'compile'" @click="compileConfig">编译</el-button>
+        <el-button type="success" :loading="configBusy === 'publish'" @click="publishConfig">下发</el-button>
+        <el-button type="warning" :loading="configBusy === 'rollback'" @click="rollbackConfig">回滚</el-button>
+        <span class="netops-device-sub">编译生成版本化配置包；下发写入采集器运行目录并尝试热加载。</span>
+      </div>
+      <el-table v-loading="configLoading" :data="configs" size="small" stripe max-height="360">
+        <el-table-column label="版本" width="80">
+          <template #default="{ row }">v{{ row.config_version }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="120">
+          <template #default="{ row }">
+            <el-tag size="small" :type="configStatusType(row.status)">{{ row.status }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="采集目标" width="100">
+          <template #default="{ row }">{{ row.manifest?.assignment_count ?? '-' }}</template>
+        </el-table-column>
+        <el-table-column label="生成时间" width="170">
+          <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+        </el-table-column>
+        <el-table-column label="应用时间" width="170">
+          <template #default="{ row }">{{ formatTime(row.applied_at) }}</template>
+        </el-table-column>
+        <el-table-column label="校验和" min-width="150">
+          <template #default="{ row }">{{ (row.checksum || '').slice(0, 16) || '-' }}</template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="还没有编译记录" :image-size="70" />
+        </template>
+      </el-table>
+      <div class="netops-form-hint">
+        回滚会恢复到上一个已编译/已应用的版本；运行目录保留版本历史。
+      </div>
+    </el-dialog>
   </div>
 </template>
 
@@ -377,16 +504,24 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Connection, Plus, RefreshRight } from '@element-plus/icons-vue'
 import {
+  compileSnmpCollector,
+  createSnmpCollector,
   createSnmpModule,
   createSnmpModuleVariant,
   createSnmpPlan,
+  deleteSnmpCollector,
   deleteSnmpModule,
   deleteSnmpModuleVariant,
   deleteSnmpPlan,
+  listSnmpCollectorConfigs,
+  listSnmpCollectors,
   listSnmpModuleVariants,
   listSnmpModules,
   listSnmpPlans,
   previewSnmpPlan,
+  publishSnmpCollector,
+  rollbackSnmpCollector,
+  updateSnmpCollector,
   updateSnmpModule,
   updateSnmpModuleVariant,
   updateSnmpPlan,
@@ -402,6 +537,27 @@ const activeTab = ref('plans')
 const plans = ref([])
 const modules = ref([])
 const variants = ref([])
+const collectors = ref([])
+
+const collectorDialogVisible = ref(false)
+const collectorSaving = ref(false)
+const collectorEditing = ref(null)
+const collectorForm = reactive({
+  name: '',
+  code: '',
+  collector_type: 'LOCAL',
+  management_address: '',
+  remote_write_endpoint: '',
+  max_concurrency: 8,
+  queue_disk_limit_mb: 2048,
+  enabled: true,
+})
+
+const configDialogVisible = ref(false)
+const configCollector = ref(null)
+const configs = ref([])
+const configLoading = ref(false)
+const configBusy = ref('')
 
 const planDialogVisible = ref(false)
 const planSaving = ref(false)
@@ -495,6 +651,7 @@ async function loadAll() {
     listSnmpPlans(),
     listSnmpModules(),
     listSnmpModuleVariants(),
+    listSnmpCollectors(),
   ])
   if (results[0].status === 'fulfilled') {
     plans.value = results[0].value?.items || []
@@ -504,6 +661,9 @@ async function loadAll() {
   }
   if (results[2].status === 'fulfilled') {
     variants.value = results[2].value?.items || []
+  }
+  if (results[3].status === 'fulfilled') {
+    collectors.value = results[3].value?.items || []
   }
   if (results.some(item => item.status === 'rejected')) {
     errorMessage.value = '部分 SNMP 采集数据读取失败，请确认采集模块与计划已初始化。'
@@ -764,6 +924,135 @@ async function removeVariant(row) {
   } catch (error) {
     ElMessage.error(errorText(error, '删除采集变体失败'))
   }
+}
+
+
+function configStatusType(status) {
+  return {
+    APPLIED: 'success',
+    COMPILED: 'info',
+    ROLLED_BACK: 'warning',
+    FAILED: 'danger',
+  }[status] || 'info'
+}
+
+function openCollectorDialog(row = null) {
+  collectorEditing.value = row?.id || null
+  Object.assign(collectorForm, {
+    name: row?.name || '',
+    code: row?.code || '',
+    collector_type: row?.collector_type || 'LOCAL',
+    management_address: row?.management_address || '',
+    remote_write_endpoint: row?.remote_write_endpoint || '',
+    max_concurrency: row?.max_concurrency ?? 8,
+    queue_disk_limit_mb: row?.queue_disk_limit_mb ?? 2048,
+    enabled: row ? Boolean(row.enabled) : true,
+  })
+  collectorDialogVisible.value = true
+}
+
+async function saveCollector() {
+  if (!collectorForm.name.trim() || !collectorForm.code.trim()) {
+    ElMessage.warning('请填写采集器名称与编码')
+    return
+  }
+  const payload = {
+    name: collectorForm.name.trim(),
+    code: collectorForm.code.trim(),
+    collector_type: collectorForm.collector_type,
+    management_address: collectorForm.management_address,
+    remote_write_endpoint: collectorForm.remote_write_endpoint,
+    max_concurrency: collectorForm.max_concurrency,
+    queue_disk_limit_mb: collectorForm.queue_disk_limit_mb,
+    enabled: collectorForm.enabled,
+  }
+  collectorSaving.value = true
+  try {
+    if (collectorEditing.value) {
+      delete payload.code
+      await updateSnmpCollector(collectorEditing.value, payload)
+      ElMessage.success('采集器已更新')
+    } else {
+      await createSnmpCollector(payload)
+      ElMessage.success('采集器已创建')
+    }
+    collectorDialogVisible.value = false
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, '保存采集器失败'))
+  } finally {
+    collectorSaving.value = false
+  }
+}
+
+async function removeCollector(row) {
+  try {
+    await ElMessageBox.confirm(`删除采集器 ${row.name}？`, '删除采集器', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteSnmpCollector(row.id)
+    ElMessage.success('采集器已删除')
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, '删除采集器失败'))
+  }
+}
+
+function openConfigDialog(row) {
+  configCollector.value = row
+  configDialogVisible.value = true
+  loadConfigs()
+}
+
+async function loadConfigs() {
+  if (!configCollector.value?.id) return
+  configLoading.value = true
+  try {
+    const data = await listSnmpCollectorConfigs(configCollector.value.id)
+    configs.value = data?.items || []
+  } catch (error) {
+    ElMessage.error(errorText(error, '读取采集配置版本失败'))
+  } finally {
+    configLoading.value = false
+  }
+}
+
+async function runConfigAction(action, label) {
+  if (!configCollector.value?.id) return
+  configBusy.value = action
+  try {
+    const data = action === 'compile'
+      ? await compileSnmpCollector(configCollector.value.id)
+      : action === 'publish'
+        ? await publishSnmpCollector(configCollector.value.id)
+        : await rollbackSnmpCollector(configCollector.value.id)
+    const reload = data?.reload?.status
+    ElMessage.success(`${label} v${data?.config_version ?? '-'}${reload === 'reloaded' ? '（已热加载）' : ''}`)
+    await Promise.all([loadConfigs(), loadAll()])
+  } catch (error) {
+    ElMessage.error(errorText(error, `${label}失败`))
+  } finally {
+    configBusy.value = ''
+  }
+}
+
+function compileConfig() {
+  runConfigAction('compile', '已编译')
+}
+
+function publishConfig() {
+  runConfigAction('publish', '已下发')
+}
+
+async function rollbackConfig() {
+  try {
+    await ElMessageBox.confirm('回滚到上一个配置版本？', '回滚采集配置', { type: 'warning' })
+  } catch {
+    return
+  }
+  runConfigAction('rollback', '已回滚到')
 }
 
 onMounted(loadAll)

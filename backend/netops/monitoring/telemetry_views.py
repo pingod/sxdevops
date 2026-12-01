@@ -10,7 +10,7 @@ from netops.core.audit import mirror_event
 from netops.core.db import engine_connection
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
-from . import snmp_service
+from . import collector_compile_service, snmp_service
 
 
 def _run(function, *args, **kwargs):
@@ -353,6 +353,155 @@ class TelemetryViewSet(NetopsServiceViewSet):
         payload = _run(
             self._service().collector_capacity, collector_id, self.netops_user(),
         )
+        return Response(payload)
+
+    # ----- SNMP 采集器 -----
+
+    @action(detail=False, methods=['get', 'post'], url_path='snmp-collectors')
+    def snmp_collectors(self, request):
+        if request.method == 'POST':
+            _require_manage(request)
+            with engine_connection() as conn:
+                result = _run(snmp_service.create_collector, conn, request.data)
+            mirror_event(
+                request,
+                action='netops.snmp.collector.add',
+                title=f'新增 SNMP 采集器 {result.get("name")}',
+                resource_type='netops.monitoring.collector',
+                resource_id=result.get('id', ''),
+                resource_name=result.get('name', ''),
+            )
+            return Response(result, status=status.HTTP_201_CREATED)
+        with engine_connection() as conn:
+            items = _run(snmp_service.list_collectors_raw, conn)
+        return Response({'items': items, 'total': len(items)})
+
+    @action(
+        detail=False, methods=['patch', 'put', 'delete'],
+        url_path=r'snmp-collectors/(?P<collector_id>[^/]+)',
+    )
+    def snmp_collector_detail(self, request, collector_id=None):
+        _require_manage(request)
+        with engine_connection() as conn:
+            if request.method == 'DELETE':
+                result = _run(snmp_service.delete_collector, conn, collector_id)
+            else:
+                result = _run(
+                    snmp_service.update_collector, conn, collector_id, request.data,
+                )
+        deleted = request.method == 'DELETE'
+        mirror_event(
+            request,
+            action='netops.snmp.collector.del' if deleted else 'netops.snmp.collector.edit',
+            title='删除 SNMP 采集器' if deleted else f'更新 SNMP 采集器 {result.get("name")}',
+            resource_type='netops.monitoring.collector',
+            resource_id=collector_id,
+            resource_name=result.get('name', ''),
+        )
+        return Response(result)
+
+    # ----- 采集配置编译与下发 -----
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'snmp-collectors/(?P<collector_id>[^/]+)/compile',
+    )
+    def collector_compile(self, request, collector_id=None):
+        _require_manage(request)
+        data = request.data if isinstance(request.data, dict) else {}
+        with engine_connection() as conn:
+            payload = _run(
+                collector_compile_service.compile_collector, conn, collector_id,
+                data.get('config_version'), request.user.username,
+            )
+        mirror_event(
+            request,
+            action='netops.monitoring.config.compile',
+            title=f'编译采集配置 v{payload.get("config_version")}',
+            resource_type='netops.monitoring.config',
+            resource_id=f'{collector_id}:{payload.get("config_version")}',
+            metadata={'assignment_count': payload.get('assignment_count', 0)},
+        )
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'snmp-collectors/(?P<collector_id>[^/]+)/publish',
+    )
+    def collector_publish(self, request, collector_id=None):
+        _require_manage(request)
+        from .collector_compile_service import ReloadPending
+
+        try:
+            with engine_connection() as conn:
+                payload = _run(
+                    collector_compile_service.publish_collector, conn,
+                    collector_id, request.user.username,
+                )
+        except ReloadPending as exc:
+            return Response(
+                {'detail': str(exc), 'status': 'RELOAD_PENDING'},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        mirror_event(
+            request,
+            action='netops.monitoring.config.publish',
+            title=f'下发采集配置 v{payload.get("config_version")}',
+            resource_type='netops.monitoring.config',
+            resource_id=f'{collector_id}:{payload.get("config_version")}',
+            metadata={'reload': (payload.get('reload') or {}).get('status', '')},
+        )
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'snmp-collectors/(?P<collector_id>[^/]+)/rollback',
+    )
+    def collector_rollback(self, request, collector_id=None):
+        _require_manage(request)
+        from .collector_compile_service import ReloadPending
+
+        try:
+            with engine_connection() as conn:
+                payload = _run(
+                    collector_compile_service.rollback_collector, conn,
+                    collector_id, request.user.username,
+                )
+        except ReloadPending as exc:
+            return Response(
+                {'detail': str(exc), 'status': 'RELOAD_PENDING'},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        mirror_event(
+            request,
+            action='netops.monitoring.config.rollback',
+            title=f'回滚采集配置到 v{payload.get("config_version")}',
+            resource_type='netops.monitoring.config',
+            resource_id=f'{collector_id}:{payload.get("config_version")}',
+        )
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['get'],
+        url_path=r'snmp-collectors/(?P<collector_id>[^/]+)/configs',
+    )
+    def collector_configs(self, request, collector_id=None):
+        with engine_connection() as conn:
+            payload = _run(
+                collector_compile_service.list_collector_configs, conn,
+                collector_id, request.query_params.get('limit'),
+            )
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['get'],
+        url_path=r'snmp-collectors/(?P<collector_id>[^/]+)/snapshot',
+    )
+    def collector_snapshot(self, request, collector_id=None):
+        with engine_connection() as conn:
+            payload = _run(
+                collector_compile_service.get_target_snapshot, conn, collector_id,
+            )
         return Response(payload)
 
     # ----- SNMP 模块与变体 -----

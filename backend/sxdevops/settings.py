@@ -579,6 +579,13 @@ NETOPS_CHANGE_ATTACHMENT_ROOT = os.getenv(
     'NETOPS_CHANGE_ATTACHMENT_ROOT',
     str(BASE_DIR / 'netops' / 'data' / 'change_order_attachments'),
 ).strip()
+NETOPS_MONITORING_ARTIFACT_ROOT = os.getenv(
+    'NETOPS_MONITORING_ARTIFACT_ROOT',
+    str(BASE_DIR / 'netops' / 'data' / 'monitoring' / 'artifacts'),
+).strip()
+NETOPS_SNMP_EXPORTER_RELOAD_URL = os.getenv(
+    'NETOPS_SNMP_EXPORTER_RELOAD_URL', '',
+).strip()
 _netops_librenms_hosts = os.getenv('NETOPS_LIBRENMS_ALLOWED_HOSTS', '').strip()
 if _netops_librenms_hosts:
     os.environ.setdefault('LIBRENMS_ALLOWED_HOSTS', _netops_librenms_hosts)
