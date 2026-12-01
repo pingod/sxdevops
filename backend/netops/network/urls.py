@@ -16,6 +16,7 @@ from .views import (
     ReconciliationViewSet,
     SiteViewSet,
     SubnetViewSet,
+    VlanBusinessBindingViewSet,
     VlanViewSet,
     VrfViewSet,
 )
@@ -25,6 +26,10 @@ router.register('cmdb-sites', SiteViewSet, basename='netops-cmdb-site')
 router.register('cmdb-racks', RackViewSet, basename='netops-cmdb-rack')
 router.register('cmdb-vrfs', VrfViewSet, basename='netops-cmdb-vrf')
 router.register('cmdb-vlans', VlanViewSet, basename='netops-cmdb-vlan')
+router.register(
+    'cmdb-vlan-business-bindings', VlanBusinessBindingViewSet,
+    basename='netops-cmdb-vlan-binding',
+)
 router.register('cmdb-device-types', DeviceTypeViewSet, basename='netops-cmdb-device-type')
 router.register('cmdb-rack-devices', RackDeviceViewSet, basename='netops-cmdb-rack-device')
 router.register(

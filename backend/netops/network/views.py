@@ -17,6 +17,7 @@ from . import locator_ops_service
 from . import odf_ops
 from . import rack_ops_service
 from . import rack_quality_ops
+from . import vlan_binding_ops
 from . import reconciliation_ops_service
 from . import services as helpers
 
@@ -556,6 +557,99 @@ class VlanViewSet(NetopsServiceViewSet):
         mirror_event(
             request, action='netops.cmdb.vlan.delete', title='删除 VLAN',
             resource_type='vlan', resource_id=pk,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class VlanBusinessBindingViewSet(NetopsServiceViewSet):
+    """VLAN 业务归属：同一站点/VRF 下的 VLAN 与业务系统绑定。"""
+
+    netops_module = 'cmdb'
+    rbac_permissions = {
+        'list': 'netops.cmdb.view',
+        'create': 'netops.cmdb.manage',
+        'update': 'netops.cmdb.manage',
+        'partial_update': 'netops.cmdb.manage',
+        'destroy': 'netops.cmdb.manage',
+    }
+
+    def _binding_or_404(self, conn, pk):
+        try:
+            return self.call_service(
+                'cmdb_service', 'get_vlan_business_binding', conn, pk,
+            )
+        except ValidationError as exc:
+            raise NotFound('VLAN 业务归属绑定不存在') from exc
+
+    def list(self, request):
+        filters = _run(vlan_binding_ops.normalize_filters, request.query_params)
+        page, page_size = _paged(request, 20, 100)
+        with engine_connection() as conn:
+            payload = self.call_service(
+                'cmdb_service', 'list_vlan_business_bindings', conn,
+                page=page, page_size=page_size, **filters,
+            )
+        return Response(payload)
+
+    def create(self, request):
+        payload = _run(vlan_binding_ops.normalize_create, request.data)
+        with engine_connection() as conn:
+            binding = self.call_service(
+                'cmdb_service', 'create_vlan_business_binding', conn, **payload,
+            )
+        mirror_event(
+            request, action='netops.cmdb.vlan_binding.create',
+            title='创建 VLAN 业务归属',
+            summary=f"VLAN {binding.get('vlan_id')} · {binding.get('business_system') or ''}",
+            resource_type='vlan_business_binding',
+            resource_id=str(binding.get('id') or ''),
+            resource_name=str(binding.get('business_system') or ''),
+            metadata={
+                'site_id': binding.get('site_id') or '',
+                'vrf_id': binding.get('vrf_id') or '',
+                'business_level': binding.get('business_level') or '',
+                'status': binding.get('status') or '',
+            },
+        )
+        return Response(binding, status=status.HTTP_201_CREATED)
+
+    def update(self, request, pk=None):
+        payload = _run(vlan_binding_ops.normalize_update, request.data)
+        with engine_connection() as conn:
+            self._binding_or_404(conn, pk)
+            binding = self.call_service(
+                'cmdb_service', 'update_vlan_business_binding', conn, pk, **payload,
+            )
+        mirror_event(
+            request, action='netops.cmdb.vlan_binding.update',
+            title='更新 VLAN 业务归属',
+            summary=f"VLAN {binding.get('vlan_id')} · {binding.get('business_system') or ''}",
+            resource_type='vlan_business_binding', resource_id=pk,
+            resource_name=str(binding.get('business_system') or ''),
+            metadata={
+                'site_id': binding.get('site_id') or '',
+                'vrf_id': binding.get('vrf_id') or '',
+                'business_level': binding.get('business_level') or '',
+                'status': binding.get('status') or '',
+            },
+        )
+        return Response(binding)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    def destroy(self, request, pk=None):
+        with engine_connection() as conn:
+            binding = self._binding_or_404(conn, pk)
+            self.call_service(
+                'cmdb_service', 'delete_vlan_business_binding', conn, pk,
+            )
+        mirror_event(
+            request, action='netops.cmdb.vlan_binding.delete',
+            title='删除 VLAN 业务归属',
+            summary=str(binding.get('business_system') or ''),
+            resource_type='vlan_business_binding', resource_id=pk,
+            resource_name=str(binding.get('business_system') or ''),
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
 

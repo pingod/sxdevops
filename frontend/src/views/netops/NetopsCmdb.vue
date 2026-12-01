@@ -256,6 +256,80 @@
           </div>
         </el-tab-pane>
 
+        <el-tab-pane label="业务归属" name="bindings">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-input v-model="bindingFilters.q" clearable placeholder="搜索业务系统 / 部门 / 负责人 / VLAN" style="width: 250px" @keyup.enter="resetBindings" />
+              <el-select v-model="bindingFilters.site_id" clearable placeholder="站点" style="width: 170px" filterable>
+                <el-option v-for="item in sites" :key="item.id" :label="item.site_name" :value="item.id" />
+              </el-select>
+              <el-select v-model="bindingFilters.vrf_id" clearable placeholder="VRF" style="width: 160px" filterable>
+                <el-option v-for="item in vrfs" :key="item.id" :label="item.vrf_name || item.id" :value="item.id" />
+              </el-select>
+              <el-input v-model="bindingFilters.vlan_id" clearable placeholder="VLAN ID" style="width: 110px" @keyup.enter="resetBindings" />
+              <el-select v-model="bindingFilters.status" clearable placeholder="状态" style="width: 120px">
+                <el-option label="启用" value="active" />
+                <el-option label="规划中" value="planned" />
+                <el-option label="已退役" value="retired" />
+              </el-select>
+              <el-button type="primary" @click="resetBindings">查询</el-button>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button v-if="canManage" type="primary" @click="openBindingDialog()">新建归属</el-button>
+            </div>
+          </div>
+          <el-table v-loading="loading.bindings" :data="bindings" stripe>
+            <el-table-column label="业务系统" min-width="220">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.business_system }}</span>
+                  <span class="netops-device-sub">{{ row.description || '未填写描述' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="VLAN" width="180">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">VLAN {{ row.vlan_id }}</span>
+                  <span class="netops-device-sub">{{ row.vlan_name || row.site_name || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="范围" min-width="180">
+              <template #default="{ row }">
+                {{ row.site_name || row.site_code || '全局' }}<span v-if="row.vrf_name"> · {{ row.vrf_name }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="部门 / 负责人" min-width="160">
+              <template #default="{ row }">{{ [row.department, row.owner].filter(Boolean).join(' / ') || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="等级" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.business_level === 'P1' ? 'danger' : row.business_level === 'P2' ? 'warning' : 'info'" effect="plain">
+                  {{ row.business_level || '-' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.status === 'active' ? 'success' : row.status === 'retired' ? 'info' : 'warning'" effect="plain">
+                  {{ bindingStatusLabel(row.status) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="140" fixed="right">
+              <template #default="{ row }">
+                <el-button v-if="canManage" link type="primary" @click="openBindingDialog(row)">编辑</el-button>
+                <el-button v-if="canManage" link type="danger" @click="removeBinding(row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无 VLAN 业务归属" :image-size="80" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination v-model:current-page="bindingFilters.page" v-model:page-size="bindingFilters.page_size" :total="bindingTotal" :page-sizes="[20, 50, 100]" layout="total, sizes, prev, pager, next" @current-change="loadBindings" @size-change="resetBindings" />
+          </div>
+        </el-tab-pane>
+
         <el-tab-pane label="VRF" name="vrfs">
           <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
             <div class="workbench-toolbar-left">
@@ -682,6 +756,52 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="bindingDialog.visible" :title="bindingDialog.id ? '编辑 VLAN 业务归属' : '新建 VLAN 业务归属'" width="560px">
+      <el-form label-width="100px">
+        <el-form-item label="站点">
+          <el-select v-model="bindingDialog.form.site_id" clearable filterable style="width: 100%">
+            <el-option v-for="item in sites" :key="item.id" :label="item.site_name" :value="item.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="VRF">
+          <el-select v-model="bindingDialog.form.vrf_id" clearable filterable style="width: 100%">
+            <el-option v-for="item in vrfs" :key="item.id" :label="item.vrf_name || item.id" :value="item.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="VLAN ID">
+          <el-input-number v-model="bindingDialog.form.vlan_id" :min="1" :max="4094" />
+          <span class="netops-device-sub" style="margin-left: 10px">须为同站点已存在的 VLAN</span>
+        </el-form-item>
+        <el-form-item label="业务系统" required>
+          <el-input v-model="bindingDialog.form.business_system" maxlength="160" show-word-limit />
+        </el-form-item>
+        <el-form-item label="部门"><el-input v-model="bindingDialog.form.department" maxlength="128" /></el-form-item>
+        <el-form-item label="负责人"><el-input v-model="bindingDialog.form.owner" maxlength="128" /></el-form-item>
+        <el-form-item label="业务等级">
+          <el-select v-model="bindingDialog.form.business_level" style="width: 100%">
+            <el-option label="P1" value="P1" />
+            <el-option label="P2" value="P2" />
+            <el-option label="P3" value="P3" />
+            <el-option label="P4" value="P4" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="状态">
+          <el-select v-model="bindingDialog.form.status" style="width: 100%">
+            <el-option label="启用" value="active" />
+            <el-option label="规划中" value="planned" />
+            <el-option label="已退役" value="retired" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="描述">
+          <el-input v-model="bindingDialog.form.description" type="textarea" :rows="3" maxlength="500" show-word-limit />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="bindingDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="bindingDialog.saving" @click="saveBinding">保存</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="vrfDialog.visible" :title="vrfDialog.id ? '编辑 VRF' : '新建 VRF'" width="520px">
       <el-form label-width="90px">
         <el-form-item label="VRF 名称"><el-input v-model="vrfDialog.form.vrf_name" /></el-form-item>
@@ -797,12 +917,14 @@ import {
   createCmdbVlan,
   createCmdbVrf,
   createRackDevice,
+  createVlanBusinessBinding,
   deleteCmdbDeviceType,
   deleteCmdbRack,
   deleteCmdbSite,
   deleteCmdbVlan,
   deleteCmdbVrf,
   deleteRackDevice,
+  deleteVlanBusinessBinding,
   getCmdbRackLayout,
   getCmdbRacksHall,
   getRackDevicePorts,
@@ -812,6 +934,7 @@ import {
   listCmdbVlans,
   listCmdbVrfs,
   listRackQualityIssues,
+  listVlanBusinessBindings,
   resolveRackQualityIssue,
   updateCmdbDeviceType,
   updateCmdbRack,
@@ -819,6 +942,7 @@ import {
   updateCmdbVlan,
   updateCmdbVrf,
   updateRackDevice,
+  updateVlanBusinessBinding,
   validateRackPlacement,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
@@ -828,8 +952,8 @@ const canManage = computed(() => authStore.hasPermission('netops.cmdb.manage'))
 
 const activeTab = ref('sites')
 const stats = reactive({ sites: 0, racks: 0, vlans: 0, vrfs: 0 })
-const loading = reactive({ sites: false, racks: false, vlans: false, vrfs: false, deviceTypes: false, rackQuality: false })
-const loaded = reactive({ racks: false, vlans: false, vrfs: false, deviceTypes: false, rackQuality: false })
+const loading = reactive({ sites: false, racks: false, vlans: false, vrfs: false, bindings: false, deviceTypes: false, rackQuality: false })
+const loaded = reactive({ racks: false, vlans: false, vrfs: false, bindings: false, deviceTypes: false, rackQuality: false })
 
 const sites = ref([])
 const siteTotal = ref(0)
@@ -846,6 +970,12 @@ const vlanFilters = reactive({ q: '', site_id: '', status: '', page: 1, page_siz
 const vrfs = ref([])
 const vrfTotal = ref(0)
 const vrfFilters = reactive({ q: '', page: 1, page_size: 20 })
+
+const bindings = ref([])
+const bindingTotal = ref(0)
+const bindingFilters = reactive({
+  q: '', site_id: '', vrf_id: '', vlan_id: '', status: '', page: 1, page_size: 20,
+})
 
 const deviceTypes = ref([])
 const deviceTypeTotal = ref(0)
@@ -874,6 +1004,7 @@ const qualityDialog = reactive({ visible: false, saving: false, row: null, note:
 const siteDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const rackDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const vlanDialog = reactive({ visible: false, id: '', saving: false, form: {} })
+const bindingDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const vrfDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const deviceTypeDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const installDialog = reactive({ visible: false, saving: false, form: {} })
@@ -936,6 +1067,10 @@ function qualityCodeLabel(value) {
 
 function entityTypeLabel(value) {
   return { rack: '机架', rack_device: '机架设备', physical_asset: '资产' }[value] || value || '-'
+}
+
+function bindingStatusLabel(value) {
+  return { active: '启用', planned: '规划中', retired: '已退役' }[value] || value || '-'
 }
 
 function formatQualityDetails(details) {
@@ -1056,6 +1191,10 @@ async function onTabChange(name) {
   if (name === 'sites') return
   if (name === 'racks' && !loaded.racks) return loadRacks()
   if (name === 'vlans' && !loaded.vlans) return loadVlans()
+  if (name === 'bindings') {
+    if (!loaded.vrfs) loadVrfs()
+    return loadBindings()
+  }
   if (name === 'vrfs' && !loaded.vrfs) return loadVrfs()
   if (name === 'deviceTypes' && !loaded.deviceTypes) return loadDeviceTypes()
   if (name === 'rackQuality') {
@@ -1769,6 +1908,98 @@ async function removeVlan(row) {
     await Promise.all([loadVlans(), loadStats()])
   } catch (error) {
     ElMessage.error(errorMessage(error, '删除 VLAN 失败'))
+  }
+}
+
+async function loadBindings() {
+  loading.bindings = true
+  try {
+    const params = {
+      page: bindingFilters.page,
+      page_size: bindingFilters.page_size,
+    }
+    for (const key of ['q', 'site_id', 'vrf_id', 'vlan_id', 'status']) {
+      if (bindingFilters[key]) params[key] = bindingFilters[key]
+    }
+    const data = await listVlanBusinessBindings(params)
+    bindings.value = data?.items || []
+    bindingTotal.value = data?.total || 0
+    loaded.bindings = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载 VLAN 业务归属失败'))
+  } finally {
+    loading.bindings = false
+  }
+}
+
+function resetBindings() {
+  bindingFilters.page = 1
+  loadBindings()
+}
+
+function openBindingDialog(row = null) {
+  bindingDialog.id = row?.id || ''
+  bindingDialog.form = {
+    site_id: row?.site_id || '',
+    vrf_id: row?.vrf_id || '',
+    vlan_id: row?.vlan_id || 1,
+    business_system: row?.business_system || '',
+    department: row?.department || '',
+    owner: row?.owner || '',
+    business_level: row?.business_level || 'P3',
+    status: row?.status || 'active',
+    description: row?.description || '',
+  }
+  bindingDialog.visible = true
+}
+
+async function saveBinding() {
+  const form = bindingDialog.form
+  if (!String(form.business_system || '').trim()) return ElMessage.warning('请填写业务系统')
+  bindingDialog.saving = true
+  try {
+    const payload = {
+      site_id: form.site_id || '',
+      vrf_id: form.vrf_id || '',
+      vlan_id: Number(form.vlan_id),
+      business_system: String(form.business_system).trim(),
+      department: form.department || '',
+      owner: form.owner || '',
+      business_level: form.business_level || 'P3',
+      status: form.status || 'active',
+      description: form.description || '',
+    }
+    if (bindingDialog.id) {
+      await updateVlanBusinessBinding(bindingDialog.id, payload)
+    } else {
+      await createVlanBusinessBinding(payload)
+    }
+    ElMessage.success('业务归属已保存')
+    bindingDialog.visible = false
+    await loadBindings()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '保存业务归属失败'))
+  } finally {
+    bindingDialog.saving = false
+  }
+}
+
+async function removeBinding(row) {
+  try {
+    await ElMessageBox.confirm(
+      `确认删除 VLAN ${row.vlan_id} 的业务归属「${row.business_system}」？`,
+      '删除业务归属',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await deleteVlanBusinessBinding(row.id)
+    ElMessage.success('业务归属已删除')
+    await loadBindings()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '删除业务归属失败'))
   }
 }
 

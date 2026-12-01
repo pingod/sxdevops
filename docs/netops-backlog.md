@@ -96,6 +96,9 @@
 
 ## P3 · CMDB、IPAM 与对账
 
+- [ ] **VLAN 业务归属绑定** — 吸收 NEXORA `cmdb/vlan-business-bindings`：新增业务归属分页、创建、更新与删除；CMDB 页新增「业务归属」页签，维护站点/VRF 范围内 VLAN 对应业务系统、部门、负责人、等级与状态。
+  范围：`network/vlan_binding_ops.py`（字段白名单与校验）、`VlanBusinessBindingViewSet`、路由与测试、`NetopsCmdb.vue` 页签与对话框。
+  验收：业务系统必填、VLAN 1-4094、等级/状态枚举与文本长度校验；不存在返回 404、引擎校验冲突返回 400；写操作镜像事件墙；单元测试、check 与前端构建通过。
 - [x] **机架数据质量审计与问题处置** — 已完成（提交 160f4c4）：新增问题列表（机架/状态/级别/类型筛选、分页与对象名称回填）、全量/单机架只读审计与标记解决；CMDB 页新增「数据质量」页签，机架布局抽屉可跳转与审计本机架。
   范围：`network/rack_quality_ops.py`（过滤校验与对象名称回填）、`RackQualityViewSet`、机架 `quality-issues` 动作、路由与测试、`NetopsCmdb.vue` 页签与抽屉入口。
   验收：非法状态/级别/对象类型被拒；缺失机架与问题返回 404；审计只写质量表不改业务数据；问题处置校验说明长度并写事件墙；74 个网络用例、check 与前端构建通过。
