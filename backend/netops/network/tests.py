@@ -11,6 +11,7 @@ os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
 from netops.network import (
+    cmdb_mapping_service,
     locator_ops_service,
     rack_ops_service,
     reconciliation_ops_service,
@@ -32,6 +33,7 @@ class NetworkRouteTests(SimpleTestCase):
         self.assertEqual(prefixes, {
             'cmdb-sites', 'cmdb-racks', 'cmdb-vrfs', 'cmdb-vlans',
             'cmdb-device-types', 'cmdb-rack-devices', 'cmdb-odf',
+            'cmdb-mappings',
             'ipam-address-spaces', 'ipam-subnets', 'ipam-addresses',
             'ipam-interface-prefixes', 'ipam-inventory', 'reconciliation',
             'ip-locator',
@@ -105,6 +107,28 @@ class NetworkRouteTests(SimpleTestCase):
                 kwargs={'rule_id': 'rule-1'},
             ),
             '/api/netops/reconciliation/ignore-rules/rule-1/',
+        )
+
+    def test_cmdb_mapping_routes_are_reversible(self):
+        self.assertEqual(
+            reverse('netops-cmdb-mapping-list'),
+            '/api/netops/cmdb-mappings/',
+        )
+        self.assertEqual(
+            reverse('netops-cmdb-mapping-preview'),
+            '/api/netops/cmdb-mappings/preview/',
+        )
+        self.assertEqual(
+            reverse('netops-cmdb-mapping-report'),
+            '/api/netops/cmdb-mappings/report/',
+        )
+        self.assertEqual(
+            reverse('netops-cmdb-mapping-import-plan'),
+            '/api/netops/cmdb-mappings/import/',
+        )
+        self.assertEqual(
+            reverse('netops-cmdb-mapping-detail', kwargs={'pk': 'map-1'}),
+            '/api/netops/cmdb-mappings/map-1/',
         )
 
     def test_locator_routing_routes_are_reversible(self):
@@ -249,6 +273,131 @@ class TimeoutTranslationTests(SimpleTestCase):
         self.assertIsInstance(translated, NetopsTimeout)
         self.assertEqual(translated.status_code, 504)
         self.assertIn('查询超时', str(translated.detail))
+
+
+class CmdbMappingTests(SimpleTestCase):
+    class CIType:
+        code = 'SWITCH'
+        name = '交换机'
+
+    def _ci(self, pk=1, name='core-sw01', **attributes):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            pk=pk, name=name, attributes=attributes,
+            status='active', ci_type=self.CIType(),
+        )
+
+    def _identity(self, ci_id, hostname='', ip='', serial=''):
+        return {
+            'cmdb_ci_id': str(ci_id),
+            'cmdb_ci_name': f'ci-{ci_id}',
+            'cmdb_ci_type': 'SWITCH',
+            'hostname': hostname,
+            'ip_address': ip,
+            'serial_number': serial,
+        }
+
+    def test_extract_identity_reads_attributes(self):
+        identity = cmdb_mapping_service.extract_identity(self._ci(
+            name='核心交换机', host_name='core-sw01', private_ip='10.0.0.1',
+            serial_number='SN1234', vendor='H3C', model='S5560',
+            idc='上海机房',
+        ))
+        self.assertEqual(identity['cmdb_ci_id'], '1')
+        self.assertEqual(identity['cmdb_ci_type'], 'SWITCH')
+        self.assertEqual(identity['hostname'], 'core-sw01')
+        self.assertEqual(identity['ip_address'], '10.0.0.1')
+        self.assertEqual(identity['serial_number'], 'SN1234')
+        self.assertEqual(identity['vendor'], 'H3C')
+        self.assertEqual(identity['site'], '上海机房')
+
+    def test_normalize_ip_accepts_url_and_host_port(self):
+        self.assertEqual(
+            cmdb_mapping_service.normalize_ip('https://10.0.0.5:8443/mgmt'),
+            '10.0.0.5',
+        )
+        self.assertEqual(cmdb_mapping_service.normalize_ip('10.0.0.6:22'), '10.0.0.6')
+        self.assertEqual(cmdb_mapping_service.normalize_ip('not-an-ip'), '')
+
+    def test_plan_links_creates_and_reports_orphans(self):
+        devices = [
+            {'id': 'dev-1', 'hostname': 'sw01', 'ip_address': '10.0.0.1',
+             'sn': 'SN1234', 'serial_number': ''},
+            {'id': 'dev-2', 'hostname': 'orphan-sw', 'ip_address': '10.0.0.9',
+             'sn': '', 'serial_number': ''},
+        ]
+        identities = [
+            self._identity(1, hostname='SW01'),
+            self._identity(2, hostname='new-sw', ip='10.0.0.2'),
+            self._identity(3, hostname='unknown-sw', ip='10.0.0.3'),
+        ]
+        plan = cmdb_mapping_service.build_plan(
+            identities, devices, [], create_missing=True,
+        )
+        actions = [item['action'] for item in plan['items']]
+        self.assertEqual(actions, ['link', 'create', 'create'])
+        self.assertEqual(plan['items'][0]['device_id'], 'dev-1')
+        self.assertEqual(plan['items'][0]['match_method'], 'hostname')
+        self.assertEqual(plan['summary']['orphan_total'], 1)
+        self.assertEqual(plan['orphans'][0]['id'], 'dev-2')
+
+    def test_plan_marks_unmatched_without_create_flag(self):
+        identities = [self._identity(1, hostname='new-sw', ip='10.0.0.2')]
+        plan = cmdb_mapping_service.build_plan(
+            identities, [], [], create_missing=False,
+        )
+        self.assertEqual(plan['items'][0]['action'], 'unmatched')
+
+    def test_plan_conflicts_on_multiple_devices_and_claims(self):
+        devices = [
+            {'id': 'dev-1', 'hostname': 'sw01', 'ip_address': '10.0.0.1'},
+            {'id': 'dev-2', 'hostname': 'sw01', 'ip_address': '10.0.0.2'},
+            {'id': 'dev-3', 'hostname': 'edge01', 'ip_address': '10.0.0.3'},
+        ]
+        identities = [
+            self._identity(1, hostname='sw01'),
+            self._identity(2, ip='10.0.0.3'),
+            self._identity(3, ip='10.0.0.3'),
+        ]
+        plan = cmdb_mapping_service.build_plan(
+            identities, devices, [], create_missing=False,
+        )
+        self.assertEqual(plan['items'][0]['action'], 'conflict')
+        self.assertEqual(
+            sorted(plan['items'][0]['candidates']), ['dev-1', 'dev-2'],
+        )
+        self.assertEqual(plan['items'][1]['action'], 'link')
+        self.assertEqual(plan['items'][1]['device_id'], 'dev-3')
+        self.assertEqual(plan['items'][2]['action'], 'conflict')
+        self.assertIn('多条台账', plan['items'][2]['reason'])
+
+    def test_plan_skips_existing_mapping(self):
+        devices = [{'id': 'dev-1', 'hostname': 'sw01', 'ip_address': '10.0.0.1'}]
+        mappings = [{
+            'cmdb_ci_id': '1', 'nexora_device_id': 'dev-1',
+            'match_method': 'hostname',
+        }]
+        plan = cmdb_mapping_service.build_plan(
+            [self._identity(1, hostname='renamed-sw')], devices, mappings,
+            create_missing=False,
+        )
+        self.assertEqual(plan['items'][0]['action'], 'skip')
+        self.assertEqual(plan['items'][0]['device_id'], 'dev-1')
+        self.assertEqual(plan['summary']['skip'], 1)
+
+    def test_plan_rejects_device_mapped_to_other_ledger(self):
+        devices = [{'id': 'dev-1', 'hostname': 'sw01', 'ip_address': '10.0.0.1'}]
+        mappings = [{
+            'cmdb_ci_id': '99', 'nexora_device_id': 'dev-1',
+            'match_method': 'hostname',
+        }]
+        plan = cmdb_mapping_service.build_plan(
+            [self._identity(1, ip='10.0.0.1')], devices, mappings,
+            create_missing=False,
+        )
+        self.assertEqual(plan['items'][0]['action'], 'conflict')
+        self.assertIn('其他台账', plan['items'][0]['reason'])
 
 
 class LocatorBoundedQueryTests(SimpleTestCase):

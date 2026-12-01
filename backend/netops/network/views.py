@@ -12,6 +12,7 @@ from netops.core.audit import mirror_event
 from netops.core.db import engine_connection
 from netops.core.views import NetopsConflict, NetopsServiceViewSet, translate_engine_exception
 
+from . import cmdb_mapping_service
 from . import locator_ops_service
 from . import rack_ops_service
 from . import reconciliation_ops_service
@@ -1491,3 +1492,123 @@ class IpLocatorViewSet(NetopsServiceViewSet):
                 device_id=_query(request, 'device_id'),
             )
         return Response(payload)
+
+
+def _mapping_codes(data):
+    raw = data.get('ci_type_codes')
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        raw = raw.split(',')
+    if not isinstance(raw, (list, tuple)):
+        raise ValidationError('ci_type_codes 必须是数组或逗号分隔字符串')
+    return [str(value).strip() for value in raw if str(value).strip()]
+
+
+def _mapping_limit(data, default=500):
+    return helpers.int_param(
+        data.get('limit'), default, maximum=cmdb_mapping_service.MAX_ITEMS,
+    )
+
+
+class CmdbMappingViewSet(NetopsServiceViewSet):
+    """CMDB 配置项与 nexora.devices 的映射、一次性导入与对账报告。"""
+
+    netops_module = 'cmdb'
+    rbac_permissions = {
+        'list': 'netops.cmdb.view',
+        'preview': 'netops.cmdb.view',
+        'report': 'netops.cmdb.view',
+        'import_plan': 'netops.cmdb.manage',
+        'destroy': 'netops.cmdb.manage',
+    }
+
+    def _data(self, request):
+        return request.data if isinstance(request.data, dict) else {}
+
+    def _build_plan(self, request, *, create_missing=False):
+        data = self._data(request)
+        codes = _mapping_codes(data) or _mapping_codes(request.query_params)
+        q = str(data.get('q') or request.query_params.get('q') or '').strip()
+        limit = _mapping_limit(data) if 'limit' in data else _mapping_limit(request.query_params)
+        identities, truncated = _run(
+            cmdb_mapping_service.load_identities,
+            ci_type_codes=codes, q=q, limit=limit,
+        )
+        with engine_connection() as conn:
+            mappings = _run(cmdb_mapping_service.load_mappings, conn)
+        devices = _run(
+            cmdb_mapping_service.load_devices, identities,
+            [row.get('nexora_device_id') for row in mappings],
+        )
+        plan = _run(
+            cmdb_mapping_service.build_plan, identities, devices, mappings,
+            create_missing=create_missing,
+        )
+        plan['truncated'] = truncated
+        plan['limit'] = limit
+        plan['filters'] = {'ci_type_codes': codes, 'q': q}
+        return plan
+
+    def list(self, request):
+        page, page_size = _paged(request, 50)
+        with engine_connection() as conn:
+            payload = _run(
+                cmdb_mapping_service.list_mappings, conn,
+                page=page, page_size=page_size, q=_query(request, 'q'),
+            )
+        return Response(payload)
+
+    @action(detail=False, methods=['post'])
+    def preview(self, request):
+        data = self._data(request)
+        create_missing = helpers.as_bool(data.get('create_missing'))
+        return Response(self._build_plan(request, create_missing=create_missing))
+
+    @action(detail=False, methods=['get'])
+    def report(self, request):
+        plan = self._build_plan(request, create_missing=False)
+        items = plan.get('items') or []
+        return Response({
+            'summary': plan.get('summary') or {},
+            'conflicts': [item for item in items if item.get('action') == 'conflict'],
+            'unmatched': [item for item in items if item.get('action') == 'unmatched'],
+            'orphans': plan.get('orphans') or [],
+            'orphan_total': plan.get('orphan_total') or 0,
+            'truncated': plan.get('truncated') or False,
+            'limit': plan.get('limit') or 0,
+        })
+
+    @action(detail=False, methods=['post'], url_path='import')
+    def import_plan(self, request):
+        data = self._data(request)
+        if not helpers.as_bool(data.get('confirmed')):
+            raise ValidationError('执行导入需要 confirmed=true')
+        create_missing = helpers.as_bool(data.get('create_missing'))
+        plan = self._build_plan(request, create_missing=create_missing)
+        with engine_connection() as conn:
+            result = _run(
+                cmdb_mapping_service.apply_plan, conn, plan,
+                created_by=request.user.username, create_missing=create_missing,
+            )
+        mirror_event(
+            request, action='netops.cmdb.mapping.import',
+            title='导入 CMDB 台账映射',
+            summary=(
+                f"成功 {result['summary']['applied']} 条，"
+                f"失败 {result['summary']['failed']} 条"
+            ),
+            resource_type='cmdb_device_mapping',
+        )
+        return Response({**result, 'preview': plan.get('summary') or {}})
+
+    def destroy(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = _run(cmdb_mapping_service.delete_mapping, conn, pk)
+        mirror_event(
+            request, action='netops.cmdb.mapping.unmap',
+            title='解除 CMDB 台账映射',
+            resource_type='cmdb_device_mapping', resource_id=str(pk),
+        )
+        del payload
+        return Response(status=status.HTTP_204_NO_CONTENT)

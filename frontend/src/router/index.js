@@ -566,6 +566,12 @@ const routes = [
         meta: { title: 'ODF 光配', icon: 'Cpu', permission: 'netops.cmdb.view' },
       },
       {
+        path: 'netops/cmdb/mapping',
+        name: 'NetopsCmdbMapping',
+        component: () => import('@/views/netops/NetopsCmdbMapping.vue'),
+        meta: { title: 'CMDB 台账映射', icon: 'Connection', permission: 'netops.cmdb.view' },
+      },
+      {
         path: 'netops/ipam',
         name: 'NetopsIpam',
         component: () => import('@/views/netops/NetopsIpam.vue'),

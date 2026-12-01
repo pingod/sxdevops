@@ -310,6 +310,13 @@ export const getRouteCache = (params = {}) => request.get('/netops/ip-locator/ro
 export const getBgpRoutes = (params = {}) => request.get('/netops/ip-locator/bgp-routes/', { params })
 export const getRoutingNeighbors = (params = {}) => request.get('/netops/ip-locator/routing-neighbors/', { params })
 
+// Wave 4：CMDB 台账与网络设备映射
+export const listCmdbDeviceMappings = (params = {}) => request.get('/netops/cmdb-mappings/', { params })
+export const previewCmdbDeviceMappings = (data) => request.post('/netops/cmdb-mappings/preview/', data)
+export const getCmdbMappingReport = (params = {}) => request.get('/netops/cmdb-mappings/report/', { params })
+export const importCmdbDeviceMappings = (data) => request.post('/netops/cmdb-mappings/import/', data)
+export const deleteCmdbDeviceMapping = (id) => request.delete(`/netops/cmdb-mappings/${id}/`)
+
 export const listCmdbDeviceTypes = (params = {}) => request.get('/netops/cmdb-device-types/', { params })
 export const createCmdbDeviceType = (data) => request.post('/netops/cmdb-device-types/', data)
 export const updateCmdbDeviceType = (id, data) => request.put(`/netops/cmdb-device-types/${id}/`, data)
