@@ -355,6 +355,11 @@ export const listLibrenmsNativeDevices = (id, params = {}) => request.get(`/neto
 export const listLibrenmsBindings = (params = {}) => request.get('/netops/platforms/librenms/bindings/', { params })
 export const upsertLibrenmsBinding = (data) => request.post('/netops/platforms/librenms/bindings/upsert/', data)
 export const disableLibrenmsBinding = (data) => request.post('/netops/platforms/librenms/bindings/disable/', data)
+export const listLibrenmsInstanceAlerts = (id, params = {}) => request.get(`/netops/platforms/librenms/instances/${id}/alerts/`, { params })
+export const syncLibrenmsAlerts = (id) => request.post(`/netops/platforms/librenms/instances/${id}/alerts/sync/`)
+export const listLibrenmsRules = (params = {}) => request.get('/netops/platforms/librenms/rules/', { params })
+export const getLibrenmsRulesStatus = () => request.get('/netops/platforms/librenms/rules/status/')
+export const syncLibrenmsRules = () => request.post('/netops/platforms/librenms/rules/sync/')
 
 export const getStorageStatus = () => request.get('/netops/storage/status/')
 export const listStorageObjects = (params = {}) => request.get('/netops/storage/objects/', { params })

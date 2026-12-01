@@ -14,6 +14,7 @@ from netops.platforms.urls import router
 from netops.platforms.views import (
     LibreNMSBindingViewSet,
     LibreNMSInstanceViewSet,
+    LibreNMSRuleViewSet,
     PlatformProfileViewSet,
     PlatformRegistryViewSet,
     PlatformReleaseViewSet,
@@ -30,6 +31,7 @@ class PlatformRouteTests(SimpleTestCase):
                 'platforms/profiles',
                 'platforms/releases',
                 'platforms/librenms/instances',
+                'platforms/librenms/rules',
                 'platforms/librenms/bindings',
             },
         )
@@ -77,6 +79,26 @@ class PlatformRouteTests(SimpleTestCase):
         self.assertEqual(
             reverse('netops-librenms-instance-devices', args=['lnms-1']),
             '/api/netops/platforms/librenms/instances/lnms-1/devices/',
+        )
+        self.assertEqual(
+            reverse('netops-librenms-instance-alerts', args=['lnms-1']),
+            '/api/netops/platforms/librenms/instances/lnms-1/alerts/',
+        )
+        self.assertEqual(
+            reverse('netops-librenms-instance-sync-alerts', args=['lnms-1']),
+            '/api/netops/platforms/librenms/instances/lnms-1/alerts/sync/',
+        )
+        self.assertEqual(
+            reverse('netops-librenms-rules-list'),
+            '/api/netops/platforms/librenms/rules/',
+        )
+        self.assertEqual(
+            reverse('netops-librenms-rules-status'),
+            '/api/netops/platforms/librenms/rules/status/',
+        )
+        self.assertEqual(
+            reverse('netops-librenms-rules-sync'),
+            '/api/netops/platforms/librenms/rules/sync/',
         )
         self.assertEqual(
             reverse('netops-librenms-binding-list'),
@@ -322,6 +344,77 @@ class LibreNMSPayloadTests(SimpleTestCase):
             LibreNMSBindingViewSet.rbac_permissions['list'],
             'netops.platform.view',
         )
+        self.assertEqual(LibreNMSRuleViewSet.netops_module, 'platforms')
+        self.assertEqual(
+            LibreNMSRuleViewSet.rbac_permissions['status'],
+            'netops.platform.view',
+        )
+        self.assertEqual(
+            LibreNMSRuleViewSet.rbac_permissions['sync'],
+            'netops.platform.manage',
+        )
+        self.assertEqual(
+            LibreNMSInstanceViewSet.rbac_permissions['alerts'],
+            'netops.platform.view',
+        )
+        self.assertEqual(
+            LibreNMSInstanceViewSet.rbac_permissions['sync_alerts'],
+            'netops.platform.manage',
+        )
+
+
+class LibreNMSAlertMappingTests(SimpleTestCase):
+    def test_rule_status_filter_rejects_unknown_value(self):
+        with self.assertRaisesMessage(ValueError, '规则状态无效'):
+            librenms.list_rules(status='paused')
+
+    def test_alert_severity_maps_librenms_levels(self):
+        self.assertEqual(librenms._alert_severity({'severity': 'critical'}), 'critical')
+        self.assertEqual(librenms._alert_severity({'severity': 'Major'}), 'major')
+        self.assertEqual(librenms._alert_severity({'severity': 'minor'}), 'warning')
+        self.assertEqual(librenms._alert_severity({'severity': 'ok'}), 'info')
+        self.assertEqual(librenms._alert_severity({'severity': 'unknown'}), 'major')
+        self.assertEqual(librenms._alert_severity({}), 'major')
+
+    def test_alert_severity_accepts_numeric_forms(self):
+        self.assertEqual(librenms._alert_severity({'severity': 2}), 'critical')
+        self.assertEqual(librenms._alert_severity({'severity': '1'}), 'warning')
+        self.assertEqual(librenms._alert_severity({'severity': '0'}), 'info')
+
+    def test_alert_id_is_deterministic_and_instance_scoped(self):
+        first = librenms._alert_id('lnms-1', '42')
+        self.assertEqual(first, librenms._alert_id('lnms-1', 42))
+        self.assertNotEqual(first, librenms._alert_id('lnms-2', '42'))
+        self.assertTrue(first.startswith('alert-lnms-'))
+
+    def test_alert_title_prefers_nested_rule_name(self):
+        self.assertEqual(
+            librenms._alert_title({'rule': {'name': '接口中断'}}),
+            '接口中断',
+        )
+        self.assertEqual(
+            librenms._alert_title({'name': 'CPU 高'}),
+            'CPU 高',
+        )
+        self.assertEqual(librenms._alert_title({}), 'LibreNMS alert')
+
+    def test_alert_timestamp_normalizes_to_utc(self):
+        self.assertEqual(
+            librenms._alert_timestamp({'timestamp': '2026-01-02T03:04:05Z'}),
+            '2026-01-02T03:04:05+00:00',
+        )
+        self.assertEqual(
+            librenms._alert_timestamp({'timestamp': '2026-01-02T03:04:05+08:00'}),
+            '2026-01-01T19:04:05+00:00',
+        )
+
+    def test_native_device_id_reads_nested_device(self):
+        self.assertEqual(
+            librenms._native_device_id({'device': {'device_id': 7}}),
+            '7',
+        )
+        self.assertEqual(librenms._native_device_id({'device_id': '9'}), '9')
+        self.assertEqual(librenms._native_device_id({}), '')
 
 
 class PlatformIdentificationPayloadTests(SimpleTestCase):

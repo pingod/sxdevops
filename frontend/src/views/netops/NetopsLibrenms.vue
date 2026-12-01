@@ -75,14 +75,17 @@
             <el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '启用' : '停用' }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column v-if="canManage" label="操作" width="240" fixed="right">
+        <el-table-column label="操作" width="300" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" :loading="instances.checkingId === row.id" @click="checkHealth(row)">健康检查</el-button>
             <el-button link type="primary" size="small" @click="viewNativeDevices(row)">设备</el-button>
-            <el-button link type="primary" size="small" @click="openInstanceDialog(row)">编辑</el-button>
-            <el-button link :type="row.enabled ? 'warning' : 'success'" size="small" @click="toggleInstance(row)">
-              {{ row.enabled ? '停用' : '启用' }}
-            </el-button>
+            <el-button link type="primary" size="small" @click="openAlertsDrawer(row)">告警</el-button>
+            <template v-if="canManage">
+              <el-button link type="primary" size="small" @click="openInstanceDialog(row)">编辑</el-button>
+              <el-button link :type="row.enabled ? 'warning' : 'success'" size="small" @click="toggleInstance(row)">
+                {{ row.enabled ? '停用' : '启用' }}
+              </el-button>
+            </template>
           </template>
         </el-table-column>
       </el-table>
@@ -140,6 +143,58 @@
           </template>
         </el-table-column>
       </el-table>
+    </div>
+
+    <div class="workbench-card release-content-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
+          <span class="toolbar-title">设备识别规则</span>
+          <span class="toolbar-desc">{{ rulesSummary }}</span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-input
+            v-model="rules.search"
+            size="small"
+            clearable
+            placeholder="搜索 OS / 平台 / 厂商"
+            style="width: 200px"
+            @change="applyRulesFilters"
+          />
+          <el-select v-model="rules.status" size="small" style="width: 120px" @change="applyRulesFilters">
+            <el-option label="全部状态" value="" />
+            <el-option label="生效" value="active" />
+            <el-option label="仅识别" value="identity_only" />
+            <el-option label="停用" value="inactive" />
+          </el-select>
+          <el-button :loading="rules.loading" @click="loadRules">刷新</el-button>
+          <el-button v-if="canManage" type="primary" :loading="rules.syncing" @click="syncRules">同步规则</el-button>
+        </div>
+      </div>
+
+      <el-table v-loading="rules.loading" :data="rules.items" stripe size="small" empty-text="尚未同步识别规则">
+        <el-table-column prop="os_key" label="OS Key" min-width="150" />
+        <el-table-column prop="platform" label="平台" min-width="140" />
+        <el-table-column prop="display_name" label="名称" min-width="160" />
+        <el-table-column prop="vendor" label="厂商" width="120" />
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="ruleStatusType(row.rule_status)">{{ ruleStatusLabel(row.rule_status) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="source_path" label="来源" min-width="200" show-overflow-tooltip />
+        <el-table-column label="生成时间" min-width="150">
+          <template #default="{ row }">{{ formatTime(row.generated_at) }}</template>
+        </el-table-column>
+      </el-table>
+      <el-pagination
+        v-model:current-page="rules.page"
+        v-model:page-size="rules.page_size"
+        :total="rules.total"
+        :page-sizes="[20, 50, 100]"
+        layout="total, sizes, prev, pager, next"
+        @current-change="loadRules"
+        @size-change="applyRulesFilters"
+      />
     </div>
 
     <el-dialog v-model="instanceDialog.visible" :title="instanceDialog.id ? '编辑 LibreNMS 实例' : '新建 LibreNMS 实例'" width="560px">
@@ -229,6 +284,67 @@
         </el-table>
       </div>
     </el-drawer>
+
+    <el-drawer v-model="alertDrawer.visible" :title="`LibreNMS 告警 · ${alertDrawer.instanceName}`" size="62%">
+      <div v-loading="alertDrawer.loading">
+        <div class="section-toolbar">
+          <div class="toolbar-head">
+            <span class="toolbar-title">告警归集</span>
+            <span class="toolbar-desc">{{ alertSummary }}</span>
+          </div>
+          <div class="workbench-card-actions">
+            <el-select v-model="alertDrawer.status" size="small" style="width: 120px" @change="applyAlertFilters">
+              <el-option label="全部状态" value="" />
+              <el-option label="未恢复" value="open" />
+              <el-option label="已恢复" value="resolved" />
+            </el-select>
+            <el-button size="small" :loading="alertDrawer.loading" @click="loadAlerts">刷新</el-button>
+            <el-button
+              v-if="canManage"
+              type="primary"
+              size="small"
+              :loading="alertDrawer.syncing"
+              :disabled="!alertDrawer.instanceEnabled"
+              @click="syncAlerts"
+            >同步告警</el-button>
+          </div>
+        </div>
+        <el-table :data="alertDrawer.items" size="small" stripe empty-text="尚未同步告警">
+          <el-table-column label="级别" width="90">
+            <template #default="{ row }">
+              <el-tag size="small" :type="severityTagType(row.severity)">{{ row.severity }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="title" label="规则" min-width="180" show-overflow-tooltip />
+          <el-table-column prop="message" label="内容" min-width="240" show-overflow-tooltip />
+          <el-table-column prop="device_id" label="网络设备" min-width="150">
+            <template #default="{ row }">{{ row.device_id || '未绑定' }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="90">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.resolved_at ? 'info' : 'danger'">
+                {{ row.resolved_at ? '已恢复' : '未恢复' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="发生时间" min-width="160">
+            <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+          </el-table-column>
+          <el-table-column label="恢复时间" min-width="160">
+            <template #default="{ row }">{{ row.resolved_at ? formatTime(row.resolved_at) : '-' }}</template>
+          </el-table-column>
+        </el-table>
+        <el-pagination
+          v-model:current-page="alertDrawer.page"
+          v-model:page-size="alertDrawer.page_size"
+          :total="alertDrawer.total"
+          :page-sizes="[20, 50, 100]"
+          layout="total, sizes, prev, pager, next"
+          @current-change="loadAlerts"
+          @size-change="applyAlertFilters"
+        />
+      </div>
+    </el-drawer>
   </div>
 </template>
 
@@ -240,11 +356,16 @@ import {
   checkLibrenmsHealth,
   createLibrenmsInstance,
   disableLibrenmsBinding,
+  getLibrenmsRulesStatus,
   listCredentials,
   listDevices,
   listLibrenmsBindings,
+  listLibrenmsInstanceAlerts,
   listLibrenmsInstances,
   listLibrenmsNativeDevices,
+  listLibrenmsRules,
+  syncLibrenmsAlerts,
+  syncLibrenmsRules,
   updateLibrenmsInstance,
   upsertLibrenmsBinding,
 } from '@/api/modules/netops'
@@ -283,6 +404,50 @@ const bindingDialog = reactive({
   desiredState: 'enabled',
 })
 const nativeDrawer = reactive({ visible: false, loading: false, instanceName: '', items: [] })
+const rules = reactive({
+  items: [],
+  total: 0,
+  page: 1,
+  page_size: 20,
+  status: '',
+  search: '',
+  loading: false,
+  syncing: false,
+  summary: {},
+})
+const alertDrawer = reactive({
+  visible: false,
+  loading: false,
+  syncing: false,
+  instanceId: '',
+  instanceName: '',
+  instanceEnabled: false,
+  items: [],
+  total: 0,
+  page: 1,
+  page_size: 20,
+  status: '',
+  summary: {},
+})
+const rulesSummary = computed(() => {
+  const summary = rules.summary
+  if (!summary.total) return '来自内置 LibreNMS 规则源（os_detection / os_discovery），同步后用于设备平台识别。'
+  const commit = String(summary.source_commit || '').slice(0, 8)
+  return `共 ${summary.total} 条 · 生效 ${summary.active || 0} · 仅识别 ${summary.identity_only || 0} · 停用 ${summary.inactive || 0} · 厂商 ${summary.vendors || 0}${commit ? ` · 源提交 ${commit}` : ''}`
+})
+const alertSummary = computed(() => {
+  if (!alertDrawer.summary.active && !alertDrawer.summary.synced_at) {
+    return '同步活跃告警到告警中心；源端清除后自动标记恢复。'
+  }
+  const parts = [
+    `活动 ${alertDrawer.summary.active || 0}`,
+    `新增 ${alertDrawer.summary.created || 0}`,
+    `更新 ${alertDrawer.summary.updated || 0}`,
+    `恢复 ${alertDrawer.summary.resolved || 0}`,
+  ]
+  if (alertDrawer.summary.synced_at) parts.push(`同步于 ${formatTime(alertDrawer.summary.synced_at)}`)
+  return parts.join(' · ')
+})
 
 function formatTime(value) {
   if (!value) return '-'
@@ -300,6 +465,17 @@ function healthTagType(value) {
 }
 function syncLabel(value) {
   return { pending: '待同步', synced: '已同步', failed: '失败', disabled: '已停用' }[value] || value || '-'
+}
+function ruleStatusLabel(value) {
+  return { active: '生效', identity_only: '仅识别', inactive: '停用' }[value] || value || '-'
+}
+function ruleStatusType(value) {
+  if (value === 'active') return 'success'
+  if (value === 'identity_only') return 'warning'
+  return 'info'
+}
+function severityTagType(value) {
+  return { critical: 'danger', major: 'danger', warning: 'warning', info: 'info' }[value] || 'info'
 }
 
 async function loadInstances() {
@@ -323,6 +499,107 @@ async function loadBindings() {
     bindings.items = []
   } finally {
     bindings.loading = false
+  }
+}
+
+async function loadRules() {
+  rules.loading = true
+  try {
+    const [data, summary] = await Promise.all([
+      listLibrenmsRules({
+        page: rules.page,
+        page_size: rules.page_size,
+        status: rules.status,
+        search: rules.search.trim(),
+      }),
+      getLibrenmsRulesStatus(),
+    ])
+    rules.items = Array.isArray(data?.items) ? data.items : []
+    rules.total = Number(data?.total || 0)
+    rules.summary = summary || {}
+  } catch (error) {
+    rules.items = []
+    rules.total = 0
+  } finally {
+    rules.loading = false
+  }
+}
+
+function applyRulesFilters() {
+  rules.page = 1
+  loadRules()
+}
+
+async function syncRules() {
+  rules.syncing = true
+  try {
+    const result = await syncLibrenmsRules()
+    ElMessage.success(`已导入 ${result?.imported || 0} 条识别规则`)
+    rules.page = 1
+    await loadRules()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    rules.syncing = false
+  }
+}
+
+async function loadAlerts() {
+  if (!alertDrawer.instanceId) return
+  alertDrawer.loading = true
+  try {
+    const data = await listLibrenmsInstanceAlerts(alertDrawer.instanceId, {
+      page: alertDrawer.page,
+      page_size: alertDrawer.page_size,
+      status: alertDrawer.status,
+    })
+    alertDrawer.items = Array.isArray(data?.items) ? data.items : []
+    alertDrawer.total = Number(data?.total || 0)
+  } catch (error) {
+    alertDrawer.items = []
+    alertDrawer.total = 0
+  } finally {
+    alertDrawer.loading = false
+  }
+}
+
+function applyAlertFilters() {
+  alertDrawer.page = 1
+  loadAlerts()
+}
+
+function openAlertsDrawer(row) {
+  Object.assign(alertDrawer, {
+    visible: true,
+    loading: false,
+    syncing: false,
+    instanceId: row.id,
+    instanceName: row.display_name,
+    instanceEnabled: Boolean(row.enabled),
+    items: [],
+    total: 0,
+    page: 1,
+    status: '',
+    summary: {},
+  })
+  loadAlerts()
+}
+
+async function syncAlerts() {
+  if (!alertDrawer.instanceId) return
+  alertDrawer.syncing = true
+  try {
+    const result = await syncLibrenmsAlerts(alertDrawer.instanceId)
+    alertDrawer.summary = result || {}
+    ElMessage.success(
+      `告警同步完成：活动 ${result?.active || 0}，新增 ${result?.created || 0}，恢复 ${result?.resolved || 0}`,
+    )
+    alertDrawer.page = 1
+    await loadAlerts()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    alertDrawer.syncing = false
   }
 }
 
@@ -491,6 +768,7 @@ async function disableBinding(row) {
 
 onMounted(async () => {
   await loadAll()
+  loadRules()
   loadOptions()
 })
 </script>

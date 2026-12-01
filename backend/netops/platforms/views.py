@@ -390,6 +390,8 @@ class LibreNMSInstanceViewSet(NetopsServiceViewSet):
         'list': 'netops.platform.view',
         'retrieve': 'netops.platform.view',
         'devices': 'netops.platform.view',
+        'alerts': 'netops.platform.view',
+        'sync_alerts': 'netops.platform.manage',
         'health': 'netops.platform.manage',
         'create': 'netops.platform.manage',
         'update': 'netops.platform.manage',
@@ -450,6 +452,32 @@ class LibreNMSInstanceViewSet(NetopsServiceViewSet):
             _run(librenms.list_native_devices, pk, request.query_params)
         )
 
+    @action(detail=True, methods=['get'])
+    def alerts(self, request, pk=None):
+        return Response(
+            _run(
+                librenms.list_instance_alerts,
+                pk,
+                page=request.query_params.get('page') or 1,
+                page_size=request.query_params.get('page_size') or 20,
+                status=request.query_params.get('status') or '',
+            )
+        )
+
+    @action(detail=True, methods=['post'], url_path='alerts/sync')
+    def sync_alerts(self, request, pk=None):
+        payload = _run(librenms.sync_alerts, pk, self.netops_user())
+        mirror_event(
+            request=request,
+            action='librenms.alerts.sync',
+            title=f'同步 LibreNMS 告警 {_summary_text(payload, "display_name", "instance_id")}',
+            summary=f'活动 {payload.get("active", 0)}，新增 {payload.get("created", 0)}，恢复 {payload.get("resolved", 0)}',
+            resource_type='netops_librenms_instance',
+            resource_id=str(pk or ''),
+            resource_name=_summary_text(payload, 'display_name'),
+        )
+        return Response(payload)
+
 
 class LibreNMSBindingViewSet(NetopsServiceViewSet):
     """LibreNMS 设备绑定。"""
@@ -494,5 +522,44 @@ class LibreNMSBindingViewSet(NetopsServiceViewSet):
             title=f'停用 LibreNMS 绑定 {device_id}',
             resource_type='netops_librenms_binding',
             resource_id=device_id,
+        )
+        return Response(payload)
+
+class LibreNMSRuleViewSet(NetopsServiceViewSet):
+    """LibreNMS 设备识别规则同步与查询。"""
+
+    netops_module = 'platforms'
+    rbac_permissions = {
+        'list': 'netops.platform.view',
+        'status': 'netops.platform.view',
+        'sync': 'netops.platform.manage',
+    }
+
+    def list(self, request):
+        return Response(
+            _run(
+                librenms.list_rules,
+                page=request.query_params.get('page') or 1,
+                page_size=request.query_params.get('page_size') or 20,
+                search=request.query_params.get('search') or request.query_params.get('q') or '',
+                status=request.query_params.get('status') or '',
+                vendor=request.query_params.get('vendor') or '',
+            )
+        )
+
+    @action(detail=False, methods=['get'])
+    def status(self, request):
+        return Response(_run(librenms.rules_status))
+
+    @action(detail=False, methods=['post'])
+    def sync(self, request):
+        payload = _run(librenms.sync_rules)
+        mirror_event(
+            request=request,
+            action='librenms.rules.sync',
+            title='同步 LibreNMS 设备识别规则',
+            summary=f'导入 {payload.get("imported", 0)} 条，提交 {payload.get("source_commit", "")}',
+            resource_type='netops_librenms_rules',
+            resource_id=str(payload.get('source_commit') or ''),
         )
         return Response(payload)

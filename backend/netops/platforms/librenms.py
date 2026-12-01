@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import uuid
 from datetime import datetime, timezone
 
@@ -446,3 +447,326 @@ def disable_binding(device_id):
             raise LookupError('LibreNMS 设备绑定不存在')
         conn.commit()
     return {'device_id': device_id, 'desired_state': 'disabled'}
+
+# ──────────────────────────────────────────────
+# 规则同步与告警归集
+# ──────────────────────────────────────────────
+
+RULE_STATUSES = {'active', 'identity_only', 'inactive'}
+_ALERT_SEVERITY_MAP = {
+    'critical': 'critical',
+    'major': 'major',
+    'warning': 'warning',
+    'minor': 'warning',
+    'info': 'info',
+    'ok': 'info',
+    'unknown': 'major',
+    '': 'major',
+}
+
+
+def _alert_id(instance_id, native_alert_id):
+    digest = hashlib.sha1(
+        f'{instance_id}:{native_alert_id}'.encode('utf-8')
+    ).hexdigest()[:24]
+    return f'alert-lnms-{digest}'
+
+
+def _alert_source(instance_id):
+    return f'librenms:{instance_id}'
+
+
+def _alert_severity(row):
+    value = str(row.get('severity') or '').strip().casefold()
+    if value.isdigit():
+        value = {'0': 'ok', '1': 'warning', '2': 'critical'}.get(value, '')
+    return _ALERT_SEVERITY_MAP.get(value, 'major')
+
+
+def _alert_title(row):
+    rule = row.get('rule')
+    if isinstance(rule, dict):
+        name = rule.get('name') or rule.get('display') or ''
+    else:
+        name = row.get('name') or rule or ''
+    return str(name or 'LibreNMS alert')[:200]
+
+
+def _alert_message(row):
+    message = row.get('message') or row.get('alerted')
+    if isinstance(message, dict):
+        message = message.get('message') or message.get('msg') or ''
+    return str(message or _alert_title(row))[:2000]
+
+
+def _alert_timestamp(row):
+    raw = str(row.get('timestamp') or row.get('open') or '').strip()
+    if not raw or raw == '-':
+        return _now()
+    try:
+        moment = datetime.fromisoformat(raw.replace('Z', '+00:00'))
+    except ValueError:
+        return _now()
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def _native_device_id(row):
+    device = row.get('device')
+    if isinstance(device, dict):
+        value = device.get('device_id') or device.get('id')
+        if value not in (None, ''):
+            return str(value)
+    value = row.get('device_id')
+    return '' if value in (None, '') else str(value)
+
+
+def list_rules(*, page=1, page_size=20, search='', status='', vendor=''):
+    page = max(1, int(page or 1))
+    page_size = max(1, min(int(page_size or 20), 200))
+    status = str(status or '').strip()
+    if status and status not in RULE_STATUSES:
+        raise ValueError('规则状态无效')
+    clauses = []
+    params = []
+    keyword = str(search or '').strip().lower()
+    if keyword:
+        clauses.append(
+            "(LOWER(os_key) LIKE ? OR LOWER(platform) LIKE ? OR "
+            "LOWER(display_name) LIKE ? OR LOWER(vendor) LIKE ?)"
+        )
+        params.extend([f'%{keyword}%'] * 4)
+    if status:
+        clauses.append('rule_status = ?')
+        params.append(status)
+    vendor_name = str(vendor or '').strip()
+    if vendor_name:
+        clauses.append('vendor = ?')
+        params.append(vendor_name)
+    where = ' AND '.join(clauses) if clauses else '1 = 1'
+    with engine_connection() as conn:
+        total = conn.execute(
+            f'SELECT COUNT(*) AS total FROM snmp_librenms_rules WHERE {where}',
+            tuple(params),
+        ).fetchone()['total']
+        rows = conn.execute(
+            f"""SELECT id, os_key, vendor, platform, display_name, source_path,
+                       source_commit, rule_status, generated_at, updated_at
+                  FROM snmp_librenms_rules
+                 WHERE {where}
+                 ORDER BY vendor, platform, os_key
+                 LIMIT ? OFFSET ?""",
+            tuple([*params, page_size, (page - 1) * page_size]),
+        ).fetchall()
+    return {
+        'items': [dict(row) for row in rows],
+        'total': int(total or 0),
+        'page': page,
+        'page_size': page_size,
+        'total_pages': max(1, (int(total or 0) + page_size - 1) // page_size),
+    }
+
+
+def rules_status():
+    with engine_connection() as conn:
+        row = conn.execute(
+            """SELECT COUNT(*) AS total,
+                      COUNT(*) FILTER (WHERE rule_status = 'active') AS active,
+                      COUNT(*) FILTER (WHERE rule_status = 'identity_only') AS identity_only,
+                      COUNT(*) FILTER (WHERE rule_status = 'inactive') AS inactive,
+                      COUNT(DISTINCT vendor) AS vendors,
+                      MAX(generated_at) AS generated_at
+                 FROM snmp_librenms_rules"""
+        ).fetchone()
+        latest = conn.execute(
+            """SELECT source_commit FROM snmp_librenms_rules
+                ORDER BY generated_at DESC LIMIT 1"""
+        ).fetchone()
+    data = dict(row) if row else {}
+    latest_data = dict(latest) if latest else {}
+    return {
+        'total': int(data.get('total') or 0),
+        'active': int(data.get('active') or 0),
+        'identity_only': int(data.get('identity_only') or 0),
+        'inactive': int(data.get('inactive') or 0),
+        'vendors': int(data.get('vendors') or 0),
+        'generated_at': data.get('generated_at') or '',
+        'source_commit': str(latest_data.get('source_commit') or ''),
+    }
+
+
+def sync_rules():
+    from netops.engine.services.librenms_rule_service import (
+        source_root,
+        sync_rules_from_repository,
+    )
+
+    root = source_root()
+    if not (root / 'resources' / 'definitions' / 'os_detection').is_dir():
+        raise ValueError(
+            '未找到 LibreNMS 规则源，请确认镜像包含 resources/definitions 或设置 LIBRENMS_REPO_PATH'
+        )
+    result = sync_rules_from_repository()
+    imported = int(result.get('imported') or 0)
+    if not imported:
+        raise ValueError('LibreNMS 规则源未包含可导入的定义')
+    return {
+        'imported': imported,
+        'candidates': int(result.get('candidates') or 0),
+        'diagnostics': int(result.get('diagnostics') or 0),
+        'source_commit': str(result.get('source_commit') or ''),
+        'compatibility': result.get('compatibility') or {},
+    }
+
+
+def list_instance_alerts(instance_id, *, page=1, page_size=20, status=''):
+    page = max(1, int(page or 1))
+    page_size = max(1, min(int(page_size or 20), 200))
+    source = _alert_source(instance_id)
+    clauses = ['source = ?']
+    params = [source]
+    status = str(status or '').strip()
+    if status == 'open':
+        clauses.append("COALESCE(resolved_at, '') = ''")
+    elif status == 'resolved':
+        clauses.append("COALESCE(resolved_at, '') <> ''")
+    elif status:
+        raise ValueError('告警状态筛选无效')
+    where = ' AND '.join(clauses)
+    with engine_connection() as conn:
+        total = conn.execute(
+            f'SELECT COUNT(*) AS total FROM alert_events WHERE {where}', tuple(params)
+        ).fetchone()['total']
+        rows = conn.execute(
+            f"""SELECT id, dedupe_key, source, severity, title, message, device_id,
+                       created_at, resolved_at, workflow_status, updated_at
+                  FROM alert_events
+                 WHERE {where}
+                 ORDER BY created_at DESC
+                 LIMIT ? OFFSET ?""",
+            tuple([*params, page_size, (page - 1) * page_size]),
+        ).fetchall()
+    return {
+        'items': [dict(row) for row in rows],
+        'total': int(total or 0),
+        'page': page,
+        'page_size': page_size,
+        'total_pages': max(1, (int(total or 0) + page_size - 1) // page_size),
+    }
+
+
+def sync_alerts(instance_id, user=None):
+    """把 LibreNMS 活动告警归集到告警中心，并在源端清除时标记恢复。"""
+    with engine_connection() as conn:
+        instance = _require_instance(conn, instance_id)
+        if not instance.get('enabled'):
+            raise ValueError('LibreNMS 实例未启用，不能同步告警')
+        token = _instance_token(conn, instance)
+        binding_rows = conn.execute(
+            'SELECT device_id, librenms_device_id FROM librenms_device_bindings '
+            'WHERE instance_id = ?',
+            (instance_id,),
+        ).fetchall()
+        bindings = {
+            str(dict(row).get('librenms_device_id') or ''): str(dict(row).get('device_id') or '')
+            for row in binding_rows
+        }
+        base_url = str(instance.get('base_url') or '')
+        display_name = str(instance.get('display_name') or instance_id)
+
+    runtime = _runtime()
+
+    async def fetch():
+        async with runtime.LibreNMSRuntimeClient(base_url, token) as client:
+            return await client.get_alerts(state=1)
+
+    try:
+        alerts = async_to_sync(fetch)()
+    except runtime.LibreNMSAPIError as exc:
+        raise LibreNMSUnavailable(
+            f'LibreNMS 告警同步失败：{getattr(exc, "code", "api_error")}'
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 - 统一转换为不可用
+        raise LibreNMSUnavailable('LibreNMS 实例不可达') from exc
+
+    now = _now()
+    source = _alert_source(instance_id)
+    seen_ids = []
+    created = updated = 0
+    with engine_connection() as conn:
+        for row in alerts:
+            native_id = row.get('id')
+            if native_id in (None, ''):
+                continue
+            native_alert = str(native_id)
+            seen_ids.append(_alert_id(instance_id, native_alert))
+            device_id = bindings.get(_native_device_id(row)) or ''
+            payload = (
+                _alert_severity(row),
+                _alert_title(row),
+                _alert_message(row),
+                device_id,
+                now,
+            )
+            existing = conn.execute(
+                'SELECT id, resolved_at FROM alert_events WHERE id = ?',
+                (seen_ids[-1],),
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    """INSERT INTO alert_events
+                       (id, dedupe_key, source, severity, title, message, device_id,
+                        created_at, workflow_status, updated_at, resolved_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, NULL)""",
+                    (
+                        seen_ids[-1],
+                        f'{source}:{native_alert}',
+                        source,
+                        *payload,
+                        _alert_timestamp(row),
+                    ),
+                )
+                created += 1
+            else:
+                was_resolved = bool(dict(existing).get('resolved_at'))
+                conn.execute(
+                    """UPDATE alert_events
+                          SET severity = ?, title = ?, message = ?, device_id = ?,
+                              updated_at = ?,
+                              resolved_at = NULL,
+                              workflow_status = CASE
+                                  WHEN COALESCE(resolved_at, '') <> '' THEN 'open'
+                                  ELSE workflow_status
+                              END
+                        WHERE id = ?""",
+                    (*payload, seen_ids[-1]),
+                )
+                if was_resolved:
+                    created += 1
+                else:
+                    updated += 1
+
+        placeholders = ','.join('?' for _ in seen_ids)
+        stale_clause = "COALESCE(resolved_at, '') = ''"
+        params = [now, source]
+        if seen_ids:
+            stale_clause += f' AND id NOT IN ({placeholders})'
+            params.extend(seen_ids)
+        resolved = conn.execute(
+            f"""UPDATE alert_events
+                   SET resolved_at = ?, resolve_type = 'source_cleared', updated_at = ?
+                 WHERE {stale_clause} AND source = ?""",
+            (now, now, *params[1:]),
+        ).rowcount
+        conn.commit()
+
+    return {
+        'instance_id': instance_id,
+        'display_name': display_name,
+        'active': len(alerts),
+        'created': created,
+        'updated': updated,
+        'resolved': int(resolved or 0),
+        'synced_at': now,
+    }

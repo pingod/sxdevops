@@ -540,6 +540,27 @@ class LibreNMSRuntimeClient:
             for row in rows[:max(0, int(max_rows))]
         ]
 
+    async def get_alerts(self, *, state: int = 1, max_rows: int = 1000) -> list[dict[str, Any]]:
+        """Read LibreNMS alert rows with a bounded, allowlisted projection."""
+        try:
+            selected_state = int(state)
+        except (TypeError, ValueError):
+            raise LibreNMSAPIError("invalid_alert_state") from None
+        if selected_state not in {0, 1, 2}:
+            raise LibreNMSAPIError("invalid_alert_state")
+        payload = await self._get_json(
+            "/api/v0/alerts", params={"state": selected_state}
+        )
+        rows = _records(payload, "alerts")
+        safe_fields = (
+            "id", "device_id", "rule_id", "state", "severity", "timestamp",
+            "name", "message", "rule", "device", "alerted", "open",
+        )
+        return [
+            {field: row[field] for field in safe_fields if field in row}
+            for row in rows[: max(0, int(max_rows))]
+        ]
+
     async def get_device_ip_addresses(self, native_device_id: str) -> list[dict[str, Any]]:
         """Read the documented IP address list for one native device."""
         device_id = quote(str(native_device_id or "").strip(), safe="")

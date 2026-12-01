@@ -4,6 +4,7 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     LibreNMSBindingViewSet,
     LibreNMSInstanceViewSet,
+    LibreNMSRuleViewSet,
     PlatformProfileViewSet,
     PlatformRegistryViewSet,
     PlatformReleaseViewSet,
@@ -14,6 +15,11 @@ router.register(
     'platforms/librenms/instances',
     LibreNMSInstanceViewSet,
     basename='netops-librenms-instance',
+)
+router.register(
+    'platforms/librenms/rules',
+    LibreNMSRuleViewSet,
+    basename='netops-librenms-rules',
 )
 router.register(
     'platforms/librenms/bindings',
