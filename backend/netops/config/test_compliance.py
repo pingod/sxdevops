@@ -139,6 +139,18 @@ class ComplianceViewTests(SimpleTestCase):
                 },
             )
 
+    def test_put_finding_requires_manage_permission(self):
+        view = ComplianceViewSet()
+        view.action = 'finding'
+        view.request = SimpleNamespace(method='PUT')
+        with mock.patch.object(compliance_views, 'IsAuthenticated') as auth, \
+                mock.patch.object(
+                    compliance_views, 'build_rbac_permission',
+                ) as build:
+            view.get_permissions()
+        auth.assert_called_once()
+        build.assert_called_once_with('netops.config.manage')
+
     def test_findings_passes_filters_and_pagination(self):
         service = mock.MagicMock()
         service.list_findings.return_value = {

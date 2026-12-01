@@ -8,10 +8,12 @@ from __future__ import annotations
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from netops.core.audit import mirror_event
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
+from rbac.permissions import build_rbac_permission
 
 FINDING_STATUSES = ('open', 'in_progress', 'accepted_risk', 'resolved')
 SEVERITIES = ('critical', 'high', 'medium', 'low')
@@ -55,6 +57,18 @@ class ComplianceViewSet(NetopsServiceViewSet):
         'update_finding': 'netops.config.manage',
         'run': 'netops.config.manage',
     }
+
+    def get_permissions(self):
+        # 同一路径 GET 读详情（view），PUT 跟进（manage）。
+        if (
+            getattr(self, 'action', None) == 'finding'
+            and getattr(self.request, 'method', 'GET') == 'PUT'
+        ):
+            return [
+                IsAuthenticated(),
+                build_rbac_permission('netops.config.manage')(),
+            ]
+        return super().get_permissions()
 
     @action(detail=False, methods=['get'])
     def overview(self, request):
