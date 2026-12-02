@@ -460,6 +460,10 @@ export const getMacChanges = (params = {}) => request.get('/netops/ip-locator/ma
 export const getRouteCache = (params = {}) => request.get('/netops/ip-locator/route-cache/', { params })
 export const getBgpRoutes = (params = {}) => request.get('/netops/ip-locator/bgp-routes/', { params })
 export const getRoutingNeighbors = (params = {}) => request.get('/netops/ip-locator/routing-neighbors/', { params })
+export const getDevicePanorama = (deviceId, params = {}) => request.get(
+  `/netops/ipam/device-panorama/${deviceId}/`,
+  { params },
+)
 
 // Wave 4：CMDB 台账与网络设备映射
 export const listCmdbDeviceMappings = (params = {}) => request.get('/netops/cmdb-mappings/', { params })

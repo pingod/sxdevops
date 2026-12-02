@@ -106,12 +106,13 @@
           <template #default="{ row }">{{ credentialName(row.credential_id) }}</template>
         </el-table-column>
         <el-table-column prop="lifecycle_status" label="生命周期" width="110" />
-        <el-table-column label="操作" width="470" fixed="right">
+        <el-table-column label="操作" width="550" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openDetail(row)">详情</el-button>
             <el-button link type="primary" size="small" @click="openConnectivity(row)">连通性</el-button>
             <el-button link type="primary" size="small" @click="openSnmpDiagnostics(row)">SNMP 诊断</el-button>
             <el-button link type="primary" size="small" @click="openOperationalData(row)">运营数据</el-button>
+            <el-button v-if="canViewPanorama" link type="primary" size="small" @click="openPanorama(row)">全息视图</el-button>
             <el-button
               v-if="canManage"
               link
@@ -362,6 +363,8 @@
 
     <NetopsOperationalDataDialog v-model="opDataVisible" :device="opDataDevice" />
 
+    <NetopsDevicePanoramaDialog v-model="panoramaVisible" :device="panoramaDevice" />
+
     <el-dialog v-model="stackImportVisible" title="导入堆叠成员" width="860px" destroy-on-close>
       <el-form label-position="top">
         <el-form-item label="成员数据（CSV，首行可为表头）">
@@ -450,6 +453,7 @@
             <el-button link type="primary" size="small" @click="openConnectivity(detail)">连通性测试</el-button>
             <el-button link type="primary" size="small" @click="openSnmpDiagnostics(detail)">SNMP 诊断</el-button>
             <el-button link type="primary" size="small" @click="openOperationalData(detail)">运营数据</el-button>
+            <el-button v-if="canViewPanorama" link type="primary" size="small" @click="openPanorama(detail)">全息视图</el-button>
           </div>
         </div>
       </div>
@@ -567,12 +571,14 @@ import {
   testDeviceConnectivity,
   updateDevice,
 } from '@/api/modules/netops'
+import NetopsDevicePanoramaDialog from '@/components/netops/NetopsDevicePanoramaDialog.vue'
 import NetopsOperationalDataDialog from '@/components/netops/NetopsOperationalDataDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
 const canManage = computed(() => authStore.hasPermission('netops.device.manage'))
 const canManageTags = computed(() => authStore.hasPermission('netops.tag.manage'))
+const canViewPanorama = computed(() => authStore.hasPermission('netops.locate.view'))
 
 const loading = ref(false)
 const saving = ref(false)
@@ -647,6 +653,9 @@ const connectivityResult = ref(null)
 
 const opDataVisible = ref(false)
 const opDataDevice = ref({})
+
+const panoramaVisible = ref(false)
+const panoramaDevice = ref({})
 
 const snmpDiagVisible = ref(false)
 const snmpDiagDevice = ref({})
@@ -1114,6 +1123,12 @@ function openOperationalData(row) {
   if (!row?.id) return
   opDataDevice.value = row
   opDataVisible.value = true
+}
+
+function openPanorama(row) {
+  if (!row?.id) return
+  panoramaDevice.value = row
+  panoramaVisible.value = true
 }
 
 async function openSnmpDiagnostics(row) {

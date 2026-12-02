@@ -1,10 +1,12 @@
 """Wave 4：网络 CMDB、IPAM、对账与 IP 定位路由。"""
+from django.urls import path
 from rest_framework.routers import DefaultRouter
 
 from .views import (
     AddressSpaceViewSet,
     AddressViewSet,
     CmdbMappingViewSet,
+    DevicePanoramaView,
     DeviceTypeViewSet,
     FhrpGroupViewSet,
     InterfacePrefixViewSet,
@@ -57,4 +59,11 @@ router.register('ipam-inventory', IpInventoryViewSet, basename='netops-ipam-inve
 router.register('reconciliation', ReconciliationViewSet, basename='netops-reconciliation')
 router.register('ip-locator', IpLocatorViewSet, basename='netops-ip-locator')
 
-urlpatterns = router.urls
+urlpatterns = [
+    *router.urls,
+    path(
+        'ipam/device-panorama/<str:device_id>/',
+        DevicePanoramaView.as_view(),
+        name='netops-ipam-device-panorama',
+    ),
+]

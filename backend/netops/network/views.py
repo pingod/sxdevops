@@ -11,12 +11,13 @@ from rest_framework.response import Response
 
 from netops.core.audit import mirror_event
 from netops.core.db import engine_connection
-from netops.core.views import NetopsConflict, NetopsServiceViewSet, translate_engine_exception
+from netops.core.views import NetopsAPIView, NetopsConflict, NetopsServiceViewSet, translate_engine_exception
 
 from . import cmdb_mapping_service
 from . import fhrp_ops
 from . import locator_ops_service
 from . import odf_ops
+from . import panorama_ops
 from . import rack_ops_service
 from . import rack_quality_ops
 from . import rack_type_ops
@@ -2216,6 +2217,20 @@ class ReconciliationViewSet(NetopsServiceViewSet):
             resource_type='reconciliation_action', resource_id=action_id,
         )
         return Response(result)
+
+
+class DevicePanoramaView(NetopsAPIView):
+    """设备全息视图（IPAM 全景），只读查询，不修改任何表。"""
+
+    netops_module = 'ipam'
+    required_permissions = ('netops.locate.view',)
+
+    def get(self, request, device_id):
+        try:
+            payload = panorama_ops.get_device_panorama(device_id, request.query_params)
+        except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+            raise translate_engine_exception(exc) from exc
+        return Response(payload)
 
 
 class IpLocatorViewSet(NetopsServiceViewSet):
