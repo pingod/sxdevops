@@ -249,6 +249,10 @@
           </el-table>
         </el-tab-pane>
 
+        <el-tab-pane label="指标模板" name="metric-profiles" lazy>
+          <NetopsMetricProfiles />
+        </el-tab-pane>
+
         <el-tab-pane label="MIB 资源库" name="mibs" lazy>
           <NetopsMibRepository />
         </el-tab-pane>
@@ -547,6 +551,7 @@ import {
   validateSnmpModule,
 } from '@/api/modules/netops'
 import NetopsMibRepository from '@/components/netops/NetopsMibRepository.vue'
+import NetopsMetricProfiles from '@/components/netops/NetopsMetricProfiles.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()

@@ -407,6 +407,19 @@ export const updateSnmpPlan = (id, data) => request.patch(`/netops/telemetry/col
 export const deleteSnmpPlan = (id) => request.delete(`/netops/telemetry/collection-plans/${id}/`)
 export const previewSnmpPlan = (id) => request.get(`/netops/telemetry/collection-plans/${id}/preview/`)
 
+// ── SNMP 型号指标模板 ──
+export const listSnmpMetricProfiles = (params = {}) => request.get('/netops/telemetry/metric-profiles/', { params })
+export const getSnmpMetricProfile = (id) => request.get(`/netops/telemetry/metric-profiles/${id}/`)
+export const createSnmpMetricProfile = (data) => request.post('/netops/telemetry/metric-profiles/', data)
+export const updateSnmpMetricProfile = (id, data) => request.put(`/netops/telemetry/metric-profiles/${id}/`, data)
+export const deleteSnmpMetricProfile = (id) => request.delete(`/netops/telemetry/metric-profiles/${id}/`)
+export const listSnmpMetricProfileDevices = (id) => request.get(`/netops/telemetry/metric-profiles/${id}/devices/`)
+export const bindSnmpMetricProfileDevices = (id, data) => request.post(`/netops/telemetry/metric-profiles/${id}/bind/`, data)
+export const unbindSnmpMetricProfileDevices = (id, data) => request.post(`/netops/telemetry/metric-profiles/${id}/unbind/`, data)
+export const markSnmpMetricProfileTest = (id, data) => request.post(`/netops/telemetry/metric-profiles/${id}/mark-test/`, data)
+export const listSnmpOfficialPresets = () => request.get('/netops/telemetry/official-presets/')
+export const applySnmpOfficialPreset = (id) => request.post(`/netops/telemetry/official-presets/${id}/apply/`)
+
 // Wave 4：网络 CMDB
 export const listCmdbSites = (params = {}) => request.get('/netops/cmdb-sites/', { params })
 export const exportCmdbSites = (params = {}) => request.get('/netops/cmdb-sites/export/', { params, responseType: 'blob' })

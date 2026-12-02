@@ -6,12 +6,13 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.response import Response
 
-from netops.core.audit import mirror_event
+from netops.core.audit import mirror_event, mirror_failure
 from netops.core.db import engine_connection
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
 from . import (
     collector_compile_service,
+    metric_profile_ops,
     snmp_module_ops,
     snmp_service,
     telemetry_publish_service,
@@ -899,3 +900,256 @@ class TelemetryViewSet(NetopsServiceViewSet):
             except Exception as exc:  # noqa: BLE001
                 raise translate_engine_exception(exc) from exc
         return Response(result)
+
+    # ----- SNMP 型号指标模板 -----
+
+    @action(detail=False, methods=['get', 'post'], url_path='metric-profiles')
+    def metric_profiles(self, request):
+        if request.method == 'POST':
+            _require_manage(request)
+            actor = request.user.get_username()
+            try:
+                with engine_connection() as conn:
+                    result = _run(
+                        metric_profile_ops.create_profile, conn, request.data, actor,
+                    )
+            except Exception:
+                mirror_failure(
+                    request,
+                    action='netops.snmp.metric_profile.add',
+                    title='新增 SNMP 指标模板失败',
+                    error='新增 SNMP 指标模板失败，请检查指标定义与适用范围。',
+                    resource_type='netops.monitoring.metric_profile',
+                )
+                raise
+            mirror_event(
+                request,
+                action='netops.snmp.metric_profile.add',
+                title=f"新增 SNMP 指标模板 {result.get('template_name') or result.get('profile_id')}",
+                summary=f"指标 {', '.join(result.get('metric_keys') or []) or '无'}",
+                resource_type='netops.monitoring.metric_profile',
+                resource_id=result.get('profile_id') or '',
+                resource_name=result.get('template_name') or '',
+            )
+            return Response(result, status=status.HTTP_201_CREATED)
+        with engine_connection() as conn:
+            payload = _run(metric_profile_ops.list_profiles, conn, request.query_params)
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['get', 'put', 'patch', 'delete'],
+        url_path=r'metric-profiles/(?P<profile_id>[^/]+)',
+    )
+    def metric_profile_detail(self, request, profile_id=None):
+        if request.method == 'GET':
+            with engine_connection() as conn:
+                payload = _run(metric_profile_ops.get_profile, conn, profile_id)
+            return Response(payload)
+        _require_manage(request)
+        if request.method == 'DELETE':
+            try:
+                with engine_connection() as conn:
+                    result = _run(
+                        metric_profile_ops.delete_profile, conn, profile_id,
+                    )
+            except Exception:
+                mirror_failure(
+                    request,
+                    action='netops.snmp.metric_profile.del',
+                    title='删除 SNMP 指标模板失败',
+                    error='删除 SNMP 指标模板失败，请先解绑设备后重试。',
+                    resource_type='netops.monitoring.metric_profile',
+                    resource_id=str(profile_id or ''),
+                )
+                raise
+            mirror_event(
+                request,
+                action='netops.snmp.metric_profile.del',
+                title='删除 SNMP 指标模板',
+                resource_type='netops.monitoring.metric_profile',
+                resource_id=profile_id,
+            )
+            return Response(result)
+        actor = request.user.get_username()
+        try:
+            with engine_connection() as conn:
+                result = _run(
+                    metric_profile_ops.update_profile,
+                    conn, profile_id, request.data, actor,
+                )
+        except Exception:
+            mirror_failure(
+                request,
+                action='netops.snmp.metric_profile.edit',
+                title='更新 SNMP 指标模板失败',
+                error='更新 SNMP 指标模板失败，请检查指标定义与适用范围。',
+                resource_type='netops.monitoring.metric_profile',
+                resource_id=str(profile_id or ''),
+            )
+            raise
+        mirror_event(
+            request,
+            action='netops.snmp.metric_profile.edit',
+            title=f"更新 SNMP 指标模板 {result.get('template_name') or profile_id}",
+            summary='指标定义已变更，需重新验证',
+            severity='warning',
+            resource_type='netops.monitoring.metric_profile',
+            resource_id=profile_id,
+            resource_name=result.get('template_name') or '',
+        )
+        return Response(result)
+
+    @action(
+        detail=False, methods=['get'],
+        url_path=r'metric-profiles/(?P<profile_id>[^/]+)/devices',
+    )
+    def metric_profile_devices(self, request, profile_id=None):
+        with engine_connection() as conn:
+            payload = _run(metric_profile_ops.list_devices, conn, profile_id)
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'metric-profiles/(?P<profile_id>[^/]+)/bind',
+    )
+    def metric_profile_bind(self, request, profile_id=None):
+        _require_manage(request)
+        data = request.data if isinstance(request.data, dict) else {}
+        try:
+            with engine_connection() as conn:
+                result = _run(
+                    metric_profile_ops.bind_devices,
+                    conn, profile_id, data.get('device_ids'),
+                )
+        except Exception:
+            mirror_failure(
+                request,
+                action='netops.snmp.metric_profile.bind',
+                title='绑定 SNMP 指标模板失败',
+                error='绑定 SNMP 指标模板失败，请检查设备型号与模板适用范围。',
+                resource_type='netops.monitoring.metric_profile',
+                resource_id=str(profile_id or ''),
+            )
+            raise
+        mirror_event(
+            request,
+            action='netops.snmp.metric_profile.bind',
+            title='绑定 SNMP 指标模板到设备',
+            summary=f"绑定 {result.get('bound_device_count', 0)} 台设备",
+            resource_type='netops.monitoring.metric_profile',
+            resource_id=profile_id,
+            metadata={'device_ids': result.get('device_ids') or []},
+        )
+        return Response(result)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'metric-profiles/(?P<profile_id>[^/]+)/unbind',
+    )
+    def metric_profile_unbind(self, request, profile_id=None):
+        _require_manage(request)
+        data = request.data if isinstance(request.data, dict) else {}
+        try:
+            with engine_connection() as conn:
+                result = _run(
+                    metric_profile_ops.unbind_devices,
+                    conn, profile_id, data.get('device_ids'),
+                )
+        except Exception:
+            mirror_failure(
+                request,
+                action='netops.snmp.metric_profile.unbind',
+                title='解绑 SNMP 指标模板失败',
+                error='解绑 SNMP 指标模板失败，请确认设备已绑定该模板。',
+                resource_type='netops.monitoring.metric_profile',
+                resource_id=str(profile_id or ''),
+            )
+            raise
+        mirror_event(
+            request,
+            action='netops.snmp.metric_profile.unbind',
+            title='解绑设备上的 SNMP 指标模板',
+            summary=f"剩余绑定 {result.get('bound_device_count', 0)} 台设备",
+            resource_type='netops.monitoring.metric_profile',
+            resource_id=profile_id,
+            metadata={'device_ids': result.get('device_ids') or []},
+        )
+        return Response(result)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'metric-profiles/(?P<profile_id>[^/]+)/mark-test',
+        url_name='metric-profile-mark-test',
+    )
+    def metric_profile_mark_test(self, request, profile_id=None):
+        _require_manage(request)
+        try:
+            with engine_connection() as conn:
+                result = _run(
+                    metric_profile_ops.mark_test, conn, profile_id, request.data,
+                )
+        except Exception:
+            mirror_failure(
+                request,
+                action='netops.snmp.metric_profile.test',
+                title='登记 SNMP 指标模板验证结果失败',
+                error='登记 SNMP 指标模板验证结果失败，请检查设备与验证字段。',
+                resource_type='netops.monitoring.metric_profile',
+                resource_id=str(profile_id or ''),
+            )
+            raise
+        failed = result.get('verification_status') == 'failed'
+        mirror_event(
+            request,
+            action='netops.snmp.metric_profile.test',
+            title=(
+                f"登记 SNMP 指标模板验证结果 "
+                f"{result.get('template_name') or profile_id}：{'失败' if failed else '已更新'}"
+            ),
+            summary=f"验证状态 {result.get('verification_status') or 'unverified'}",
+            result='failure' if failed else 'success',
+            severity='warning' if failed else 'info',
+            resource_type='netops.monitoring.metric_profile',
+            resource_id=profile_id,
+            resource_name=result.get('template_name') or '',
+        )
+        return Response(result)
+
+    @action(detail=False, methods=['get'], url_path='official-presets')
+    def official_presets(self, request):
+        payload = _run(metric_profile_ops.list_official_presets)
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'official-presets/(?P<preset_id>[^/]+)/apply',
+    )
+    def apply_official_preset(self, request, preset_id=None):
+        _require_manage(request)
+        actor = request.user.get_username()
+        try:
+            with engine_connection() as conn:
+                result = _run(
+                    metric_profile_ops.apply_official_preset, conn, preset_id, actor,
+                )
+        except Exception:
+            mirror_failure(
+                request,
+                action='netops.snmp.metric_profile.preset_apply',
+                title='应用官方 SNMP 指标预置失败',
+                error='应用官方 SNMP 指标预置失败，请确认预置已通过验证。',
+                resource_type='netops.monitoring.metric_profile',
+                resource_id=str(preset_id or ''),
+            )
+            raise
+        mirror_event(
+            request,
+            action='netops.snmp.metric_profile.preset_apply',
+            title=f"应用官方 SNMP 指标预置 {result.get('template_name') or preset_id}",
+            summary=f"应用方式 {result.get('applied_mode') or 'created'}",
+            resource_type='netops.monitoring.metric_profile',
+            resource_id=result.get('profile_id') or '',
+            resource_name=result.get('template_name') or '',
+            metadata={'preset_id': preset_id},
+        )
+        return Response(result, status=status.HTTP_201_CREATED)
