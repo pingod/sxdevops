@@ -18,7 +18,7 @@
 
 ## R4 · 出向探测
 
-- [ ] **出向探测状态 / 目标 / 历史 / 执行** — 待完成。
+- [x] **出向探测状态 / 目标 / 历史 / 执行** — 已完成（提交 868f349）：`outbound-probes` 状态/目标 CRUD/历史/出口快照/手动执行落地，新增 `/netops/outbound` 页面；22 + 98 个 monitoring 用例、check 与前端构建通过。
   范围：新增 `backend/netops/monitoring/outbound_views.py` 与 `outbound-probes` router；包装 `outbound_probe_service.get_outbound_status`/`list_outbound_targets`/`upsert_outbound_target`/`delete_outbound_target`/`get_outbound_target_history`/`record_outbound_egress_snapshot`/`detect_egress_ip`/`run_outbound_probe_once`；新增页面 `/netops/outbound` 与菜单入口。
   验收：读操作需 `netops.monitoring.view`，写操作需 `netops.monitoring.manage` 并写事件墙；目标名 1-100 字符、探测类型/分组枚举、HTTP URL 与端口范围校验失败返回 400；未启用探测节点时状态与手动执行返回 503；目标历史区间超过 7 天或起止颠倒返回 400；`monitoring/tests.py` 前缀集合包含 `outbound-probes`；目标 CRUD 测试全部 mock 引擎，不发起真实探测。
 
