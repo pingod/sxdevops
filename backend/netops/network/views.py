@@ -1,7 +1,9 @@
 """Wave 4：网络 CMDB（站点/机架/VLAN/VRF）、IPAM、对账与 IP 定位接口。"""
 from __future__ import annotations
 
+import asyncio
 import logging
+from concurrent.futures import ThreadPoolExecutor
 
 from django.http import HttpResponse
 from rest_framework import status
@@ -2242,8 +2244,22 @@ class IpLocatorViewSet(NetopsServiceViewSet):
         'mac_changes': 'netops.locate.view',
         'route_cache': 'netops.locate.view',
         'bgp_routes': 'netops.locate.view',
-        'routing_neighbors': 'netops.locate.view',
+        'diagnose': 'netops.locate.operate',
+        'probe': 'netops.locate.operate',
+        'nsot_sync': 'netops.ipam.manage',
+        'routing_contexts': 'netops.locate.view',
     }
+
+    def _data(self, request):
+        return request.data if isinstance(request.data, dict) else {}
+
+    def _run_async(self, coroutine):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(coroutine)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(asyncio.run, coroutine).result()
 
     @action(detail=False, methods=['post', 'get'])
     def locate(self, request):
@@ -2310,6 +2326,110 @@ class IpLocatorViewSet(NetopsServiceViewSet):
                 device_id=_query(request, 'device_id'),
             )
         return Response(payload)
+
+    @action(detail=False, methods=['post'])
+    def diagnose(self, request):
+        data = self._data(request)
+        source_ip = str(data.get('source_ip') or '').strip()
+        target_ip = str(data.get('target_ip') or '').strip()
+        if not source_ip or not target_ip:
+            raise ValidationError('source_ip 与 target_ip 不能为空')
+        try:
+            port = int(data.get('port') or 443)
+        except (TypeError, ValueError):
+            raise ValidationError('port 必须是整数')
+        if not 1 <= port <= 65535:
+            raise ValidationError('port 必须在 1-65535 之间')
+        protocol = str(data.get('protocol') or 'TCP').strip().upper()
+        if protocol not in {'TCP', 'UDP', 'ICMP'}:
+            raise ValidationError('protocol 仅支持 TCP、UDP 或 ICMP')
+        vrf = str(data.get('vrf') or data.get('src_vrf') or '').strip() or None
+        from netops.engine.services import diagnose_service
+
+        def _call():
+            return diagnose_service.run_diagnose_async(
+                source_ip, target_ip,
+                port=port, protocol=protocol, vrf=vrf,
+            )
+
+        payload = _run(self._run_async, _call())
+        return Response(payload)
+
+    @action(detail=False, methods=['post'])
+    def probe(self, request):
+        data = self._data(request)
+        target = str(data.get('target') or data.get('target_ip') or '').strip()
+        if not target:
+            raise ValidationError('target 不能为空')
+        tests = data.get('tests')
+        if tests is not None:
+            if not isinstance(tests, (list, tuple)):
+                raise ValidationError('tests 必须是数组')
+            tests = [str(item).strip().lower() for item in tests if str(item).strip()]
+            unknown = [item for item in tests if item not in {'ping', 'tcp', 'traceroute'}]
+            if unknown:
+                raise ValidationError(f'不支持的探测类型：{", ".join(unknown)}')
+        raw_ports = data.get('tcp_ports')
+        tcp_ports = None
+        if raw_ports is not None:
+            if not isinstance(raw_ports, (list, tuple)):
+                raise ValidationError('tcp_ports 必须是数组')
+            try:
+                tcp_ports = [int(item) for item in raw_ports]
+            except (TypeError, ValueError):
+                raise ValidationError('tcp_ports 必须是整数数组')
+            if any(port < 1 or port > 65535 for port in tcp_ports):
+                raise ValidationError('tcp_ports 必须在 1-65535 之间')
+        try:
+            ping_count = int(data.get('ping_count') or 4)
+        except (TypeError, ValueError):
+            raise ValidationError('ping_count 必须是整数')
+        ping_count = max(1, min(ping_count, 10))
+        from netops.engine.services import connectivity_service
+
+        def _call():
+            return connectivity_service.run_probe_async(
+                target,
+                tests=tests,
+                tcp_ports=tcp_ports,
+                source_device_id=data.get('source_device_id') or None,
+                source_interface=str(data.get('source_interface') or ''),
+                ping_count=ping_count,
+            )
+
+        payload = _run(self._run_async, _call())
+        return Response(payload)
+
+    @action(detail=False, methods=['post'], url_path='nsot-sync')
+    def nsot_sync(self, request):
+        data = self._data(request)
+        raw_ids = data.get('device_ids')
+        if raw_ids is not None and not isinstance(raw_ids, (list, tuple)):
+            raise ValidationError('device_ids 必须是数组')
+        device_ids = [str(item).strip() for item in (raw_ids or []) if str(item).strip()] or None
+        from netops.engine.services import ip_locator_service
+
+        result = _run(ip_locator_service.run_unified_nsot_sync, device_ids)
+        mirror_event(
+            request,
+            action='netops.ipam.nsot_sync',
+            title='执行 NSOT 统一同步',
+            resource_type='netops.ipam.nsot_sync',
+            summary=f"设备 {len(device_ids) if device_ids else '全部'}",
+            metadata={'result': result if isinstance(result, dict) else None},
+        )
+        return Response(result)
+
+    @action(detail=False, methods=['get'], url_path='routing-contexts')
+    def routing_contexts(self, request):
+        from netops.engine.services import ipam_routing_context_service
+
+        device_id = _query(request, 'device_id') or None
+        items = _run(
+            ipam_routing_context_service.list_device_routing_contexts,
+            device_id=device_id,
+        )
+        return Response({'items': items, 'total': len(items)})
 
     @action(detail=False, methods=['get'], url_path='routing-neighbors')
     def routing_neighbors(self, request):

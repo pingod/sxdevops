@@ -522,6 +522,10 @@ export const updateReconciliationIgnoreRule = (ruleId, data) => request.patch(`/
 export const deleteReconciliationIgnoreRule = (ruleId) => request.delete(`/netops/reconciliation/ignore-rules/${ruleId}/`)
 
 export const locateIp = (data) => request.post('/netops/ip-locator/locate/', data)
+export const diagnoseIpPath = (data) => request.post('/netops/ip-locator/diagnose/', data)
+export const probeConnectivity = (data) => request.post('/netops/ip-locator/probe/', data)
+export const runNsotSync = (data = {}) => request.post('/netops/ip-locator/nsot-sync/', data)
+export const listRoutingContexts = (params = {}) => request.get('/netops/ip-locator/routing-contexts/', { params })
 export const listNetworkEndpoints = () => request.get('/netops/ip-locator/endpoints/')
 export const getArpTable = () => request.get('/netops/ip-locator/arp-table/')
 export const getMacChanges = (params = {}) => request.get('/netops/ip-locator/mac-changes/', { params })

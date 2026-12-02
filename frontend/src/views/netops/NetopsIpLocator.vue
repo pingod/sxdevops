@@ -90,6 +90,118 @@
           <el-empty v-else description="输入 IP 地址开始定位" :image-size="90" />
         </el-tab-pane>
 
+        <el-tab-pane label="路径诊断" name="diagnose">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-input v-model="diagnoseForm.source_ip" placeholder="源 IP" style="width: 170px" />
+              <el-input v-model="diagnoseForm.target_ip" placeholder="目标 IP" style="width: 170px" />
+              <el-input-number v-model="diagnoseForm.port" :min="1" :max="65535" style="width: 120px" />
+              <el-select v-model="diagnoseForm.protocol" style="width: 110px">
+                <el-option label="TCP" value="TCP" />
+                <el-option label="UDP" value="UDP" />
+                <el-option label="ICMP" value="ICMP" />
+              </el-select>
+              <el-input v-model="diagnoseForm.vrf" placeholder="VRF（可空）" style="width: 140px" />
+              <el-button v-if="canLocate" type="primary" :loading="diagnosing" @click="runDiagnose">开始诊断</el-button>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button v-if="canIpamManage" :loading="nsotSyncing" @click="runNsot">NSOT 同步</el-button>
+            </div>
+          </div>
+
+          <template v-if="diagnoseResult">
+            <el-descriptions :column="4" border size="small">
+              <el-descriptions-item label="运行编号">{{ diagnoseResult.diagnosis_run_id || '-' }}</el-descriptions-item>
+              <el-descriptions-item label="源 / 目标">
+                {{ diagnoseResult.source_ip || diagnoseForm.source_ip }} → {{ diagnoseResult.target_ip || diagnoseForm.target_ip }}
+              </el-descriptions-item>
+              <el-descriptions-item label="端口 / 协议">
+                {{ diagnoseResult.port || diagnoseForm.port }} / {{ diagnoseResult.protocol || diagnoseForm.protocol }}
+              </el-descriptions-item>
+              <el-descriptions-item label="开始时间">{{ formatTime(diagnoseResult.diagnosis_started_at) }}</el-descriptions-item>
+            </el-descriptions>
+
+            <h4 class="netops-drawer-title">诊断步骤</h4>
+            <el-table :data="diagnoseResult.steps || []" size="small" stripe>
+              <el-table-column prop="name" label="步骤" min-width="220" />
+              <el-table-column label="状态" width="100">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="row.status === 'success' ? 'success' : row.status === 'failed' ? 'danger' : 'info'">
+                    {{ row.status || '-' }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="message" label="说明" min-width="300" show-overflow-tooltip />
+              <template #empty><el-empty description="暂无诊断步骤" :image-size="70" /></template>
+            </el-table>
+
+            <h4 class="netops-drawer-title">路径跳点</h4>
+            <el-table :data="diagnoseResult.hops || []" size="small" stripe>
+              <el-table-column label="序号" width="70">
+                <template #default="{ $index }">{{ $index + 1 }}</template>
+              </el-table-column>
+              <el-table-column prop="device_name" label="设备" min-width="180" />
+              <el-table-column prop="ingress_interface" label="入接口" width="160" />
+              <el-table-column prop="egress_interface" label="出接口" width="160" />
+              <el-table-column prop="status" label="状态" width="100" />
+              <template #empty><el-empty description="未采集到路径跳点" :image-size="70" /></template>
+            </el-table>
+          </template>
+          <el-empty v-else description="填写源与目标地址开始路径诊断" :image-size="90" />
+        </el-tab-pane>
+
+        <el-tab-pane label="连通性探测" name="probe">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-input v-model="probeForm.target" placeholder="目标地址" style="width: 190px" />
+              <el-checkbox-group v-model="probeForm.tests">
+                <el-checkbox label="ping" value="ping">Ping</el-checkbox>
+                <el-checkbox label="tcp" value="tcp">TCP</el-checkbox>
+                <el-checkbox label="traceroute" value="traceroute">Traceroute</el-checkbox>
+              </el-checkbox-group>
+              <el-input v-model="probePorts" placeholder="TCP 端口，逗号分隔" style="width: 190px" />
+              <el-button v-if="canLocate" type="primary" :loading="probing" @click="runProbe">开始探测</el-button>
+            </div>
+          </div>
+
+          <template v-if="probeResult">
+            <el-descriptions :column="3" border size="small">
+              <el-descriptions-item label="目标">{{ probeResult.target || '-' }}</el-descriptions-item>
+              <el-descriptions-item label="模式">{{ probeResult.mode || '-' }}</el-descriptions-item>
+              <el-descriptions-item label="源设备">{{ probeResult.source_device || '-' }}</el-descriptions-item>
+            </el-descriptions>
+            <h4 class="netops-drawer-title">探测结果</h4>
+            <el-table :data="probeRows" size="small" stripe>
+              <el-table-column prop="test" label="测试" width="140" />
+              <el-table-column prop="target" label="目标" width="180" />
+              <el-table-column prop="success" label="成功" width="90" />
+              <el-table-column prop="latency" label="时延 / 结果" min-width="240" show-overflow-tooltip />
+              <template #empty><el-empty description="暂无探测结果" :image-size="70" /></template>
+            </el-table>
+          </template>
+          <el-empty v-else description="填写目标地址开始连通性探测" :image-size="90" />
+        </el-tab-pane>
+
+        <el-tab-pane label="路由上下文" name="routing-contexts">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-input v-model="routingContextDevice" placeholder="设备 ID（可空表示全部）" style="width: 260px" @keyup.enter="loadRoutingContexts" />
+              <el-button @click="loadRoutingContexts">查询</el-button>
+            </div>
+          </div>
+          <el-table v-loading="routingContextsLoading" :data="routingContexts" size="small" stripe max-height="560">
+            <el-table-column prop="device_name" label="设备" min-width="170" />
+            <el-table-column prop="context_source" label="来源" width="140" />
+            <el-table-column prop="context_type" label="类型" width="120" />
+            <el-table-column prop="local_context_key" label="本地上下文" width="170" />
+            <el-table-column prop="address_space_name" label="地址空间" min-width="170" />
+            <el-table-column prop="address_space_kind" label="空间类型" width="120" />
+            <el-table-column prop="status" label="状态" width="110" />
+            <el-table-column prop="revision" label="版本" width="90" />
+            <template #empty><el-empty description="暂无路由上下文映射" :image-size="70" /></template>
+          </el-table>
+        </el-tab-pane>
+
         <el-tab-pane label="终端清单" name="endpoints">
           <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
             <div class="workbench-toolbar-left">
@@ -366,22 +478,81 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Guide } from '@element-plus/icons-vue'
 import {
+  diagnoseIpPath,
   getArpTable,
   getBgpRoutes,
   getMacChanges,
   getRouteCache,
   getRoutingNeighbors,
   listNetworkEndpoints,
+  listRoutingContexts,
   locateIp,
+  probeConnectivity,
+  runNsotSync,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
 const canLocate = computed(() => authStore.hasPermission('netops.locate.operate'))
+const canIpamManage = computed(() => authStore.hasPermission('netops.ipam.manage'))
+
+const diagnoseForm = reactive({
+  source_ip: '',
+  target_ip: '',
+  port: 443,
+  protocol: 'TCP',
+  vrf: '',
+})
+const diagnosing = ref(false)
+const diagnoseResult = ref(null)
+const nsotSyncing = ref(false)
+
+const probeForm = reactive({ target: '', tests: ['ping'] })
+const probePorts = ref('22,80,443')
+const probing = ref(false)
+const probeResult = ref(null)
+
+const routingContexts = ref([])
+const routingContextsLoading = ref(false)
+const routingContextDevice = ref('')
+
+const probeRows = computed(() => {
+  const tests = probeResult.value?.tests || {}
+  const rows = []
+  for (const [name, value] of Object.entries(tests)) {
+    if (name === 'tcp' && Array.isArray(value)) {
+      value.forEach(item => rows.push({
+        test: 'TCP',
+        target: item.target || item.port || '-',
+        success: item.success ? '是' : '否',
+        latency: item.error || (item.latency_ms == null ? '-' : `${Number(item.latency_ms).toFixed(1)} ms`),
+      }))
+      continue
+    }
+    if (name === 'traceroute' && Array.isArray(value)) {
+      rows.push({
+        test: 'Traceroute',
+        target: probeResult.value?.target || '-',
+        success: value.length ? '是' : '否',
+        latency: value.map(hop => hop.hop || hop.address || '').filter(Boolean).join(' → ') || '-',
+      })
+      continue
+    }
+    if (value && typeof value === 'object') {
+      rows.push({
+        test: name.toUpperCase(),
+        target: value.target || probeResult.value?.target || '-',
+        success: value.success ? '是' : '否',
+        latency: value.error || (value.avg_rtt_ms == null ? '-' : `${Number(value.avg_rtt_ms).toFixed(1)} ms`),
+      })
+    }
+  }
+  return rows
+})
 
 const activeTab = ref('locate')
 const targetIp = ref('')
@@ -448,6 +619,77 @@ async function locate() {
     ElMessage.error(errorMessage(error, 'IP 定位失败'))
   } finally {
     locating.value = false
+  }
+}
+
+async function runDiagnose() {
+  if (!diagnoseForm.source_ip.trim() || !diagnoseForm.target_ip.trim()) {
+    ElMessage.warning('请填写源 IP 与目标 IP')
+    return
+  }
+  diagnosing.value = true
+  try {
+    const data = await diagnoseIpPath({
+      source_ip: diagnoseForm.source_ip.trim(),
+      target_ip: diagnoseForm.target_ip.trim(),
+      port: diagnoseForm.port,
+      protocol: diagnoseForm.protocol,
+      vrf: diagnoseForm.vrf.trim(),
+    })
+    diagnoseResult.value = data
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '路径诊断失败'))
+  } finally {
+    diagnosing.value = false
+  }
+}
+
+async function runProbe() {
+  if (!probeForm.target.trim()) {
+    ElMessage.warning('请填写目标地址')
+    return
+  }
+  probing.value = true
+  try {
+    const ports = probePorts.value
+      .split(',')
+      .map(item => Number(item.trim()))
+      .filter(item => Number.isInteger(item) && item > 0)
+    probeResult.value = await probeConnectivity({
+      target: probeForm.target.trim(),
+      tests: probeForm.tests,
+      tcp_ports: ports,
+    })
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '连通性探测失败'))
+  } finally {
+    probing.value = false
+  }
+}
+
+async function runNsot() {
+  nsotSyncing.value = true
+  try {
+    await runNsotSync({})
+    ElMessage.success('NSOT 同步已触发，结果会写入事件墙')
+  } catch (error) {
+    ElMessage.error(errorMessage(error, 'NSOT 同步失败'))
+  } finally {
+    nsotSyncing.value = false
+  }
+}
+
+async function loadRoutingContexts() {
+  routingContextsLoading.value = true
+  try {
+    const params = {}
+    if (routingContextDevice.value.trim()) params.device_id = routingContextDevice.value.trim()
+    const data = await listRoutingContexts(params)
+    routingContexts.value = data?.items || []
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载路由上下文失败'))
+  } finally {
+    routingContextsLoading.value = false
   }
 }
 
@@ -580,6 +822,7 @@ function onTabChange(name) {
   if (name === 'bgp' && !loaded.bgp) loadBgp()
   if (name === 'neighbors' && !loaded.neighbors) loadNeighbors()
   if (name === 'mac-changes' && !loaded.mac) loadMac()
+  if (name === 'routing-contexts' && !routingContexts.value.length) loadRoutingContexts()
 }
 
 onMounted(() => {
