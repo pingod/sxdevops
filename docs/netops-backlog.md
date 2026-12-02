@@ -18,7 +18,7 @@
 
 ## R3 · WAN 分组与报表
 
-- [ ] **WAN 链路分组与报表** — 待完成。
+- [x] **WAN 链路分组与报表** — 已完成（提交 daf8850）：`wan-link-groups` 与 `wan-reports` 路由、分组合并更新与成员校验、报表生成/详情/导出标记，页面新增两个页签；18 + 98 个 monitoring 用例、check 与前端构建通过。
   范围：新增 `wan-link-groups`（列表/详情/新建/更新，引擎无删除）与 `wan-reports`（列表/详情/生成/导出标记）两个 router；包装 `wan_p1_service.list_wan_link_groups`/`upsert_wan_link_group`/`generate_wan_report`/`list_wan_reports`/`get_wan_report`/`mark_wan_report_exported`；页面新增「链路分组」「报表」页签与生成/详情抽屉。
   验收：分组写操作需 `netops.wan.manage` 并写事件墙，非法模式/重复成员/多主成员返回 400，更新时合并未提交字段；报表生成需 manage，非法类型或区间返回 400，导出标记对未完成报表返回 404；`monitoring/tests.py` 前缀集合包含两个新前缀；只读角色 403。
 
