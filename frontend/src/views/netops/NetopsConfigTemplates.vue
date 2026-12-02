@@ -62,6 +62,10 @@
             <el-option label="质量最高" value="quality" />
           </el-select>
           <el-button @click="reload">查询</el-button>
+          <el-button @click="openComparison">
+            <el-icon><Tickets /></el-icon>
+            跨模板对比
+          </el-button>
         </div>
       </div>
 
@@ -97,6 +101,8 @@
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openDetail(row)">详情</el-button>
             <el-button v-if="canManage" link type="primary" size="small" @click="openRender(row)">渲染</el-button>
+            <el-button link type="primary" size="small" @click="openPerDevice(row)">按设备渲染</el-button>
+            <el-button link type="primary" size="small" @click="openRenderHistory(row)">渲染历史</el-button>
             <el-button
               v-if="canManage && row.status === 'published'"
               link
@@ -271,6 +277,211 @@
           <pre class="netops-template-pre netops-render-pre">{{ renderResult.rendered_output || '点击「渲染」生成预览。' }}</pre>
         </div>
       </div>
+    </el-dialog>
+
+    <el-dialog v-model="perDeviceVisible" :title="`按设备渲染 · ${perDeviceTemplate?.name || ''}`" width="980px" destroy-on-close>
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        title="按设备渲染只做预览：设备上下文（主机名、管理 IP、型号、版本）会合入参数，不连接设备、不下发配置、不写渲染历史。"
+        style="margin-bottom: 12px"
+      />
+      <el-form label-width="110px">
+        <el-form-item label="目标设备">
+          <el-select
+            v-model="perDeviceIds"
+            multiple
+            filterable
+            remote
+            reserve-keyword
+            :remote-method="searchPerDeviceDevices"
+            :loading="perDeviceDevicesLoading"
+            :multiple-limit="100"
+            placeholder="搜索主机名 / IP，最多 100 台"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="device in perDeviceDevices"
+              :key="device.id"
+              :label="`${device.hostname || device.id}（${device.ip_address || '-'}）`"
+              :value="device.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-for="field in perDeviceSchema" :key="field.name" :label="field.label || field.name">
+          <el-switch v-if="field.type === 'boolean'" v-model="perDeviceValues[field.name]" />
+          <el-input-number
+            v-else-if="field.type === 'integer' || field.type === 'vlan_id' || field.type === 'asn'"
+            v-model="perDeviceValues[field.name]"
+            :min="field.validation_rules?.min ?? 0"
+            :max="field.validation_rules?.max ?? 2147483647"
+            controls-position="right"
+            style="width: 100%"
+          />
+          <el-select v-else-if="field.options?.length" v-model="perDeviceValues[field.name]" style="width: 100%">
+            <el-option v-for="option in field.options" :key="option.value ?? option" :label="option.label ?? option" :value="option.value ?? option" />
+          </el-select>
+          <el-input
+            v-else
+            v-model="perDeviceValues[field.name]"
+            :type="field.allow_multiline || field.type === 'command_block' ? 'textarea' : 'text'"
+            :rows="field.allow_multiline || field.type === 'command_block' ? 3 : undefined"
+            :show-password="field.is_secret || field.type === 'password'"
+            :placeholder="field.placeholder || ''"
+          />
+          <div v-if="field.description" class="netops-field-desc">{{ field.description }}</div>
+        </el-form-item>
+      </el-form>
+      <div class="netops-push-actions">
+        <el-button
+          type="primary"
+          :loading="perDeviceLoading"
+          :disabled="!perDeviceIds.length"
+          @click="runPerDeviceRender"
+        >开始渲染</el-button>
+        <el-tag v-if="perDeviceResult.total" size="small" type="success">
+          成功 {{ perDeviceResult.success_count }} / 失败 {{ perDeviceResult.failed_count }}
+        </el-tag>
+        <span class="netops-form-hint">单次最多 100 台；仅渲染并返回逐台预览。</span>
+      </div>
+      <el-table v-if="perDeviceResult.items?.length" :data="perDeviceResult.items" size="small" stripe max-height="360" style="margin-top: 12px">
+        <el-table-column prop="hostname" label="设备" min-width="150" />
+        <el-table-column prop="ip_address" label="管理 IP" width="130" />
+        <el-table-column prop="platform" label="平台" width="120" />
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.success ? 'success' : 'danger'">
+              {{ row.success ? '渲染成功' : (row.render_status || '失败') }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="风险" width="80">
+          <template #default="{ row }">{{ riskLabel(row.risk_level) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="90">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="showPerDeviceOutput(row)">查看输出</el-button>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="暂无渲染结果" :image-size="60" />
+        </template>
+      </el-table>
+      <template v-if="perDeviceActive">
+        <div class="netops-section-title">{{ perDeviceActive.hostname || perDeviceActive.device_id }} 渲染输出</div>
+        <el-alert v-for="error in perDeviceActive.errors || []" :key="error.code + error.message" type="error" :closable="false" :title="error.message" style="margin-bottom: 6px" />
+        <el-alert v-for="warning in perDeviceActive.warnings || []" :key="warning.code + warning.message" type="warning" :closable="false" :title="warning.message" style="margin-bottom: 6px" />
+        <pre class="netops-template-pre netops-render-pre">{{ perDeviceActive.rendered_output || '没有渲染输出。' }}</pre>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="historyVisible" :title="`渲染历史 · ${historyTemplate?.name || ''}`" width="880px" destroy-on-close>
+      <div class="netops-push-actions">
+        <el-select v-model="historyLimit" style="width: 130px" @change="loadRenderHistory">
+          <el-option :value="20" label="最近 20 条" />
+          <el-option :value="50" label="最近 50 条" />
+          <el-option :value="100" label="最近 100 条" />
+        </el-select>
+        <el-button :loading="historyLoading" @click="loadRenderHistory">
+          <el-icon><RefreshRight /></el-icon>
+          刷新
+        </el-button>
+        <span class="netops-form-hint">普通账号只看到自己产生的记录；管理员可查看全部。</span>
+      </div>
+      <el-table v-loading="historyLoading" :data="historyItems" size="small" stripe max-height="420">
+        <el-table-column prop="template_version" label="版本" width="90" />
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.render_status === 'ok' ? 'success' : 'danger'">{{ row.render_status || '-' }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="风险" width="80">
+          <template #default="{ row }">{{ riskLabel(row.risk_level) }}</template>
+        </el-table-column>
+        <el-table-column label="问题" min-width="200">
+          <template #default="{ row }">
+            <span v-if="(row.errors || []).length">{{ row.errors.length }} 个错误</span>
+            <span v-else-if="(row.warnings || []).length">{{ row.warnings.length }} 条告警</span>
+            <span v-else>-</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="created_by" label="操作人" width="120" />
+        <el-table-column label="时间" width="170">
+          <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="暂无渲染记录" :image-size="60" />
+        </template>
+      </el-table>
+    </el-dialog>
+
+    <el-dialog v-model="comparisonVisible" title="跨模板渲染对比" width="980px" destroy-on-close>
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        title="选择 2–5 个模板，用同一组参数分别渲染并对比输出；只做预览，不写渲染历史。"
+        style="margin-bottom: 12px"
+      />
+      <el-form label-width="110px">
+        <el-form-item label="对比模板">
+          <el-select
+            v-model="comparisonIds"
+            multiple
+            filterable
+            :multiple-limit="5"
+            placeholder="选择 2–5 个模板"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="row in rows"
+              :key="row.id"
+              :label="`${row.name || row.code}（${row.vendor || '-'} / ${row.platform_family || '-'}）`"
+              :value="row.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="参数 JSON">
+          <el-input v-model="comparisonParameters" type="textarea" :rows="5" class="netops-code-input" placeholder='{"vlan_id": 100}' />
+        </el-form-item>
+      </el-form>
+      <div class="netops-push-actions">
+        <el-button type="primary" :loading="comparisonLoading" :disabled="comparisonIds.length < 2" @click="runComparison">开始对比</el-button>
+        <el-tag v-if="comparisonResult.total" size="small" type="info">共 {{ comparisonResult.total }} 个模板</el-tag>
+      </div>
+      <el-table v-if="comparisonResult.items?.length" :data="comparisonResult.items" size="small" stripe style="margin-top: 12px">
+        <el-table-column label="模板" min-width="200">
+          <template #default="{ row }">
+            <div class="netops-template-cell">
+              <span class="netops-template-name">{{ row.name }}</span>
+              <span class="netops-template-sub">{{ row.vendor || '-' }} · {{ row.platform || '-' }} · v{{ row.version }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.success ? 'success' : 'danger'">{{ row.success ? '渲染成功' : (row.render_status || '失败') }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="风险" width="80">
+          <template #default="{ row }">{{ riskLabel(row.risk_level) }}</template>
+        </el-table-column>
+        <el-table-column label="问题" width="120">
+          <template #default="{ row }">{{ (row.errors || []).length }} 错误 / {{ (row.warnings || []).length }} 告警</template>
+        </el-table-column>
+        <el-table-column label="操作" width="90">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="showComparisonOutput(row)">查看输出</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template v-if="comparisonActive">
+        <div class="netops-section-title">{{ comparisonActive.name }} 渲染输出</div>
+        <el-alert v-for="error in comparisonActive.errors || []" :key="error.code + error.message" type="error" :closable="false" :title="error.message" style="margin-bottom: 6px" />
+        <el-alert v-for="warning in comparisonActive.warnings || []" :key="warning.code + warning.message" type="warning" :closable="false" :title="warning.message" style="margin-bottom: 6px" />
+        <pre class="netops-template-pre netops-render-pre">{{ comparisonActive.rendered_output || '没有渲染输出。' }}</pre>
+      </template>
     </el-dialog>
 
     <el-dialog v-model="pushVisible" :title="`配置下发 · ${pushTemplate?.name || ''}`" width="980px" destroy-on-close>
@@ -491,17 +702,20 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowDown, Plus, RefreshRight, Tickets } from '@element-plus/icons-vue'
 import {
+  compareConfigTemplates,
   createConfigTemplate,
   createConfigTemplateVersion,
   deleteConfigTemplate,
   getConfigTemplate,
   listConfigTemplates,
   listConfigTemplatePushRuns,
+  listConfigTemplateRenderHistory,
   listConfigTemplateVersions,
   listDevices,
   publishConfigTemplate,
   pushConfigTemplate,
   renderConfigTemplate,
+  renderConfigTemplatePerDevice,
   reviewConfigTemplate,
   submitConfigTemplate,
   updateConfigTemplate,
@@ -540,6 +754,29 @@ const rendering = ref(false)
 const renderTemplateData = ref(null)
 const renderValues = ref({})
 const renderResult = ref({})
+
+const perDeviceVisible = ref(false)
+const perDeviceLoading = ref(false)
+const perDeviceTemplate = ref(null)
+const perDeviceValues = ref({})
+const perDeviceIds = ref([])
+const perDeviceDevices = ref([])
+const perDeviceDevicesLoading = ref(false)
+const perDeviceResult = ref({})
+const perDeviceActive = ref(null)
+
+const historyVisible = ref(false)
+const historyLoading = ref(false)
+const historyTemplate = ref(null)
+const historyLimit = ref(20)
+const historyItems = ref([])
+
+const comparisonVisible = ref(false)
+const comparisonLoading = ref(false)
+const comparisonIds = ref([])
+const comparisonParameters = ref('')
+const comparisonResult = ref({})
+const comparisonActive = ref(null)
 
 const pushVisible = ref(false)
 const pushing = ref(false)
@@ -589,6 +826,7 @@ const vendors = computed(() => [...new Set(rows.value.map((row) => row.vendor).f
 const categories = computed(() => [...new Set(rows.value.map((row) => row.category).filter(Boolean))])
 const renderSchema = computed(() => renderTemplateData.value?.variable_schema || [])
 const pushSchema = computed(() => pushTemplate.value?.variable_schema || [])
+const perDeviceSchema = computed(() => perDeviceTemplate.value?.variable_schema || [])
 const pushHasSecret = computed(() =>
   pushSchema.value.some((field) => field.is_secret || ['password', 'secret'].includes(String(field.type || '').toLowerCase())),
 )
@@ -1005,6 +1243,115 @@ async function runRender() {
   } finally {
     rendering.value = false
   }
+}
+
+async function openPerDevice(row) {
+  perDeviceVisible.value = true
+  perDeviceResult.value = {}
+  perDeviceActive.value = null
+  perDeviceIds.value = []
+  const template = await getConfigTemplate(row.id)
+  perDeviceTemplate.value = template
+  resetParameterValues(template, perDeviceValues)
+  await searchPerDeviceDevices('')
+}
+
+async function searchPerDeviceDevices(keyword = '') {
+  perDeviceDevicesLoading.value = true
+  try {
+    const data = await listDevices({ search: keyword, page_size: 50 })
+    perDeviceDevices.value = data?.items || []
+  } finally {
+    perDeviceDevicesLoading.value = false
+  }
+}
+
+async function runPerDeviceRender() {
+  if (!perDeviceTemplate.value || !perDeviceIds.value.length) return
+  perDeviceLoading.value = true
+  perDeviceActive.value = null
+  try {
+    const result = await renderConfigTemplatePerDevice(perDeviceTemplate.value.id, {
+      device_ids: perDeviceIds.value,
+      parameters: perDeviceValues.value,
+    })
+    perDeviceResult.value = result || {}
+    if (result?.failed_count) {
+      ElMessage.warning(`渲染完成：成功 ${result.success_count || 0} 台，失败 ${result.failed_count} 台`)
+    } else {
+      ElMessage.success(`渲染成功 ${result?.success_count || 0} 台`)
+    }
+    const firstFailed = (result?.items || []).find((item) => !item.success)
+    perDeviceActive.value = firstFailed || (result?.items || [])[0] || null
+  } finally {
+    perDeviceLoading.value = false
+  }
+}
+
+function showPerDeviceOutput(row) {
+  perDeviceActive.value = row
+}
+
+async function openRenderHistory(row) {
+  historyVisible.value = true
+  historyTemplate.value = row
+  historyItems.value = []
+  historyLimit.value = 20
+  await loadRenderHistory()
+}
+
+async function loadRenderHistory() {
+  if (!historyTemplate.value) return
+  historyLoading.value = true
+  try {
+    const data = await listConfigTemplateRenderHistory(historyTemplate.value.id, { limit: historyLimit.value })
+    historyItems.value = data?.items || []
+  } finally {
+    historyLoading.value = false
+  }
+}
+
+function openComparison() {
+  comparisonVisible.value = true
+  comparisonResult.value = {}
+  comparisonActive.value = null
+  comparisonIds.value = []
+  comparisonParameters.value = '{}'
+}
+
+async function runComparison() {
+  if (comparisonIds.value.length < 2) return
+  let parameters = {}
+  const raw = String(comparisonParameters.value || '').trim()
+  if (raw) {
+    try {
+      parameters = JSON.parse(raw)
+    } catch (error) {
+      ElMessage.error('参数 JSON 格式不正确')
+      return
+    }
+    if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters)) {
+      ElMessage.error('参数必须是 JSON 对象')
+      return
+    }
+  }
+  comparisonLoading.value = true
+  comparisonActive.value = null
+  try {
+    const result = await compareConfigTemplates({
+      template_ids: comparisonIds.value,
+      parameters,
+    })
+    comparisonResult.value = result || {}
+    const firstFailed = (result?.items || []).find((item) => !item.success)
+    comparisonActive.value = firstFailed || (result?.items || [])[0] || null
+  } finally {
+    comparisonLoading.value = false
+  }
+}
+
+function showComparisonOutput(row) {
+  comparisonActive.value = row
 }
 
 onMounted(load)

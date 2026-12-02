@@ -18,6 +18,7 @@ from . import (
     drift_service,
     push_service,
     search_service,
+    template_render_ops,
     template_service,
     textfsm_service,
 )
@@ -419,6 +420,9 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
         'validate': 'netops.config.view',
         'validate_parameters': 'netops.config.view',
         'render': 'netops.config.manage',
+        'render_per_device': 'netops.config.view',
+        'render_history': 'netops.config.view',
+        'render_comparison': 'netops.config.view',
         'push': 'netops.config.manage',
         'push_runs': 'netops.config.view',
         'versions': 'netops.config.view',
@@ -525,6 +529,35 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
             resource_type='netops.config.template',
             resource_id=pk,
         )
+        return Response(result)
+
+    @action(detail=True, methods=['post'], url_path='render-per-device')
+    def render_per_device(self, request, pk=None):
+        user = self.netops_user()
+        with engine_connection() as conn:
+            result = _run(
+                template_render_ops.render_per_device,
+                conn, pk, request.data or {}, user, actor=request.user.username,
+            )
+        return Response(result)
+
+    @action(detail=True, methods=['get'], url_path='render-history')
+    def render_history(self, request, pk=None):
+        user = self.netops_user()
+        can_view_all = bool(_permissions_map(request.user).get('manage'))
+        with engine_connection() as conn:
+            result = _run(
+                template_render_ops.list_render_history,
+                conn, pk, request.query_params, user, can_view_all=can_view_all,
+            )
+        return Response(result)
+
+    @action(detail=False, methods=['post'], url_path='render-comparison')
+    def render_comparison(self, request):
+        with engine_connection() as conn:
+            result = _run(
+                template_render_ops.compare_templates, conn, request.data or {},
+            )
         return Response(result)
 
     @action(detail=True, methods=['post'])
