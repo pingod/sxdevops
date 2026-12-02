@@ -78,6 +78,10 @@
 
 ## P2 · 监控、Telemetry 与告警
 
+- [x] **设备运营数据采集** — 已完成（提交 181b4bd）：新增分类采集接口与设备页「运营数据」对话框；25 个新用例、`netops.inventory.tests` 41 个用例、check 与前端构建通过。
+  范围：包装引擎 `operational_data_service.collect_operational_data`，新增 `POST /api/netops/devices/{id}/operational-data/`（分类白名单 1–12、`auth_role` 取 auto/admin/normal、可选原始输出、记录与原始输出有上限）；设备页新增「运营数据」对话框（分组分类选择、常用预设、认证角色、逐分类状态与条数、记录表格、原始输出折叠）；测试与同提交文档。
+  验收：分类仅接受引擎支持的 26 种、去重后保持顺序且共 1–12 个，非法分类返回 400 中文说明；`auth_role` 仅接受 auto/admin/normal，默认 auto；返回 `{device,collected_at,categories,summary,auth_role,include_raw}`，分类项含 key/label/success/count/record_total/truncated/records/commands/parser/parse_status/source 与可选 error；单分类记录最多 500 条、原始输出最多 3 条且每条 2000 字符；设备不存在返回 404，权限 `netops.device.view`，成功与失败都写事件墙；前端可执行采集并查看逐分类结果；分模块测试、check 与前端构建通过。
+
 - [x] **设备健康快照采样与覆盖统计** — 已完成（提交 2a73664）：调度器按 `NETOPS_HEALTH_SAMPLE_SECONDS`（默认 60 秒，范围 30–3600）调用引擎写入 `device_health_samples`，新增覆盖查询/手动采样接口与监控页采样状态、手动采样按钮；15 个新用例、monitoring 187 个用例、check 与前端构建通过。
   范围：调度进程按固定间隔调用引擎 `device_health_service.record_device_health_snapshot`，把设备健康分、告警计数、接口异常与采集状态写入 `device_health_samples`（引擎自带 30 天保留）；新增健康采样覆盖查询与手动采样接口；监控总览显示最近采样时间与 24 小时样本数，管理权限用户可手动记录一次。
   验收：采样间隔由 `NETOPS_HEALTH_SAMPLE_SECONDS` 控制（默认 60，范围 30–3600），调度任务 `max_instances=1` 且失败不影响其他任务；`GET /monitoring/health-samples/` 返回最近采样时间、总样本数、设备数、24 小时样本数、保留天数与间隔，要求 `netops.monitoring.view`；`POST` 触发一次采样并镜像事件墙，要求 `netops.monitoring.manage`；单元测试、check 与前端构建通过。
