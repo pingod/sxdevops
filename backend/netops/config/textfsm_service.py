@@ -3,11 +3,154 @@ from __future__ import annotations
 
 import re
 
+# 华三具体平台与解析平台族的动作命令目录对照，沿用上游口径。
+_H3C_ACTION_PROFILE_ALIASES = {
+    'h3c_comware_v3': 'h3c_comware_v3',
+    'h3c_comware_v5': 'hp_comware',
+    'h3c_comware_v7': 'h3c_comware',
+    'h3c_comware_v9': 'h3c_comware9',
+}
+
+# 动作编码到中英文分组的人工归类；未登记的动作统一归入「其他查询」。
+_TEXTFSM_ACTION_GROUPS = {
+    'get_interface_brief': ('基础网络查询', 'Basic network queries'),
+    'get_interfaces': ('基础网络查询', 'Basic network queries'),
+    'get_ip_interfaces': ('基础网络查询', 'Basic network queries'),
+    'get_arp_table': ('基础网络查询', 'Basic network queries'),
+    'get_mac_table': ('基础网络查询', 'Basic network queries'),
+    'get_vlan_table': ('基础网络查询', 'Basic network queries'),
+    'get_lldp_neighbors': ('基础网络查询', 'Basic network queries'),
+    'get_transceivers': ('基础网络查询', 'Basic network queries'),
+    'get_link_aggregation': ('基础网络查询', 'Basic network queries'),
+    'get_route_table': ('路由协议分析', 'Routing protocol analysis'),
+    'get_bgp_neighbors': ('路由协议分析', 'Routing protocol analysis'),
+    'get_ospf_neighbors': ('路由协议分析', 'Routing protocol analysis'),
+    'get_isis_neighbors': ('路由协议分析', 'Routing protocol analysis'),
+    'get_stp': ('路由协议分析', 'Routing protocol analysis'),
+    'get_bfd_sessions': ('路由协议分析', 'Routing protocol analysis'),
+    'get_ntp_status': ('路由协议分析', 'Routing protocol analysis'),
+    'get_bgp_routes': ('路由协议分析', 'Routing protocol analysis'),
+    'get_version': ('系统状态监控', 'System status monitoring'),
+    'get_temperature': ('系统状态监控', 'System status monitoring'),
+    'get_fans': ('系统状态监控', 'System status monitoring'),
+    'get_power': ('系统状态监控', 'System status monitoring'),
+    'get_logbuffer': ('系统状态监控', 'System status monitoring'),
+    'get_interface_description': ('系统状态监控', 'System status monitoring'),
+    'get_uptime': ('系统状态监控', 'System status monitoring'),
+    'get_irf': ('系统状态监控', 'System status monitoring'),
+    'get_cpu': ('系统状态监控', 'System status monitoring'),
+    'get_memory': ('系统状态监控', 'System status monitoring'),
+}
+
+# 这两个动作返回的是整段配置文本，没有可供结构化解析的表格字段。
+_TEXTFSM_EXCLUDED_ACTION_CODES = frozenset({
+    'get_running_config',
+    'get_startup_config',
+})
+
 
 def _textfsm():
     from netops.engine.core import textfsm
 
     return textfsm
+
+
+def _action_catalog():
+    from netops.engine.services import platform_registry_service
+
+    return platform_registry_service
+
+
+def action_options(platform):
+    """返回平台可关联的解析动作清单，供模板编写时选择动作编码。"""
+    textfsm = _textfsm()
+    catalog = _action_catalog()
+    normalized_platform = str(platform or '').strip().lower()
+    profile_code = _H3C_ACTION_PROFILE_ALIASES.get(normalized_platform, normalized_platform)
+    parser_platform = textfsm.resolve_textfsm_platform(normalized_platform) or normalized_platform
+    # VRP8 沿用与华为 VRP 相同的命令目录。
+    if parser_platform == 'huawei_vrpv8':
+        parser_platform = 'huawei_vrp'
+    try:
+        commands = catalog.get_profile_action_commands({
+            'platform_code': profile_code,
+            'parser_platform': parser_platform,
+        })
+    except Exception:  # noqa: BLE001 - 平台目录缺失时只返回不可用动作
+        commands = {}
+    items = []
+    for definition in catalog.iter_action_definitions():
+        action_code = str(definition.get('action_code') or '')
+        if action_code in _TEXTFSM_EXCLUDED_ACTION_CODES:
+            continue
+        group_zh, group_en = _TEXTFSM_ACTION_GROUPS.get(
+            action_code, ('其他查询', 'Other queries'),
+        )
+        command = commands.get(action_code)
+        items.append({
+            'action_code': action_code,
+            'name_zh': definition.get('name_zh') or action_code,
+            'name_en': definition.get('name_en') or action_code,
+            'purpose': definition.get('purpose') or '',
+            'risk': definition.get('risk') or 'low',
+            'command': command,
+            'group_zh': group_zh,
+            'group_en': group_en,
+            'available': bool(command),
+        })
+    return items
+
+
+def _optional_text(payload, key):
+    value = payload.get(key)
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _record_list(records):
+    if not isinstance(records, list):
+        return []
+    return [record for record in records if isinstance(record, dict)]
+
+
+def smart_parse(payload):
+    """按命令回显自动选择解析通道，返回结构化记录。"""
+    textfsm = _textfsm()
+    output = str(payload.get('output') or '')
+    command = str(payload.get('command') or '')
+    if not output.strip():
+        raise ValueError('设备输出内容不能为空')
+    if not command.strip():
+        raise ValueError('查询命令不能为空')
+    result = textfsm.smart_parse_cli(
+        output=output,
+        command=command.strip(),
+        platform=_optional_text(payload, 'platform'),
+        version=_optional_text(payload, 'version'),
+        model=_optional_text(payload, 'model'),
+    ) or {}
+    try:
+        confidence = round(float(result.get('confidence') or 0.0), 4)
+    except (TypeError, ValueError):
+        confidence = 0.0
+    records = _record_list(result.get('data'))
+    success = bool(result.get('success'))
+    return {
+        'success': success,
+        'platform': result.get('platform') or _optional_text(payload, 'platform'),
+        'command': result.get('command') or command.strip(),
+        'template': result.get('template'),
+        'template_source': result.get('template_source'),
+        'confidence': confidence,
+        'candidate_rows': int(result.get('candidate_rows') or 0),
+        'matched_rows': int(result.get('matched_rows') or len(records)),
+        'data': records,
+        'message': result.get('message') or (
+            '解析成功' if records else '未找到匹配的解析模板，且未匹配到任何原生解析通道'
+        ),
+    }
 
 
 def list_templates(params, page, page_size):

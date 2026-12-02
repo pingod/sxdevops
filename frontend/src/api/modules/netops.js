@@ -185,6 +185,8 @@ export const testTextfsmTemplate = (data) => request.post('/netops/textfsm-templ
 export const listTextfsmPlatforms = () => request.get('/netops/textfsm-templates/platforms/')
 export const getTextfsmCommandSuggestions = (params = {}) => request.get('/netops/textfsm-templates/command-suggestions/', { params })
 export const autoGenerateTextfsmTemplate = (data) => request.post('/netops/textfsm-templates/auto-generate/', data)
+export const smartParseTextfsmCli = (data) => request.post('/netops/textfsm-templates/smart-parse/', data)
+export const listTextfsmActionOptions = (params = {}) => request.get('/netops/textfsm-templates/action-options/', { params })
 export const getMonitoringOverview = () => request.get('/netops/monitoring/')
 export const getMonitoringDevice = (id, params = {}) => request.get(`/netops/monitoring/${id}/`, { params })
 export const getMonitoringHistory = (params = {}) => request.get('/netops/monitoring/history/', { params })

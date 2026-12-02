@@ -778,6 +778,8 @@ class TextfsmTemplateViewSet(NetopsServiceViewSet):
         'destroy': 'netops.config.manage',
         'test': 'netops.config.manage',
         'auto_generate': 'netops.config.manage',
+        'smart_parse': 'netops.config.manage',
+        'action_options': 'netops.config.view',
     }
 
     def list(self, request):
@@ -866,6 +868,18 @@ class TextfsmTemplateViewSet(NetopsServiceViewSet):
             limit=request.query_params.get('limit') or 8,
         )
         return Response({'items': result})
+
+    @action(detail=False, methods=['post'], url_path='smart-parse')
+    def smart_parse(self, request):
+        return Response(_run(textfsm_service.smart_parse, request.data))
+
+    @action(detail=False, methods=['get'], url_path='action-options')
+    def action_options(self, request):
+        items = _run(
+            textfsm_service.action_options,
+            str(request.query_params.get('platform') or ''),
+        )
+        return Response({'items': items})
 
     @action(detail=False, methods=['post'], url_path='auto-generate')
     def auto_generate(self, request):

@@ -39,6 +39,10 @@
             <el-icon><RefreshRight /></el-icon>
             刷新
           </el-button>
+          <el-button v-if="canManage" @click="openSmartParse">
+            <el-icon><Cpu /></el-icon>
+            智能解析
+          </el-button>
           <el-button v-if="canManage" @click="openGenerator">
             <el-icon><MagicStick /></el-icon>
             自动生成
@@ -133,7 +137,31 @@
           </el-form-item>
         </div>
         <el-form-item label="动作编码">
-          <el-input v-model="form.action_code" placeholder="可选，模板解析动作标识" />
+          <el-select
+            v-model="form.action_code"
+            clearable
+            filterable
+            allow-create
+            default-first-option
+            placeholder="可选，按平台选择解析动作或直接输入编码"
+            style="width: 100%"
+            @change="applyActionOption"
+          >
+            <el-option-group v-for="group in actionOptionGroups" :key="group.label" :label="group.label">
+              <el-option
+                v-for="item in group.items"
+                :key="item.action_code"
+                :label="`${item.name_zh} · ${item.command || '无命令'}`"
+                :value="item.action_code"
+                :disabled="!item.available"
+              >
+                <span class="netops-action-option">
+                  <span>{{ item.name_zh }}</span>
+                  <span class="netops-action-option-command">{{ item.command || '无命令' }}</span>
+                </span>
+              </el-option>
+            </el-option-group>
+          </el-select>
         </el-form-item>
         <el-form-item label="模板内容" prop="content">
           <el-input v-model="form.content" type="textarea" :rows="16" class="netops-code-input" placeholder="Value ..." />
@@ -171,6 +199,61 @@
       <el-empty v-else-if="testResult.message" description="解析结果为空" :image-size="70" />
     </el-dialog>
 
+    <el-dialog v-model="smartVisible" title="智能解析设备回显" width="920px" destroy-on-close>
+      <div class="netops-smart-form">
+        <el-input v-model="smartForm.command" placeholder="查询命令，如 display interface brief" />
+        <el-select v-model="smartForm.platform" clearable filterable allow-create placeholder="解析平台（可选）">
+          <el-option v-for="item in platforms" :key="item" :label="item" :value="item" />
+        </el-select>
+        <el-input v-model="smartForm.version" placeholder="版本（可选）" />
+        <el-input v-model="smartForm.model" placeholder="型号（可选）" />
+      </div>
+      <el-input
+        v-model="smartForm.output"
+        type="textarea"
+        :rows="10"
+        class="netops-code-input"
+        placeholder="粘贴设备命令回显，自动匹配原生解析、自定义模板与内置模板"
+      />
+      <div class="netops-test-actions">
+        <el-button
+          type="primary"
+          :loading="smartLoading"
+          :disabled="!smartForm.output.trim() || !smartForm.command.trim()"
+          @click="runSmartParse"
+        >
+          开始解析
+        </el-button>
+        <el-tag v-if="smartResult.message" size="small" :type="smartResult.success ? 'success' : 'warning'">
+          {{ smartResult.message }}
+        </el-tag>
+      </div>
+      <div v-if="smartResult.success" class="netops-detail-meta netops-smart-meta">
+        <span>模板 {{ smartResult.template || '-' }}</span>
+        <span>来源 {{ smartResult.template_source || '-' }}</span>
+        <span>置信度 {{ (smartResult.confidence ?? 0).toFixed(2) }}</span>
+        <span>候选 {{ smartResult.candidate_rows }} · 命中 {{ smartResult.matched_rows }}</span>
+      </div>
+      <el-table
+        v-if="smartResult.data?.length"
+        :data="smartResult.data"
+        size="small"
+        stripe
+        max-height="320"
+        style="margin-top: 12px"
+      >
+        <el-table-column
+          v-for="field in smartFields"
+          :key="field"
+          :prop="field"
+          :label="field"
+          min-width="120"
+          show-overflow-tooltip
+        />
+      </el-table>
+      <el-empty v-else-if="smartResult.message" description="没有解析出结构化记录" :image-size="70" />
+    </el-dialog>
+
     <el-dialog v-model="generatorVisible" title="根据样本自动生成模板" width="820px">
       <el-input v-model="generatorSample" type="textarea" :rows="12" class="netops-code-input" placeholder="粘贴一段设备命令输出，自动生成 TextFSM 规则" />
       <div class="netops-test-actions">
@@ -188,14 +271,16 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Document, MagicStick, Plus, RefreshRight } from '@element-plus/icons-vue'
+import { Cpu, Document, MagicStick, Plus, RefreshRight } from '@element-plus/icons-vue'
 import {
   autoGenerateTextfsmTemplate,
   createTextfsmTemplate,
   deleteTextfsmTemplate,
   getTextfsmTemplate,
+  listTextfsmActionOptions,
   listTextfsmPlatforms,
   listTextfsmTemplates,
+  smartParseTextfsmCli,
   testTextfsmTemplate,
   updateTextfsmTemplate,
 } from '@/api/modules/netops'
@@ -238,8 +323,24 @@ const generatorVisible = ref(false)
 const generatorSample = ref('')
 const generatedContent = ref('')
 
+const smartVisible = ref(false)
+const smartLoading = ref(false)
+const smartForm = ref(defaultSmartForm())
+const smartResult = ref({})
+const actionOptions = ref([])
+
 const builtinCount = computed(() => rows.value.filter((row) => row.source !== 'custom').length)
 const customCount = computed(() => rows.value.filter((row) => row.source === 'custom').length)
+const smartFields = computed(() => Object.keys(smartResult.value?.data?.[0] || {}))
+const actionOptionGroups = computed(() => {
+  const groups = new Map()
+  for (const item of actionOptions.value) {
+    const label = item.group_zh || '其他查询'
+    if (!groups.has(label)) groups.set(label, [])
+    groups.get(label).push(item)
+  }
+  return [...groups.entries()].map(([label, items]) => ({ label, items }))
+})
 
 function defaultForm() {
   return {
@@ -251,6 +352,42 @@ function defaultForm() {
     command: '',
     action_code: '',
     content: '',
+  }
+}
+
+function defaultSmartForm() {
+  return { command: '', platform: '', version: '', model: '', output: '' }
+}
+
+async function loadActionOptions(platform = '') {
+  const data = await listTextfsmActionOptions({ platform })
+  actionOptions.value = data?.items || []
+}
+
+function applyActionOption(actionCode) {
+  if (form.value.command || !actionCode) return
+  const selected = actionOptions.value.find((item) => item.action_code === actionCode)
+  if (selected?.command) form.value.command = selected.command
+}
+
+function openSmartParse() {
+  smartVisible.value = true
+  smartResult.value = {}
+  smartForm.value = defaultSmartForm()
+}
+
+async function runSmartParse() {
+  smartLoading.value = true
+  try {
+    smartResult.value = await smartParseTextfsmCli({
+      output: smartForm.value.output,
+      command: smartForm.value.command,
+      platform: smartForm.value.platform || undefined,
+      version: smartForm.value.version || undefined,
+      model: smartForm.value.model || undefined,
+    })
+  } finally {
+    smartLoading.value = false
   }
 }
 
@@ -296,6 +433,7 @@ function openEditor(row = null) {
       }
     : defaultForm()
   editorVisible.value = true
+  loadActionOptions(form.value.platform).catch(() => { actionOptions.value = [] })
   if (row) loadEditorContent(row.filename)
 }
 
@@ -489,5 +627,29 @@ onMounted(async () => {
 .netops-generated-pre {
   max-height: 320px;
   margin-top: 12px;
+}
+
+.netops-smart-form {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.netops-smart-meta {
+  margin-top: 12px;
+}
+
+.netops-action-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.netops-action-option-command {
+  color: var(--el-text-color-secondary);
+  font-family: Consolas, 'SFMono-Regular', Menlo, monospace;
+  font-size: 12px;
 }
 </style>
