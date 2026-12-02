@@ -4,7 +4,9 @@ from __future__ import annotations
 from django.http import HttpResponse
 from rest_framework import status
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import (
+    APIException, NotFound, PermissionDenied, ValidationError,
+)
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 
@@ -24,6 +26,7 @@ from . import (
     host_resources,
     knowledge_graph,
     services,
+    wan_line_ops,
     wan_ops,
 )
 
@@ -62,6 +65,23 @@ def _require_permission(request, code, message):
 def _wan_actor(request):
     username = request.user.get_username()
     return {'id': username, 'username': username, 'tenant_id': ''}
+
+
+class WanLineProbeUnavailable(APIException):
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    default_detail = 'WAN 线路探测与 SLA 依赖 PostgreSQL，当前数据库不可用。'
+    default_code = 'wan_line_probe_unavailable'
+
+
+def _run_line(function, *args, **kwargs):
+    try:
+        return function(*args, **kwargs)
+    except RuntimeError as exc:
+        if 'postgres' in str(exc).lower():
+            raise WanLineProbeUnavailable() from exc
+        raise translate_engine_exception(exc) from exc
+    except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+        raise translate_engine_exception(exc) from exc
 
 
 class MonitoringViewSet(NetopsServiceViewSet):
@@ -1100,6 +1120,10 @@ class WanLinkViewSet(NetopsServiceViewSet):
         'archive': 'netops.wan.view',
         'test_config': 'netops.wan.view',
         'test_collection': 'netops.wan.view',
+        'line_sla': 'netops.wan.view',
+        'quality_slots': 'netops.wan.view',
+        'probe_samples': 'netops.wan.view',
+        'probe_run': 'netops.wan.view',
     }
 
     def create(self, request):
@@ -1190,6 +1214,63 @@ class WanLinkViewSet(NetopsServiceViewSet):
             resource_id=pk,
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=['get'], url_path='line-sla')
+    def line_sla(self, request, pk=None):
+        persist = str(request.query_params.get('persist') or '').strip().lower() in {
+            '1', 'true', 'yes', 'on',
+        }
+        payload = _run_line(
+            wan_line_ops.line_sla, pk,
+            window=str(request.query_params.get('window') or '24h'),
+            persist_snapshot=persist,
+        )
+        if payload is None:
+            raise NotFound('WAN 链路不存在')
+        return Response(payload)
+
+    @action(detail=True, methods=['get'], url_path='quality-slots')
+    def quality_slots(self, request, pk=None):
+        page, page_size = _page_params(request, wan_line_ops.DEFAULT_PAGE_SIZE)
+        with engine_connection() as conn:
+            payload = _run(
+                wan_line_ops.quality_slots, conn, pk,
+                page=page, page_size=page_size,
+            )
+        if payload is None:
+            raise NotFound('WAN 链路不存在')
+        return Response(payload)
+
+    @action(detail=True, methods=['get'], url_path='probe-samples')
+    def probe_samples(self, request, pk=None):
+        page, page_size = _page_params(request, wan_line_ops.DEFAULT_PAGE_SIZE)
+        with engine_connection() as conn:
+            payload = _run(
+                wan_line_ops.probe_samples, conn, pk,
+                page=page, page_size=page_size,
+            )
+        if payload is None:
+            raise NotFound('WAN 链路不存在')
+        return Response(payload)
+
+    @action(detail=True, methods=['post'], url_path='probe-run')
+    def probe_run(self, request, pk=None):
+        _require_permission(request, 'netops.wan.manage', '没有执行 WAN 线路探测的权限。')
+        payload = _run_line(wan_line_ops.run_probe, pk)
+        mirror_event(
+            request,
+            action='netops.wan.line_probe.run',
+            title=f"执行 WAN 线路探测 {pk}",
+            summary=str(payload.get('status') or ''),
+            resource_type='netops.wan.link',
+            resource_id=str(pk),
+            metadata={
+                'contexts': payload.get('contexts'),
+                'samples': payload.get('samples'),
+                'reason_code': payload.get('reason_code'),
+            },
+        )
+        return Response(payload)
 
     @action(detail=True, methods=['get', 'put'], url_path='circuit')
     def circuit(self, request, pk=None):

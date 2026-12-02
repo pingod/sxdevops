@@ -575,6 +575,159 @@
 
           <div ref="historyChartRef" class="netops-trend-canvas" />
 
+          <h4 class="netops-drawer-title">证据优先 SLA</h4>
+          <div class="netops-detail-toolbar">
+            <el-select v-model="lineWindow" style="width: 140px" @change="loadLineEvidence">
+              <el-option label="最近 24 小时" value="24h" />
+              <el-option label="最近 7 天" value="7d" />
+              <el-option label="最近 30 天" value="30d" />
+              <el-option label="本月" value="month" />
+            </el-select>
+            <el-tag size="small" :type="lineSlaTagType(lineSla.status)">
+              {{ lineSlaStatusLabel(lineSla.status) }}
+            </el-tag>
+            <span class="netops-device-sub">{{ lineSlaReasonLabel(lineSla.reason_code) }}</span>
+            <div class="workbench-card-actions" style="margin-left: auto">
+              <el-button size="small" :loading="lineLoading" @click="loadLineEvidence">刷新</el-button>
+              <el-button
+                v-if="canManage"
+                size="small"
+                type="primary"
+                :loading="lineProbing"
+                @click="runLineProbe"
+              >
+                手动探测
+              </el-button>
+            </div>
+          </div>
+          <el-descriptions :column="4" border size="small" style="margin-top: 10px">
+            <el-descriptions-item label="观测可用率">
+              {{ formatPercent(lineSla.observed_availability) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="保守下界">
+              {{ formatPercent(lineSla.lower_bound) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="乐观上界">
+              {{ formatPercent(lineSla.upper_bound) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="覆盖率">
+              {{ formatPercent(lineSla.coverage_percent) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="质量槽">
+              {{ lineSla.slots ?? '-' }}
+            </el-descriptions-item>
+            <el-descriptions-item label="配置 / 策略版本">
+              {{ lineSla.configuration_version ?? '-' }} / {{ lineSla.policy_version ?? '-' }}
+            </el-descriptions-item>
+            <el-descriptions-item label="路径证据">
+              {{ lineSla.evidence?.path_proven ? '已验证' : '未验证' }}
+            </el-descriptions-item>
+            <el-descriptions-item label="窗口">
+              {{ formatTime(lineSla.window_start) }} ~ {{ formatTime(lineSla.window_end) }}
+            </el-descriptions-item>
+          </el-descriptions>
+          <el-alert
+            v-if="lineProbeResult"
+            :type="lineProbeResult.status === 'completed' ? 'success' : 'warning'"
+            :closable="true"
+            show-icon
+            :title="lineProbeSummary"
+            style="margin-top: 10px"
+          />
+
+          <div class="netops-detail-toolbar" style="margin-top: 12px">
+            <span class="netops-device-sub">质量槽（每分钟一条，按时间倒序）</span>
+            <span class="netops-device-sub" style="margin-left: auto">共 {{ lineSlotTotal }} 条</span>
+          </div>
+          <el-table v-loading="lineLoading" :data="lineSlots" size="small" stripe max-height="240">
+            <el-table-column label="时间段" min-width="220">
+              <template #default="{ row }">
+                {{ formatTime(row.slot_start) }} ~ {{ formatTime(row.slot_end) }}
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="slotTagType(row.status)">{{ slotStatusLabel(row.status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="样本" width="110">
+              <template #default="{ row }">
+                {{ row.eligible_sample_count || 0 }} / {{ row.sample_count || 0 }}
+              </template>
+            </el-table-column>
+            <el-table-column label="覆盖" width="90">
+              <template #default="{ row }">{{ formatPercent(row.coverage_percent) }}</template>
+            </el-table-column>
+            <el-table-column label="原因" min-width="180" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.reason_code || row.reason || '-' }}</template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无质量槽" :image-size="60" />
+            </template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination
+              v-model:current-page="lineSlotPage"
+              :page-size="linePageSize"
+              :total="lineSlotTotal"
+              layout="total, prev, pager, next"
+              @current-change="loadLineSlots"
+            />
+          </div>
+
+          <div class="netops-detail-toolbar" style="margin-top: 12px">
+            <span class="netops-device-sub">探测样本（原始执行结果，按时间倒序）</span>
+            <span class="netops-device-sub" style="margin-left: auto">共 {{ lineSampleTotal }} 条</span>
+          </div>
+          <el-table v-loading="lineLoading" :data="lineSamples" size="small" stripe max-height="260">
+            <el-table-column label="计划时间" width="170">
+              <template #default="{ row }">{{ formatTime(row.scheduled_at) }}</template>
+            </el-table-column>
+            <el-table-column label="目标" min-width="180">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span>{{ row.target_name || row.target_host || '-' }}</span>
+                  <span class="netops-device-sub">{{ row.protocol || '-' }} · {{ row.purpose || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="路径 / 执行" width="170">
+              <template #default="{ row }">
+                {{ pathStatusLabel(row.path_status) }} / {{ executionStatusLabel(row.execution_status) }}
+              </template>
+            </el-table-column>
+            <el-table-column label="时延" width="100">
+              <template #default="{ row }">
+                {{ row.latency_ms == null ? '-' : `${Number(row.latency_ms).toFixed(1)} ms` }}
+              </template>
+            </el-table-column>
+            <el-table-column label="丢包" width="90">
+              <template #default="{ row }">{{ formatPercent(row.packet_loss_percent) }}</template>
+            </el-table-column>
+            <el-table-column label="计入 SLA" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.sla_eligible ? 'success' : 'info'">
+                  {{ row.sla_eligible ? '是' : '否' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="错误" min-width="160" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.error_message || row.error_type || '-' }}</template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无探测样本" :image-size="60" />
+            </template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination
+              v-model:current-page="lineSamplePage"
+              :page-size="linePageSize"
+              :total="lineSampleTotal"
+              layout="total, prev, pager, next"
+              @current-change="loadLineSamples"
+            />
+          </div>
+
           <h4 class="netops-drawer-title">电路配置</h4>
           <div class="netops-detail-toolbar">
             <span class="netops-device-sub">
@@ -1080,6 +1233,7 @@ import {
   getWanCockpit,
   getWanCorrelation,
   getWanEndpointHistory,
+  getWanLineSla,
   getWanLinkHistory,
   getWanLinkOptions,
   getWanSla,
@@ -1089,9 +1243,12 @@ import {
   listWanLinks,
   listWanMaintenanceWindows,
   listWanProbeBindings,
+  listWanProbeSamples,
   listWanProbeTargets,
+  listWanQualitySlots,
   recomputeWanCorrelations,
   refreshWanCapacityRecommendations,
+  runWanLineProbe,
   saveWanMaintenanceWindow,
   saveWanProbeBinding,
   saveWanSla,
@@ -1199,6 +1356,18 @@ const linkForm = reactive({
 })
 
 const circuit = ref({})
+const lineWindow = ref('24h')
+const lineSla = ref({})
+const lineSlots = ref([])
+const lineSlotTotal = ref(0)
+const lineSlotPage = ref(1)
+const lineSamples = ref([])
+const lineSampleTotal = ref(0)
+const lineSamplePage = ref(1)
+const linePageSize = 20
+const lineLoading = ref(false)
+const lineProbing = ref(false)
+const lineProbeResult = ref(null)
 const endpointHistory = ref([])
 const sla = ref({})
 const slaWindow = ref('24h')
@@ -1346,9 +1515,134 @@ async function openLink(row) {
   circuit.value = {}
   endpointHistory.value = []
   sla.value = {}
+  lineSla.value = {}
+  lineSlots.value = []
+  lineSlotTotal.value = 0
+  lineSlotPage.value = 1
+  lineSamples.value = []
+  lineSampleTotal.value = 0
+  lineSamplePage.value = 1
+  lineProbeResult.value = null
   testResult.value = null
-  await Promise.all([loadHistory(), loadCircuit(row.id), loadSla(), loadEndpointHistory(row.id)])
+  await Promise.all([
+    loadHistory(), loadCircuit(row.id), loadSla(), loadEndpointHistory(row.id),
+    loadLineEvidence(),
+  ])
 }
+
+async function loadLineSla() {
+  if (!activeLink.value) return
+  lineSla.value = (await getWanLineSla(activeLink.value.id, { window: lineWindow.value })) || {}
+}
+
+async function loadLineSlots() {
+  if (!activeLink.value) return
+  const data = await listWanQualitySlots(activeLink.value.id, {
+    page: lineSlotPage.value,
+    page_size: linePageSize,
+  })
+  lineSlots.value = data?.items || []
+  lineSlotTotal.value = data?.total || 0
+}
+
+async function loadLineSamples() {
+  if (!activeLink.value) return
+  const data = await listWanProbeSamples(activeLink.value.id, {
+    page: lineSamplePage.value,
+    page_size: linePageSize,
+  })
+  lineSamples.value = data?.items || []
+  lineSampleTotal.value = data?.total || 0
+}
+
+async function loadLineEvidence() {
+  if (!activeLink.value) return
+  lineLoading.value = true
+  try {
+    await Promise.all([loadLineSla(), loadLineSlots(), loadLineSamples()])
+  } catch (error) {
+    ElMessage.error(errorText(error, '加载线路探测证据失败'))
+  } finally {
+    lineLoading.value = false
+  }
+}
+
+async function runLineProbe() {
+  if (!activeLink.value) return
+  lineProbing.value = true
+  try {
+    lineProbeResult.value = (await runWanLineProbe(activeLink.value.id)) || {}
+    ElMessage.success('线路探测已执行')
+    lineSlotPage.value = 1
+    lineSamplePage.value = 1
+    await loadLineEvidence()
+  } catch (error) {
+    ElMessage.error(errorText(error, '执行线路探测失败'))
+  } finally {
+    lineProbing.value = false
+  }
+}
+
+function lineSlaStatusLabel(status) {
+  return {
+    met: '达成',
+    breached: '未达成',
+    insufficient_data: '数据不足',
+    not_applicable: '不适用',
+  }[status] || status || '未知'
+}
+
+function lineSlaTagType(status) {
+  return {
+    met: 'success',
+    breached: 'danger',
+    insufficient_data: 'warning',
+    not_applicable: 'info',
+  }[status] || 'info'
+}
+
+function lineSlaReasonLabel(code) {
+  return {
+    policy_not_configured: '尚未配置 SLA 策略',
+    maintenance_excluded_period: '窗口全部落在维护期',
+    no_completed_slots: '窗口内没有已完成质量槽',
+    coverage_or_unknown_slots: '未知槽位或覆盖率不足',
+    availability_upper_below_target: '乐观上界低于目标',
+    path_evidence_unavailable: '路径证据不可用',
+    mixed_configuration_or_policy_versions: '窗口跨越多个配置/策略版本',
+    current_version_not_observed: '当前版本没有采样',
+    shared_interface_not_path_evidence: '共享接口无路径证据',
+    path_evidence_unavailable_shared: '共享接口无路径证据',
+  }[code] || code || ''
+
+}
+
+function slotStatusLabel(status) {
+  return { up: '正常', down: '中断', unknown: '未知' }[status] || status || '-'
+}
+
+function slotTagType(status) {
+  return { up: 'success', down: 'danger', unknown: 'info' }[status] || 'info'
+}
+
+function pathStatusLabel(status) {
+  return {
+    verified: '已验证', unverified: '未验证', invalid: '无效', unsupported: '不支持',
+  }[status] || status || '-'
+}
+
+function executionStatusLabel(status) {
+  return {
+    completed: '完成', failed: '失败', skipped: '跳过',
+    unsupported: '不支持', internal_error: '内部错误',
+  }[status] || status || '-'
+}
+
+const lineProbeSummary = computed(() => {
+  const result = lineProbeResult.value || {}
+  if (!result.status) return '-'
+  return `执行${result.status} · 上下文 ${result.contexts ?? 0} · 样本 ${result.samples ?? 0} · 链路 ${result.links ?? 0}${result.reason_code ? ` · ${result.reason_code}` : ''}`
+})
 
 async function loadCircuit(linkId) {
   try {

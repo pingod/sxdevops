@@ -4,6 +4,7 @@ import os
 import tempfile
 from pathlib import Path
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.test import SimpleTestCase, override_settings
@@ -15,7 +16,7 @@ from netops.monitoring import (
     alert_config_service, alert_service, capacity_history_service, capacity_service,
     collector_compile_service, incident_aggregation, incident_service,
     notification_channels, services, snmp_service, telemetry_publish_service,
-    topology_overrides, topology_service, wan_ops,
+    topology_overrides, topology_service, wan_line_ops, wan_ops,
 )
 from netops.core import notification_settings
 from netops.monitoring.urls import router
@@ -1687,3 +1688,224 @@ class WanOpsDelegationTests(SimpleTestCase):
             return_value=None,
         ):
             self.assertIsNone(wan_ops.update_alert_workflow('e2', 'close', {}, ''))
+
+
+class _WanLineConn:
+    """最小连接桩：按 SQL 关键字返回预置行。"""
+
+    def __init__(self, *, link=True, slots=None, samples=None, slot_total=0, sample_total=0):
+        self.link = link
+        self.slots = slots or []
+        self.samples = samples or []
+        self.slot_total = slot_total
+        self.sample_total = sample_total
+        self.executed = []
+
+    def execute(self, sql, params=()):
+        self.executed.append((sql, tuple(params)))
+        return self
+
+    def fetchone(self):
+        sql = self.executed[-1][0] if self.executed else ''
+        if 'FROM wan_links' in sql:
+            return {'id': 'link-1'} if self.link else None
+        if 'COUNT(*) AS count FROM wan_line_quality_slots' in sql:
+            return {'count': self.slot_total}
+        if 'COUNT(*) AS count FROM wan_line_probe_samples' in sql:
+            return {'count': self.sample_total}
+        return None
+
+    def fetchall(self):
+        sql = self.executed[-1][0] if self.executed else ''
+        if 'FROM wan_line_quality_slots' in sql:
+            return list(self.slots)
+        if 'FROM wan_line_probe_samples' in sql:
+            return list(self.samples)
+        return []
+
+
+def _line_sla_payload(**overrides):
+    payload = {
+        'link_id': 'link-1',
+        'tenant_id': 'tenant-default',
+        'window': '24h',
+        'window_start': '2026-01-01T00:00:00+00:00',
+        'window_end': '2026-01-02T00:00:00+00:00',
+        'status': 'met',
+        'reason_code': 'availability_lower_meets_target',
+        'reason': 'Coverage and lower bound meet target',
+        'observed': 99.95,
+        'lower': 99.8,
+        'upper': 100.0,
+        'observed_availability': 99.95,
+        'lower_bound': 99.8,
+        'upper_bound': 100.0,
+        'coverage': 99.5,
+        'coverage_percent': 99.5,
+        'slots': 1440,
+        'policy_version': 2,
+        'configuration_version': 3,
+        'configuration_versions': [3],
+        'policy_versions': [2],
+        'version_segments': [{'configuration_version': 3, 'policy_version': 2}],
+        'slot_stats': {'up': 1400, 'down': 5, 'unknown': 35, 'eligible_seconds': 86400,
+                       'observed_seconds': 84300, 'observed_slots': 1405,
+                       'expected_slots': 1440, 'missing_slots': 35,
+                       'fully_excluded_slots': 0, 'maintenance_excluded_seconds': 0,
+                       'maintenance_exclusion_count': 0, 'effective_start': '2026-01-01T00:00:00+00:00',
+                       'internal_marker': 'should be dropped'},
+        'evidence': {'source': 'wan_line_probe_samples', 'path_proven': True,
+                     'verified_sample_count': 1400,
+                     'evidence_refs': ['ref-1', 'ref-2'], 'secret': 'drop-me'},
+        'policy': {'availability_target_pct': 99.9, 'minimum_coverage_pct': 99},
+    }
+    payload.update(overrides)
+    return payload
+
+
+class WanLineOpsTests(SimpleTestCase):
+    def test_window_normalization_and_rejection(self):
+        self.assertEqual(wan_line_ops.normalize_window(''), '24h')
+        self.assertEqual(wan_line_ops.normalize_window('7D'), '7d')
+        self.assertEqual(wan_line_ops.normalize_window('month'), 'month')
+        for bad in ('24', '0h', 'x7d', '24hh', 'a' * 30):
+            with self.assertRaises(ValueError):
+                wan_line_ops.normalize_window(bad)
+
+    def test_page_params_clamp_and_validate(self):
+        self.assertEqual(wan_line_ops.page_params(), (1, wan_line_ops.DEFAULT_PAGE_SIZE))
+        self.assertEqual(wan_line_ops.page_params('3', '9999'), (3, wan_line_ops.MAX_PAGE_SIZE))
+        with self.assertRaises(ValueError):
+            wan_line_ops.page_params('x', 10)
+        with self.assertRaises(ValueError):
+            wan_line_ops.page_params(1, 'x')
+
+    def test_line_id_validation(self):
+        with self.assertRaisesMessage(ValueError, '不能为空'):
+            wan_line_ops._link_id('')
+        with self.assertRaises(ValueError):
+            wan_line_ops._link_id('x' * (wan_line_ops.MAX_ID + 1))
+
+    def test_line_sla_whitelists_fields_and_drops_evidence_refs(self):
+        with patch(
+            'netops.engine.services.wan_line_probe_service.get_wan_line_sla',
+            return_value=_line_sla_payload(),
+        ) as engine_call:
+            payload = wan_line_ops.line_sla('link-1', window='7D')
+        self.assertEqual(engine_call.call_args.kwargs['window'], '7d')
+        self.assertIsNone(engine_call.call_args.kwargs['tenant_id'])
+        self.assertFalse(engine_call.call_args.kwargs['persist_snapshot'])
+        self.assertNotIn('tenant_id', payload)
+        self.assertEqual(payload['status'], 'met')
+        self.assertEqual(payload['evidence']['evidence_ref_count'], 2)
+        self.assertNotIn('evidence_refs', payload['evidence'])
+        self.assertNotIn('secret', payload['evidence'])
+        self.assertNotIn('internal_marker', payload['slot_stats'])
+
+    def test_line_sla_returns_none_when_link_missing(self):
+        with patch(
+            'netops.engine.services.wan_line_probe_service.get_wan_line_sla',
+            return_value=None,
+        ):
+            self.assertIsNone(wan_line_ops.line_sla('link-x'))
+
+    def test_line_sla_maps_runtime_error_to_503_in_view(self):
+        from netops.monitoring.views import WanLineProbeUnavailable, WanLinkViewSet
+
+        view = WanLinkViewSet()
+        view.request = SimpleNamespace(query_params={})
+        with patch(
+            'netops.monitoring.wan_line_ops.line_sla',
+            side_effect=RuntimeError('WAN line probe/SLA service requires PostgreSQL'),
+        ):
+            with self.assertRaises(WanLineProbeUnavailable):
+                view.line_sla(SimpleNamespace(query_params={}), pk='link-1')
+
+    def test_quality_slots_paginate_and_whitelist(self):
+        conn = _WanLineConn(
+            slot_total=3,
+            slots=[{
+                'id': 'slot-1', 'link_id': 'link-1', 'slot_start': '2026-01-01T00:00:00+00:00',
+                'slot_end': '2026-01-01T00:01:00+00:00', 'status': 'up', 'reason_code': '',
+                'reason': '', 'configuration_version': 3, 'policy_version': 2,
+                'sample_count': 2, 'eligible_sample_count': 2, 'sent_count': 8,
+                'received_count': 8, 'coverage_percent': 100, 'algorithm_version': 'wan-sla-v1',
+                'evidence_refs': ['drop-me'],
+            }],
+        )
+        payload = wan_line_ops.quality_slots(conn, 'link-1', page=1, page_size=10)
+        self.assertEqual(payload['total'], 3)
+        self.assertEqual(payload['items'][0]['status'], 'up')
+        self.assertNotIn('evidence_refs', payload['items'][0])
+
+    def test_quality_slots_missing_link(self):
+        conn = _WanLineConn(link=False)
+        self.assertIsNone(wan_line_ops.quality_slots(conn, 'link-x'))
+
+    def test_probe_samples_whitelist(self):
+        conn = _WanLineConn(
+            sample_total=1,
+            samples=[{
+                'id': 's1', 'link_id': 'link-1', 'target_id': 't1', 'target_name': 'Probe',
+                'target_host': '198.51.100.1', 'purpose': 'availability', 'protocol': 'ICMP_PING',
+                'route_mode': 'default', 'source_ip': '', 'path_status': 'verified',
+                'scheduled_at': '2026-01-01T00:00:00+00:00', 'started_at': None, 'finished_at': None,
+                'execution_status': 'completed', 'success': True, 'sla_eligible': True,
+                'latency_ms': 12.5, 'sent_count': 4, 'received_count': 4,
+                'packet_loss_percent': 0, 'rtt_jitter_ms': 1.2, 'error_type': '',
+                'error_message': '', 'resolved_ip': '198.51.100.1',
+                'configuration_version': 3, 'policy_version': 2,
+                'path_evidence': {'secret': 'drop-me'}, 'result_json': {'raw': 'drop-me'},
+                'executor_id': 'exec-1',
+            }],
+        )
+        payload = wan_line_ops.probe_samples(conn, 'link-1')
+        item = payload['items'][0]
+        self.assertEqual(item['target_name'], 'Probe')
+        for dropped in ('path_evidence', 'result_json', 'executor_id'):
+            self.assertNotIn(dropped, item)
+
+    def test_run_probe_summarizes_execution(self):
+        engine_payload = {
+            'status': 'completed', 'scheduled_at': '2026-01-01T00:00:00+00:00',
+            'contexts': 2, 'samples': 2, 'links': 1, 'up': 1,
+            'sla': {'link-1': _line_sla_payload()},
+        }
+        with patch(
+            'netops.engine.services.wan_line_probe_service.run_wan_line_probe_once',
+            return_value=engine_payload,
+        ) as engine_call:
+            payload = wan_line_ops.run_probe('link-1')
+        self.assertEqual(engine_call.call_args.kwargs['link_id'], 'link-1')
+        self.assertEqual(engine_call.call_args.kwargs['tenant_id'], '')
+        self.assertEqual(payload['samples'], 2)
+        self.assertEqual(payload['sla']['link-1']['status'], 'met')
+        self.assertNotIn('evidence_refs', payload['sla']['link-1']['evidence'])
+
+
+class WanLineRouteTests(SimpleTestCase):
+    def test_line_routes_reverse(self):
+        from django.urls import reverse
+
+        self.assertEqual(
+            reverse('netops-wan-link-line-sla', args=['link-1']),
+            '/api/netops/wan-links/link-1/line-sla/',
+        )
+        self.assertEqual(
+            reverse('netops-wan-link-quality-slots', args=['link-1']),
+            '/api/netops/wan-links/link-1/quality-slots/',
+        )
+        self.assertEqual(
+            reverse('netops-wan-link-probe-samples', args=['link-1']),
+            '/api/netops/wan-links/link-1/probe-samples/',
+        )
+        self.assertEqual(
+            reverse('netops-wan-link-probe-run', args=['link-1']),
+            '/api/netops/wan-links/link-1/probe-run/',
+        )
+
+    def test_permissions_are_registered(self):
+        from netops.monitoring.views import WanLinkViewSet
+
+        for action in ('line_sla', 'quality_slots', 'probe_samples', 'probe_run'):
+            self.assertEqual(WanLinkViewSet.rbac_permissions[action], 'netops.wan.view')
