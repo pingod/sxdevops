@@ -42,6 +42,17 @@
           </span>
         </div>
         <div class="workbench-card-actions">
+          <el-dropdown trigger="click" :disabled="exporting" @command="exportReport">
+            <el-button :loading="exporting">导出报表</el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="devices:xlsx">设备资源报表（Excel）</el-dropdown-item>
+                <el-dropdown-item command="devices:csv">设备资源报表（CSV）</el-dropdown-item>
+                <el-dropdown-item command="interfaces:xlsx">接口流量报表（Excel）</el-dropdown-item>
+                <el-dropdown-item command="interfaces:csv">接口流量报表（CSV）</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
           <el-button
             v-if="canManage"
             :loading="healthRecording"
@@ -388,6 +399,7 @@ import { computed, onMounted, ref } from 'vue'
 import { Monitor, RefreshRight } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import {
+  exportMonitoringReport,
   getHealthSampleCoverage,
   getHostResources,
   getMonitoringCollectionHealth,
@@ -421,6 +433,7 @@ const detail = ref({ device: null, interfaces: [], trend: { series: [] } })
 
 const healthSamples = ref({ latest_ts: null, samples_24h: 0, sample_interval_seconds: null })
 const healthRecording = ref(false)
+const exporting = ref(false)
 
 const host = ref({ current: null, series: [], alerts: [], thresholds: {} })
 const hostRange = ref(24)
@@ -633,6 +646,39 @@ async function recordHealthSampleNow() {
     ElMessage.error(error?.response?.data?.detail || '设备健康采样失败')
   } finally {
     healthRecording.value = false
+  }
+}
+
+function downloadBlob(blob, filename) {
+  const url = window.URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  window.URL.revokeObjectURL(url)
+}
+
+async function exportReport(command) {
+  const [reportType, format] = String(command || '').split(':')
+  if (!reportType || !format) return
+  exporting.value = true
+  try {
+    const params = { format }
+    const keyword = search.value.trim()
+    if (keyword) params.keyword = keyword
+    if (reportType === 'devices' && availabilityFilter.value) {
+      params.status = availabilityFilter.value
+    }
+    const blob = await exportMonitoringReport(reportType, params)
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '')
+    downloadBlob(blob, `netops-${reportType}-report-${stamp}.${format}`)
+    ElMessage.success('监控报表已导出')
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '导出监控报表失败')
+  } finally {
+    exporting.value = false
   }
 }
 

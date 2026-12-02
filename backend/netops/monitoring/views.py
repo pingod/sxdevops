@@ -8,7 +8,7 @@ from rest_framework.exceptions import NotFound, PermissionDenied, ValidationErro
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 
-from netops.core.audit import mirror_event
+from netops.core.audit import mirror_event, mirror_failure
 from netops.core.db import engine_connection
 from netops.core.views import NetopsAPIView, NetopsServiceViewSet, translate_engine_exception
 
@@ -17,6 +17,7 @@ from . import (
     capacity_service,
     collection_diagnostics_ops,
     collection_health,
+    export_ops,
     health_samples,
     host_resources,
     knowledge_graph,
@@ -103,6 +104,65 @@ class CollectionHealthView(NetopsAPIView):
                 collection_health.collection_health, conn, request.query_params,
             )
         return Response(payload)
+
+
+class MonitoringExportView(NetopsAPIView):
+    """导出设备资源或接口流量报表（xlsx/csv）。"""
+
+    netops_module = 'monitoring'
+    required_permissions = ('netops.monitoring.view',)
+    report_type = 'devices'
+    export_title = '导出设备监控报表'
+
+    def get(self, request):
+        try:
+            with engine_connection() as conn:
+                payload = _run(
+                    export_ops.export, self.report_type,
+                    request.query_params, conn,
+                )
+        except Exception:
+            mirror_failure(
+                request,
+                action='netops.monitoring.export',
+                title=f'{self.export_title}失败',
+                error='导出监控报表失败，请稍后重试。',
+                resource_type='monitoring_report',
+                resource_id=self.report_type,
+                metadata={'report_type': self.report_type},
+            )
+            raise
+        response = HttpResponse(
+            payload['content'], content_type=payload['media_type'],
+        )
+        response['Content-Disposition'] = (
+            f'attachment; filename="{payload["filename"]}"'
+        )
+        response['X-Report-Format'] = payload['format']
+        mirror_event(
+            request,
+            action='netops.monitoring.export',
+            title=self.export_title,
+            summary=f'{self.report_type} · {payload["format"]}',
+            resource_type='monitoring_report',
+            resource_id=self.report_type,
+            metadata={
+                'report_type': self.report_type,
+                'format': payload['format'],
+                'filters': payload['filters'],
+            },
+        )
+        return response
+
+
+class DeviceMonitoringExportView(MonitoringExportView):
+    report_type = 'devices'
+    export_title = '导出设备监控报表'
+
+
+class InterfaceMonitoringExportView(MonitoringExportView):
+    report_type = 'interfaces'
+    export_title = '导出接口监控报表'
 
 
 def _host_range_hours(request):
