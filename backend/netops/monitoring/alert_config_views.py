@@ -11,7 +11,7 @@ from netops.core.audit import mirror_event
 from netops.core.db import engine_connection
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
-from . import alert_config_service, notification_channels
+from . import alert_config_service, alert_rule_insights, notification_channels
 
 
 def _run(function, *args, **kwargs):
@@ -361,3 +361,44 @@ class AlertConfigViewSet(NetopsServiceViewSet):
             resource_id=window_id,
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+    # ----- 规则洞察（只读） -----
+
+    def _insights_tenant(self):
+        from netops.engine.core.tenant_policy import tenant_scope_for_user
+
+        return tenant_scope_for_user(self.netops_user())
+
+    @action(detail=False, methods=['get'], url_path='notification-groups')
+    def notification_groups(self, request):
+        payload = _run(
+            alert_rule_insights.load_notification_groups, self._insights_tenant(),
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['get'], url_path='scope-catalog')
+    def scope_catalog(self, request):
+        search = _run(alert_rule_insights.normalize_search, request.query_params.get('search'))
+        device_ids = _run(
+            alert_rule_insights.parse_device_ids, request.query_params.get('device_ids'),
+        )
+        with engine_connection() as conn:
+            payload = _run(
+                alert_rule_insights.load_scope_catalog,
+                conn, self.netops_user(), search=search, device_ids=device_ids,
+            )
+        return Response(payload)
+
+    @action(detail=False, methods=['get'], url_path='rule-preview')
+    def rule_preview(self, request):
+        return Response(_run(alert_rule_insights.load_rule_preview))
+
+    @action(detail=False, methods=['get'], url_path='rule-history')
+    def rule_history(self, request):
+        limit = _run(alert_rule_insights.parse_limit, request.query_params.get('limit'))
+        rule_id = _run(alert_rule_insights.normalize_rule_id, request.query_params.get('rule_id'))
+        payload = _run(
+            alert_rule_insights.load_rule_history,
+            limit=limit, rule_id=rule_id, tenant_id=self._insights_tenant(),
+        )
+        return Response(payload)

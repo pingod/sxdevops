@@ -35,7 +35,7 @@
           <span class="toolbar-desc">静默只抑制通知、保留告警记录；维护窗口按资源或条件匹配并抑制窗口内的通知。</span>
         </div>
         <div class="workbench-card-actions">
-          <el-button :loading="loading" @click="loadAll">
+          <el-button :loading="loading || insights.loading" @click="refreshCurrent">
             <el-icon><RefreshRight /></el-icon>
             刷新
           </el-button>
@@ -230,6 +230,180 @@
             </template>
           </el-table>
         </el-tab-pane>
+
+        <el-tab-pane label="规则洞察" name="insights">
+          <div v-loading="insights.loading">
+            <div class="audit-grid insights-stats">
+              <div class="audit-card audit-card--inline">
+                <div class="stat-value">{{ insights.preview.alerts_24h }}</div>
+                <div class="stat-label">近 24 小时告警</div>
+              </div>
+              <div class="audit-card audit-card--inline audit-card--success">
+                <div class="stat-value">{{ insights.preview.resolved_24h }}</div>
+                <div class="stat-label">近 24 小时恢复</div>
+              </div>
+              <div class="audit-card audit-card--inline audit-card--warning">
+                <div class="stat-value">{{ insights.preview.repeated_key_count }}</div>
+                <div class="stat-label">重复告警组</div>
+              </div>
+              <div class="audit-card audit-card--inline audit-card--danger">
+                <div class="stat-value">{{ insights.notificationGroups.length }}</div>
+                <div class="stat-label">通知分组</div>
+              </div>
+            </div>
+
+            <div class="insights-columns">
+              <div class="insights-section">
+                <div class="insights-section-head">
+                  <span class="insights-section-title">重复告警</span>
+                  <span class="netops-muted">近 24 小时按去重键聚合</span>
+                </div>
+                <el-table :data="insights.preview.top_repeated_alerts" size="small" stripe>
+                  <el-table-column prop="title" label="告警" min-width="180" show-overflow-tooltip />
+                  <el-table-column label="级别" width="86">
+                    <template #default="{ row }">
+                      <el-tag size="small" :type="severityTag(row.severity)">{{ severityLabel(row.severity) }}</el-tag>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="event_count" label="次数" width="70" />
+                  <el-table-column label="最近发生" width="160">
+                    <template #default="{ row }">{{ formatTime(row.last_seen) }}</template>
+                  </el-table-column>
+                  <template #empty>
+                    <el-empty description="近 24 小时没有重复告警" :image-size="60" />
+                  </template>
+                </el-table>
+              </div>
+
+              <div class="insights-section">
+                <div class="insights-section-head">
+                  <span class="insights-section-title">未关闭告警与通知分组</span>
+                </div>
+                <el-table :data="insights.preview.open_alert_groups" size="small" stripe>
+                  <el-table-column prop="title" label="告警" min-width="160" show-overflow-tooltip />
+                  <el-table-column label="级别" width="86">
+                    <template #default="{ row }">
+                      <el-tag size="small" :type="severityTag(row.severity)">{{ severityLabel(row.severity) }}</el-tag>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="open_count" label="未关闭" width="80" />
+                  <template #empty>
+                    <el-empty description="没有未关闭告警" :image-size="60" />
+                  </template>
+                </el-table>
+                <div class="insights-options">
+                  <el-tag
+                    v-for="group in insights.notificationGroups"
+                    :key="group.name"
+                    size="small"
+                    type="info"
+                  >{{ group.name }} · {{ group.member_count }}</el-tag>
+                  <span v-if="!insights.notificationGroups.length" class="netops-muted">暂无通知分组</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="insights-section">
+              <div class="insights-section-head">
+                <span class="insights-section-title">规则变更历史</span>
+                <div class="insights-filters">
+                  <el-select
+                    v-model="insights.historyRuleId"
+                    placeholder="全部规则"
+                    clearable
+                    filterable
+                    size="small"
+                    class="insights-select"
+                    @change="loadInsightHistory"
+                  >
+                    <el-option
+                      v-for="rule in rules.items"
+                      :key="rule.id"
+                      :label="rule.name"
+                      :value="rule.id"
+                    />
+                  </el-select>
+                  <el-select
+                    v-model="insights.historyLimit"
+                    size="small"
+                    class="insights-limit"
+                    @change="loadInsightHistory"
+                  >
+                    <el-option v-for="size in [10, 20, 50, 100]" :key="size" :label="`最近 ${size} 条`" :value="size" />
+                  </el-select>
+                </div>
+              </div>
+              <el-table :data="insights.history.items" size="small" stripe>
+                <el-table-column label="时间" width="170">
+                  <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+                </el-table-column>
+                <el-table-column prop="snapshot.name" label="规则" min-width="180" show-overflow-tooltip />
+                <el-table-column prop="snapshot.metric_type" label="指标" min-width="140" />
+                <el-table-column label="级别" width="86">
+                  <template #default="{ row }">
+                    <el-tag size="small" :type="severityTag(row.snapshot.severity)">{{ severityLabel(row.snapshot.severity) }}</el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="阈值" width="80">
+                  <template #default="{ row }">{{ row.snapshot.threshold ?? '-' }}</template>
+                </el-table-column>
+                <el-table-column label="启用" width="70">
+                  <template #default="{ row }">
+                    <el-tag size="small" :type="row.snapshot.enabled ? 'success' : 'info'">{{ row.snapshot.enabled ? '是' : '否' }}</el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="changed_by" label="操作人" width="110" />
+                <template #empty>
+                  <el-empty description="暂无规则变更历史" :image-size="60" />
+                </template>
+              </el-table>
+            </div>
+
+            <div class="insights-section">
+              <div class="insights-section-head">
+                <span class="insights-section-title">授权范围目录</span>
+                <div class="insights-filters">
+                  <el-input
+                    v-model="insights.scopeSearch"
+                    placeholder="按名称 / IP / 序列号检索设备"
+                    clearable
+                    size="small"
+                    class="insights-search"
+                    @keyup.enter="loadInsightScope"
+                  />
+                  <el-button size="small" :loading="insights.scopeLoading" @click="loadInsightScope">检索</el-button>
+                </div>
+              </div>
+              <el-alert
+                v-if="insights.scope.missing_device_ids.length"
+                type="warning"
+                :closable="false"
+                show-icon
+                :title="`以下设备不在授权范围内或不存在：${insights.scope.missing_device_ids.join('、')}`"
+                style="margin-bottom: 10px"
+              />
+              <div class="insights-options">
+                <el-tag v-for="item in insights.scope.sites" :key="`site-${item.value}`" size="small" type="info">站点 {{ item.value }} · {{ item.count }}</el-tag>
+                <el-tag v-for="item in insights.scope.roles" :key="`role-${item.value}`" size="small" type="info">角色 {{ item.value }} · {{ item.count }}</el-tag>
+                <el-tag v-for="item in insights.scope.categories" :key="`category-${item.value}`" size="small" type="info">类别 {{ item.value }} · {{ item.count }}</el-tag>
+                <el-tag v-for="item in insights.scope.platforms" :key="`platform-${item.value}`" size="small" type="info">平台 {{ item.value }} · {{ item.count }}</el-tag>
+                <span v-if="!insights.scope.sites.length && !insights.scope.roles.length && !insights.scope.platforms.length" class="netops-muted">暂无范围候选</span>
+              </div>
+              <el-table :data="insights.scope.devices" size="small" stripe>
+                <el-table-column prop="hostname" label="设备" min-width="170" show-overflow-tooltip />
+                <el-table-column prop="ip_address" label="IP" width="140" />
+                <el-table-column prop="platform" label="平台" width="110" />
+                <el-table-column prop="role" label="角色" width="110" />
+                <el-table-column prop="site" label="站点" min-width="120" />
+                <el-table-column prop="status" label="状态" width="90" />
+                <template #empty>
+                  <el-empty description="输入关键词检索授权范围内的设备" :image-size="60" />
+                </template>
+              </el-table>
+              <div class="insights-footnote">共 {{ insights.scope.device_total }} 台匹配设备，最多展示前 50 台。</div>
+            </div>
+          </div>
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -371,7 +545,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, RefreshRight, SetUp } from '@element-plus/icons-vue'
 import {
@@ -384,7 +558,11 @@ import {
   deleteNotificationChannel,
   expireAlertSilence,
   getAlertNotificationSettings,
+  getAlertRulePreview,
+  getAlertRuleScopeCatalog,
   listAlertMaintenanceWindows,
+  listAlertRuleHistory,
+  listAlertRuleNotificationGroups,
   listAlertRules,
   listAlertSilences,
   listNotificationChannels,
@@ -413,6 +591,28 @@ const notificationSettings = reactive({
   env_enabled: true,
   effective_enabled: true,
   env_variable: 'NEXORA_AUTOMATIC_NOTIFICATIONS_ENABLED',
+})
+
+const emptyInsightScope = () => ({
+  sites: [], roles: [], categories: [], platforms: [],
+  devices: [], device_total: 0, missing_device_ids: [],
+})
+const insights = reactive({
+  loading: false,
+  preview: {
+    alerts_24h: 0,
+    resolved_24h: 0,
+    repeated_key_count: 0,
+    top_repeated_alerts: [],
+    open_alert_groups: [],
+  },
+  notificationGroups: [],
+  history: { items: [] },
+  historyRuleId: '',
+  historyLimit: 20,
+  scopeSearch: '',
+  scopeLoading: false,
+  scope: emptyInsightScope(),
 })
 
 const ruleDialogVisible = ref(false)
@@ -563,6 +763,60 @@ async function saveNotificationSettings(value) {
   } finally {
     notificationSettingsSaving.value = false
   }
+}
+
+async function loadInsightHistory() {
+  const data = await listAlertRuleHistory({
+    limit: insights.historyLimit,
+    rule_id: insights.historyRuleId || '',
+  })
+  insights.history = { items: data?.items || [] }
+}
+
+async function loadInsightScope() {
+  insights.scopeLoading = true
+  try {
+    const data = await getAlertRuleScopeCatalog({ search: insights.scopeSearch.trim() })
+    insights.scope = { ...emptyInsightScope(), ...(data || {}) }
+  } finally {
+    insights.scopeLoading = false
+  }
+}
+
+async function loadInsights() {
+  insights.loading = true
+  errorMessage.value = ''
+  const results = await Promise.allSettled([
+    getAlertRulePreview(),
+    listAlertRuleNotificationGroups(),
+    loadInsightHistory(),
+    loadInsightScope(),
+  ])
+  if (results[0].status === 'fulfilled') {
+    insights.preview = {
+      ...insights.preview,
+      ...(results[0].value || {}),
+    }
+  }
+  if (results[1].status === 'fulfilled') {
+    insights.notificationGroups = results[1].value?.items || []
+  }
+  if (results.some(item => item.status === 'rejected')) {
+    errorMessage.value = '部分规则洞察读取失败，请确认引擎与数据库可用。'
+  }
+  insights.loading = false
+}
+
+watch(activeTab, (tab) => {
+  if (tab === 'insights') loadInsights()
+})
+
+function refreshCurrent() {
+  if (activeTab.value === 'insights') {
+    loadInsights()
+    return
+  }
+  loadAll()
 }
 
 async function loadAll() {
@@ -906,5 +1160,64 @@ onMounted(loadAll)
   font-size: 12px;
   line-height: 1.5;
   margin-top: 2px;
+}
+
+.insights-stats {
+  margin-bottom: 16px;
+}
+
+.insights-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.insights-section {
+  margin-bottom: 16px;
+}
+
+.insights-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.insights-section-title {
+  font-weight: 600;
+}
+
+.insights-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.insights-select {
+  width: 200px;
+}
+
+.insights-limit {
+  width: 120px;
+}
+
+.insights-search {
+  width: 240px;
+}
+
+.insights-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0;
+}
+
+.insights-footnote {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  margin-top: 8px;
 }
 </style>
