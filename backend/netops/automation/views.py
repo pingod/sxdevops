@@ -13,6 +13,7 @@ from netops.core.views import NetopsConflict, NetopsServiceViewSet, translate_en
 from rbac.permissions import build_rbac_permission
 
 from . import (
+    execution_history as execution_history_ops,
     inspection_report,
     job_monitor,
     playbook_runs,
@@ -30,6 +31,10 @@ def _run(function, *args, **kwargs):
         raise NetopsConflict(str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
         raise translate_engine_exception(exc) from exc
+
+
+def _has_action_permission(request, code):
+    return build_rbac_permission(code)().has_permission(request, None)
 
 
 def _paged(request, default_size=20):
@@ -171,6 +176,8 @@ class InspectionViewSet(NetopsServiceViewSet):
         'items': 'netops.inspection.view',
         'rules': 'netops.inspection.view',
         'rule_detail': 'netops.inspection.view',
+        'execution_history': 'netops.inspection.view',
+        'execution_summary': 'netops.inspection.view',
     }
 
     def get_permissions(self):
@@ -249,6 +256,46 @@ class InspectionViewSet(NetopsServiceViewSet):
             services.list_device_inspection_history, device_id, limit=limit
         )
         return Response({'items': payload, 'total': len(payload)})
+
+    def _history_scope(self, request):
+        """把当前账号的权限翻译成跨来源可见范围。
+
+        巡检记录所有持有 ``netops.inspection.view`` 的账号都可见；Playbook
+        执行记录需要额外的 ``netops.playbook.view``；配置备份属于管理员
+        运维面，只有网络运维管理员能看到。
+        """
+        include_playbooks = _has_action_permission(request, 'netops.playbook.view')
+        include_backup_runs = include_playbooks and _is_netops_admin(request.user)
+        return {
+            'user': self.netops_user(),
+            'include_playbooks': include_playbooks,
+            'include_backup_runs': include_backup_runs,
+        }
+
+    @action(detail=False, methods=['get'], url_path='execution-history')
+    def execution_history(self, request):
+        payload = _run(
+            execution_history_ops.list_execution_history,
+            page=request.query_params.get('page') or 1,
+            page_size=(
+                request.query_params.get('page_size')
+                or request.query_params.get('limit')
+                or execution_history_ops.DEFAULT_PAGE_SIZE
+            ),
+            trigger_type=request.query_params.get('trigger_type') or 'all',
+            query=request.query_params.get('query') or request.query_params.get('q') or '',
+            **self._history_scope(request),
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['get'], url_path='execution-summary')
+    def execution_summary(self, request):
+        payload = _run(
+            execution_history_ops.execution_summary,
+            window_hours=request.query_params.get('window_hours') or 24,
+            **self._history_scope(request),
+        )
+        return Response(payload)
 
     @action(detail=False, methods=['post'])
     def run(self, request):

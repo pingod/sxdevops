@@ -596,6 +596,8 @@ export const retryAutomationJob = (id) => request.post(`/netops/automation/jobs/
 export const listInspectionRuns = (params = {}) => request.get('/netops/automation/inspection/', { params })
 export const getInspectionRun = (id) => request.get(`/netops/automation/inspection/${id}/`)
 export const getInspectionTrends = (params = {}) => request.get('/netops/automation/inspection/trends/', { params })
+export const listInspectionExecutionHistory = (params = {}) => request.get('/netops/automation/inspection/execution-history/', { params })
+export const getInspectionExecutionSummary = (params = {}) => request.get('/netops/automation/inspection/execution-summary/', { params })
 export const exportInspectionReport = (id, format, params = {}) => request.get(
   `/netops/automation/inspection/${id}/export/`,
   { params: { format, ...params }, responseType: 'blob' },

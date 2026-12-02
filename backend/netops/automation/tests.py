@@ -8,6 +8,7 @@ from unittest import mock
 from django.apps import apps as django_apps
 from django.test import SimpleTestCase, override_settings
 from django.urls import reverse
+from rest_framework.request import Request
 from rest_framework.test import APIRequestFactory
 
 # 引擎模块在导入期读取 DATABASE_URL；设置占位值不会建立连接。
@@ -15,6 +16,7 @@ os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
 from netops.automation import (
+    execution_history,
     inspection_rules,
     inspection_trends,
     job_monitor,
@@ -107,6 +109,14 @@ class AutomationRouteTests(SimpleTestCase):
         self.assertEqual(
             reverse('netops-inspection-rule-detail', kwargs={'rule_id': 'rule-1'}),
             '/api/netops/automation/inspection/rules/rule-1/',
+        )
+        self.assertEqual(
+            reverse('netops-inspection-execution-history'),
+            '/api/netops/automation/inspection/execution-history/',
+        )
+        self.assertEqual(
+            reverse('netops-inspection-execution-summary'),
+            '/api/netops/automation/inspection/execution-summary/',
         )
 
     def test_script_routes_are_reversible(self):
@@ -323,6 +333,13 @@ class AutomationPermissionTests(SimpleTestCase):
             self._codes(JobViewSet, 'logs', 'GET'),
             ('netops.job.view',),
         )
+
+    def test_execution_history_reads_require_inspection_view(self):
+        for action_name in ('execution_history', 'execution_summary'):
+            self.assertEqual(
+                self._codes(InspectionViewSet, action_name, 'GET'),
+                ('netops.inspection.view',),
+            )
 
     def test_inspection_run_requires_manage(self):
         self.assertEqual(
@@ -1888,3 +1905,181 @@ class PlaybookChangeOrderAuthorizationTests(SimpleTestCase):
         self.assertEqual(detail['execution_started_by'], 'u-2')
         self.assertEqual(detail['execution_request_hash'], 'b' * 64)
         self.assertEqual(connection.commits, 1)
+
+
+class ExecutionHistoryPayloadTests(SimpleTestCase):
+    """统一执行历史：参数收敛、权限范围透传与分页计算。"""
+
+    class _Service:
+        def __init__(self, items=None, total=0):
+            self.items = items or []
+            self.total = total
+            self.calls = []
+
+        def get_execution_history(self, **kwargs):
+            self.calls.append(('history', kwargs))
+            return {
+                'items': list(self.items),
+                'total': self.total,
+                'page': kwargs['page'],
+                'page_size': kwargs['page_size'],
+            }
+
+        def get_recent_execution_status_summary(self, **kwargs):
+            self.calls.append(('summary', kwargs))
+            return {
+                'pending': 1, 'running': 2, 'success': 3, 'abnormal': 4,
+                'total': 10, 'window_hours': kwargs['window_hours'],
+            }
+
+    def _run(self, service, **kwargs):
+        with mock.patch.object(
+            execution_history, '_history_service', return_value=service
+        ):
+            return execution_history.list_execution_history(**kwargs)
+
+    def test_defaults_and_scope_are_forwarded(self):
+        service = self._Service(items=[{'id': 'r-1', 'source': 'inspection'}], total=11)
+        payload = self._run(
+            service, user={'id': 'u-1', 'role': 'Viewer'},
+            include_playbooks=False, include_backup_runs=False,
+        )
+        _kind, kwargs = service.calls[-1]
+        self.assertEqual(kwargs['page'], 1)
+        self.assertEqual(kwargs['page_size'], execution_history.DEFAULT_PAGE_SIZE)
+        self.assertEqual(kwargs['trigger_type'], 'all')
+        self.assertEqual(kwargs['query'], '')
+        self.assertEqual(kwargs['user'], {'id': 'u-1', 'role': 'Viewer'})
+        self.assertFalse(kwargs['include_playbooks'])
+        self.assertFalse(kwargs['include_backup_runs'])
+        self.assertEqual(payload['total'], 11)
+        self.assertEqual(payload['total_pages'], 2)
+        self.assertEqual(payload['items'][0]['source'], 'inspection')
+
+    def test_page_size_and_page_are_clamped(self):
+        service = self._Service()
+        self._run(service, page=0, page_size=9999, user={})
+        _kind, kwargs = service.calls[-1]
+        self.assertEqual(kwargs['page'], 1)
+        self.assertEqual(kwargs['page_size'], execution_history.MAX_PAGE_SIZE)
+        self._run(service, page='abc', page_size='xyz', user={})
+        _kind, kwargs = service.calls[-1]
+        self.assertEqual(kwargs['page'], 1)
+        self.assertEqual(kwargs['page_size'], execution_history.DEFAULT_PAGE_SIZE)
+
+    def test_unknown_trigger_type_and_long_query_are_rejected(self):
+        service = self._Service()
+        with self.assertRaises(ValueError):
+            self._run(service, trigger_type='cron', user={})
+        with self.assertRaises(ValueError):
+            self._run(
+                service, query='x' * (execution_history.MAX_QUERY_LENGTH + 1), user={}
+            )
+        self.assertEqual(service.calls, [])
+
+    def test_known_trigger_types_are_accepted(self):
+        service = self._Service()
+        for trigger in ('all', 'manual', 'plan', 'job'):
+            self._run(service, trigger_type=trigger, user={})
+            self.assertEqual(service.calls[-1][1]['trigger_type'], trigger)
+
+    def test_summary_forwards_window_and_scope(self):
+        service = self._Service()
+        with mock.patch.object(
+            execution_history, '_history_service', return_value=service
+        ):
+            payload = execution_history.execution_summary(
+                user={'id': 'u-1'}, include_playbooks=True,
+                include_backup_runs=False, window_hours=9999,
+            )
+        _kind, kwargs = service.calls[-1]
+        self.assertEqual(kwargs['window_hours'], execution_history.MAX_SUMMARY_HOURS)
+        self.assertTrue(kwargs['include_playbooks'])
+        self.assertFalse(kwargs['include_backup_runs'])
+        self.assertEqual(payload['total'], 10)
+        self.assertTrue(payload['include_playbooks'])
+
+    def test_empty_history_reports_one_page(self):
+        service = self._Service(items=[], total=0)
+        payload = self._run(service, user={})
+        self.assertEqual(payload['items'], [])
+        self.assertEqual(payload['total_pages'], 1)
+
+
+class InspectionExecutionHistoryViewTests(SimpleTestCase):
+    """执行历史视图：权限范围翻译与查询参数映射。"""
+
+    def _call(self, path, *, action='execution_history', playbook=True, admin=False):
+        view = InspectionViewSet()
+        view.action = action
+        request = Request(APIRequestFactory().get(path))
+        with mock.patch.object(
+            InspectionViewSet, 'netops_user',
+            return_value={'id': 'u-1', 'role': 'Administrator' if admin else 'Viewer'},
+        ), mock.patch(
+            'netops.automation.views._has_action_permission', return_value=playbook,
+        ), mock.patch(
+            'netops.automation.views._is_netops_admin', return_value=admin,
+        ):
+            method = getattr(view, action)
+            response = method(request)
+        return response.data
+
+    def test_admin_sees_all_sources(self):
+        with mock.patch.object(
+            execution_history, 'list_execution_history',
+            return_value={'items': [], 'total': 0},
+        ) as history_mock:
+            self._call(
+                '/api/netops/automation/inspection/execution-history/?page=2&page_size=5'
+                '&trigger_type=plan&query=core',
+                playbook=True, admin=True,
+            )
+        kwargs = history_mock.call_args.kwargs
+        self.assertEqual(kwargs['page'], '2')
+        self.assertEqual(kwargs['page_size'], '5')
+        self.assertEqual(kwargs['trigger_type'], 'plan')
+        self.assertEqual(kwargs['query'], 'core')
+        self.assertTrue(kwargs['include_playbooks'])
+        self.assertTrue(kwargs['include_backup_runs'])
+        self.assertEqual(kwargs['user']['id'], 'u-1')
+
+    def test_viewer_without_playbook_permission_sees_inspection_only(self):
+        with mock.patch.object(
+            execution_history, 'list_execution_history',
+            return_value={'items': [], 'total': 0},
+        ) as history_mock:
+            self._call(
+                '/api/netops/automation/inspection/execution-history/',
+                playbook=False, admin=False,
+            )
+        kwargs = history_mock.call_args.kwargs
+        self.assertFalse(kwargs['include_playbooks'])
+        self.assertFalse(kwargs['include_backup_runs'])
+        self.assertEqual(kwargs['trigger_type'], 'all')
+
+    def test_playbook_viewer_cannot_see_backup_runs(self):
+        with mock.patch.object(
+            execution_history, 'list_execution_history',
+            return_value={'items': [], 'total': 0},
+        ) as history_mock:
+            self._call(
+                '/api/netops/automation/inspection/execution-history/',
+                playbook=True, admin=False,
+            )
+        kwargs = history_mock.call_args.kwargs
+        self.assertTrue(kwargs['include_playbooks'])
+        self.assertFalse(kwargs['include_backup_runs'])
+
+    def test_summary_maps_window_hours(self):
+        with mock.patch.object(
+            execution_history, 'execution_summary',
+            return_value={'total': 0},
+        ) as summary_mock:
+            self._call(
+                '/api/netops/automation/inspection/execution-summary/?window_hours=48',
+                action='execution_summary', playbook=True, admin=True,
+            )
+        kwargs = summary_mock.call_args.kwargs
+        self.assertEqual(kwargs['window_hours'], '48')
+        self.assertTrue(kwargs['include_backup_runs'])

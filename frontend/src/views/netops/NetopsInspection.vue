@@ -274,6 +274,85 @@
             <el-pagination v-model:current-page="ruleFilters.page" v-model:page-size="ruleFilters.page_size" :total="ruleTotal" :page-sizes="[10, 20, 50]" layout="total, sizes, prev, pager, next" @current-change="loadRules" @size-change="resetRules" />
           </div>
         </el-tab-pane>
+
+        <el-tab-pane label="执行历史" name="history">
+          <div class="audit-grid execution-summary-grid">
+            <div class="audit-card audit-card--inline">
+              <div class="stat-value">{{ executionSummary.total }}</div>
+              <div class="stat-label">近 {{ executionSummary.window_hours }} 小时执行</div>
+            </div>
+            <div class="audit-card audit-card--inline">
+              <div class="stat-value">{{ executionSummary.pending }}</div>
+              <div class="stat-label">待执行</div>
+            </div>
+            <div class="audit-card audit-card--inline audit-card--warning">
+              <div class="stat-value">{{ executionSummary.running }}</div>
+              <div class="stat-label">执行中</div>
+            </div>
+            <div class="audit-card audit-card--inline audit-card--success">
+              <div class="stat-value">{{ executionSummary.success }}</div>
+              <div class="stat-label">成功</div>
+            </div>
+            <div class="audit-card audit-card--inline audit-card--danger">
+              <div class="stat-value">{{ executionSummary.abnormal }}</div>
+              <div class="stat-label">异常</div>
+            </div>
+          </div>
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-input v-model="historyFilters.query" clearable placeholder="搜索名称 / 执行人 / 状态" style="width: 240px" @keyup.enter="resetHistory" />
+              <el-select v-model="historyFilters.trigger_type" style="width: 140px" @change="resetHistory">
+                <el-option label="全部来源" value="all" />
+                <el-option label="手动执行" value="manual" />
+                <el-option label="计划触发" value="plan" />
+                <el-option label="定时作业" value="job" />
+              </el-select>
+              <el-button type="primary" @click="resetHistory">查询</el-button>
+            </div>
+            <div class="workbench-toolbar-right">
+              <el-button :loading="loading.history" @click="loadHistory">刷新</el-button>
+            </div>
+          </div>
+          <el-table v-loading="loading.history" :data="historyRows" stripe>
+            <el-table-column label="执行" min-width="240">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.name || row.id }}</span>
+                  <span class="netops-device-sub">{{ formatTime(row.started_at) }} · {{ historyTriggerLabel(row.trigger_type) }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="来源" width="120">
+              <template #default="{ row }">
+                <el-tag size="small" effect="plain">{{ historySourceLabel(row.source) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="110">
+              <template #default="{ row }">
+                <el-tag size="small" :type="historyStatusTag(row.status)">{{ historyStatusLabel(row.status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="设备" width="150">
+              <template #default="{ row }">
+                <span>{{ row.total_devices || 0 }} 台</span>
+                <span class="netops-device-sub">成功 {{ row.success_count || 0 }} / 失败 {{ row.failed_count || 0 }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="部分 / 跳过" width="120">
+              <template #default="{ row }">{{ row.partial_count || 0 }} / {{ row.skipped_count || 0 }}</template>
+            </el-table-column>
+            <el-table-column label="执行人" width="140" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.created_by || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="耗时" width="110">
+              <template #default="{ row }">{{ historyDuration(row.duration_ms) }}</template>
+            </el-table-column>
+            <template #empty><el-empty description="窗口内暂无执行记录" :image-size="80" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination v-model:current-page="historyFilters.page" v-model:page-size="historyFilters.page_size" :total="historyTotal" :page-sizes="[10, 20, 50]" layout="total, sizes, prev, pager, next" @current-change="loadHistory" @size-change="resetHistory" />
+          </div>
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -495,9 +574,11 @@ import {
   deleteInspectionRule,
   deleteInspectionSchedule,
   exportInspectionReport,
+  getInspectionExecutionSummary,
   getInspectionRun,
   getInspectionTrends,
   listAutomationScripts,
+  listInspectionExecutionHistory,
   listInspectionItems,
   listInspectionRules,
   listInspectionRuns,
@@ -532,7 +613,7 @@ const scopePlaceholders = {
 }
 
 const activeTab = ref('runs')
-const loading = reactive({ runs: false, schedules: false, items: false, rules: false })
+const loading = reactive({ runs: false, schedules: false, items: false, rules: false, history: false })
 const runs = ref([])
 const runTotal = ref(0)
 const schedules = ref([])
@@ -546,7 +627,7 @@ const runFilters = reactive({ page: 1, page_size: 20 })
 const scheduleFilters = reactive({ page: 1, page_size: 20 })
 const itemFilters = reactive({ q: '', category: '', method: '', page: 1, page_size: 20 })
 const ruleFilters = reactive({ q: '', severity: '', page: 1, page_size: 20 })
-const loaded = reactive({ runs: false, schedules: false, items: false, rules: false })
+const loaded = reactive({ runs: false, schedules: false, items: false, rules: false, history: false })
 const ruleOperators = ['>', '>=', '<', '<=', '==', '!=']
 
 const runDetail = reactive({ visible: false, loading: false, run: null })
@@ -557,6 +638,102 @@ const trendTotals = ref({ runs: 0, devices: 0, avg_health_score: 0 })
 const trendLoading = ref(false)
 const trendChartRef = ref()
 let trendChart = null
+
+const historyRows = ref([])
+const historyTotal = ref(0)
+const historyFilters = reactive({ query: '', trigger_type: 'all', page: 1, page_size: 20 })
+const executionSummary = reactive({
+  pending: 0, running: 0, success: 0, abnormal: 0, total: 0, window_hours: 24,
+})
+
+const historySourceLabels = {
+  inspection: '巡检',
+  playbook: 'Playbook',
+  config_backup: '配置备份',
+}
+const historyTriggerLabels = { manual: '手动', plan: '计划', job: '定时作业', all: '全部' }
+const historyStatusLabels = {
+  pending: '待执行',
+  queued: '排队中',
+  running: '执行中',
+  awaiting_approval: '待审批',
+  success: '成功',
+  completed: '已完成',
+  failed: '失败',
+  partial_failure: '部分失败',
+  skipped: '已跳过',
+  cancelled: '已取消',
+}
+
+function historySourceLabel(value) {
+  return historySourceLabels[value] || value || '-'
+}
+
+function historyTriggerLabel(value) {
+  return historyTriggerLabels[value] || value || '-'
+}
+
+function historyStatusLabel(value) {
+  return historyStatusLabels[String(value || '').toLowerCase()] || value || '-'
+}
+
+function historyStatusTag(value) {
+  const status = String(value || '').toLowerCase()
+  if (['success', 'completed'].includes(status)) return 'success'
+  if (['running', 'pending', 'queued', 'awaiting_approval'].includes(status)) return 'warning'
+  if (['failed', 'partial_failure', 'cancelled'].includes(status)) return 'danger'
+  return 'info'
+}
+
+function historyDuration(value) {
+  const ms = Number(value)
+  if (!Number.isFinite(ms) || ms < 0) return '-'
+  if (ms < 1000) return `${ms} ms`
+  const seconds = Math.round(ms / 1000)
+  if (seconds < 60) return `${seconds} 秒`
+  const minutes = Math.floor(seconds / 60)
+  return `${minutes} 分 ${seconds % 60} 秒`
+}
+
+async function loadExecutionSummary() {
+  try {
+    const data = await getInspectionExecutionSummary({ window_hours: 24 })
+    Object.assign(executionSummary, {
+      pending: Number(data?.pending || 0),
+      running: Number(data?.running || 0),
+      success: Number(data?.success || 0),
+      abnormal: Number(data?.abnormal || 0),
+      total: Number(data?.total || 0),
+      window_hours: Number(data?.window_hours || 24),
+    })
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载执行状态汇总失败'))
+  }
+}
+
+async function loadHistory() {
+  loading.history = true
+  try {
+    const params = { page: historyFilters.page, page_size: historyFilters.page_size }
+    if (historyFilters.query.trim()) params.query = historyFilters.query.trim()
+    if (historyFilters.trigger_type && historyFilters.trigger_type !== 'all') {
+      params.trigger_type = historyFilters.trigger_type
+    }
+    const data = await listInspectionExecutionHistory(params)
+    historyRows.value = data?.items || []
+    historyTotal.value = data?.total || 0
+    loaded.history = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载执行历史失败'))
+  } finally {
+    loading.history = false
+  }
+}
+
+function resetHistory() {
+  historyFilters.page = 1
+  loadHistory()
+}
 
 async function loadTrends() {
   trendLoading.value = true
@@ -829,13 +1006,21 @@ function onTabChange(name) {
   if (name === 'schedules' && !loaded.schedules) loadSchedules()
   if (name === 'items' && !loaded.items) loadItems()
   if (name === 'rules' && !loaded.rules) loadRules()
+  if (name === 'history' && !loaded.history) {
+    loadHistory()
+    loadExecutionSummary()
+  }
 }
 
 function reloadActive() {
   if (activeTab.value === 'runs') loadRuns()
   else if (activeTab.value === 'schedules') loadSchedules()
   else if (activeTab.value === 'items') loadItems()
-  else loadRules()
+  else if (activeTab.value === 'rules') loadRules()
+  else if (activeTab.value === 'history') {
+    loadHistory()
+    loadExecutionSummary()
+  }
 }
 
 async function openRunDetail(row) {
@@ -1199,6 +1384,20 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.execution-summary-grid {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin-bottom: 12px;
+}
+@media (max-width: 1200px) {
+  .execution-summary-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 768px) {
+  .execution-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .inspection-report-actions {
   margin-top: 12px;
   justify-content: flex-end;
