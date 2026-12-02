@@ -231,6 +231,79 @@
           </el-table>
           <el-empty v-if="!(activeIncident.alerts || []).length" description="暂无关联告警" :image-size="70" />
 
+          <h4 class="netops-drawer-title">影响面</h4>
+          <div v-loading="impactLoading">
+            <template v-if="impact">
+              <div class="netops-device-sub" style="margin-bottom: 8px">
+                节点 {{ (impact.nodes || []).length }} ·
+                链路 {{ (impact.links || []).length }} ·
+                邻居 {{ (impact.neighbors || []).length }}
+              </div>
+              <el-table :data="impact.nodes || []" size="small" stripe max-height="220">
+                <el-table-column prop="hostname" label="节点" min-width="160" />
+                <el-table-column prop="ip_address" label="地址" width="150" />
+                <el-table-column prop="site" label="站点" width="140" />
+                <el-table-column prop="role" label="角色" width="110" />
+                <template #empty>
+                  <el-empty description="暂无受影响节点" :image-size="60" />
+                </template>
+              </el-table>
+              <el-table
+                v-if="(impact.links || []).length"
+                :data="impact.links || []"
+                size="small"
+                stripe
+                max-height="200"
+                style="margin-top: 8px"
+              >
+                <el-table-column label="链路" min-width="240">
+                  <template #default="{ row }">
+                    {{ row.source_hostname || row.source_device_id }} → {{ row.target_hostname || row.target_device_id }}
+                  </template>
+                </el-table-column>
+                <el-table-column prop="status" label="状态" width="100" />
+                <el-table-column label="置信度" width="100">
+                  <template #default="{ row }">{{ row.confidence == null ? '-' : Number(row.confidence).toFixed(2) }}</template>
+                </el-table-column>
+              </el-table>
+            </template>
+            <el-empty v-else-if="!impactLoading" description="暂无影响面数据" :image-size="60" />
+          </div>
+
+          <h4 class="netops-drawer-title">处置建议</h4>
+          <div v-loading="playbooksLoading">
+            <el-alert
+              v-if="playbooks"
+              type="info"
+              :closable="false"
+              show-icon
+              title="以下为只读建议，平台不会自动执行；配置类操作仍需走变更工单审批。"
+              style="margin-bottom: 10px"
+            />
+            <el-table :data="playbooks?.items || []" size="small" stripe max-height="240">
+              <el-table-column label="场景" min-width="200">
+                <template #default="{ row }">{{ row.name_zh || row.name || row.scenario_id }}</template>
+              </el-table-column>
+              <el-table-column label="分类" width="120">
+                <template #default="{ row }">{{ row.category || '-' }}</template>
+              </el-table-column>
+              <el-table-column label="风险" width="90">
+                <template #default="{ row }">{{ row.risk || '-' }}</template>
+              </el-table-column>
+              <el-table-column label="检查命令" width="100">
+                <template #default="{ row }">{{ row.command_count ?? 0 }}</template>
+              </el-table-column>
+              <el-table-column label="只读" width="80">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="row.read_only ? 'success' : 'info'">{{ row.read_only ? '是' : '否' }}</el-tag>
+                </template>
+              </el-table-column>
+              <template #empty>
+                <el-empty description="暂无匹配的只读 Playbook" :image-size="60" />
+              </template>
+            </el-table>
+          </div>
+
           <h4 class="netops-drawer-title">关联工单</h4>
           <el-table :data="linkedTickets" size="small" stripe>
             <el-table-column prop="ticket_number" label="工单号" width="170" />
@@ -341,6 +414,8 @@ import {
   createIncidentTicket,
   getIncident,
   getIncidentAggregationRules,
+  getIncidentImpact,
+  getIncidentPlaybooks,
   getIncidentSummary,
   investigateIncident,
   listIncidents,
@@ -378,6 +453,10 @@ const detailLoading = ref(false)
 const activeIncident = ref(null)
 const linkedTickets = ref([])
 const assignee = ref('')
+const impact = ref(null)
+const impactLoading = ref(false)
+const playbooks = ref(null)
+const playbooksLoading = ref(false)
 
 const rulesVisible = ref(false)
 const rulesLoading = ref(false)
@@ -550,10 +629,35 @@ async function openIncident(row) {
     activeIncident.value = data?.incident || row
     linkedTickets.value = data?.tickets || []
     assignee.value = activeIncident.value?.assigned_to || ''
+    await Promise.all([loadImpact(row.id), loadPlaybooks(row.id)])
   } catch (error) {
     ElMessage.error(error?.response?.data?.detail || '加载事件详情失败')
   } finally {
     detailLoading.value = false
+  }
+}
+
+async function loadImpact(incidentId) {
+  impactLoading.value = true
+  impact.value = null
+  try {
+    impact.value = (await getIncidentImpact(incidentId)) || null
+  } catch {
+    impact.value = null
+  } finally {
+    impactLoading.value = false
+  }
+}
+
+async function loadPlaybooks(incidentId) {
+  playbooksLoading.value = true
+  playbooks.value = null
+  try {
+    playbooks.value = (await getIncidentPlaybooks(incidentId)) || null
+  } catch {
+    playbooks.value = null
+  } finally {
+    playbooksLoading.value = false
   }
 }
 

@@ -67,6 +67,8 @@ class IncidentViewSet(NetopsServiceViewSet):
         'resolve': 'netops.incident.manage',
         'assign': 'netops.incident.manage',
         'create_ticket': 'netops.ticket.manage',
+        'impact': 'netops.incident.view',
+        'playbooks': 'netops.incident.view',
     }
 
     def list(self, request):
@@ -146,6 +148,27 @@ class IncidentViewSet(NetopsServiceViewSet):
             },
         )
         return Response({**payload, **result})
+
+    @action(detail=True, methods=['get'], url_path='impact')
+    def impact(self, request, pk=None):
+        sync = str(request.query_params.get('sync') or '').lower() in ('1', 'true', 'yes')
+        with engine_connection() as conn:
+            payload = _run(
+                _incidents().get_incident_impact, conn, pk, sync=sync,
+            )
+        if payload is None:
+            raise NotFound('故障事件不存在')
+        return Response(payload)
+
+    @action(detail=True, methods=['get'], url_path='playbooks')
+    def playbooks(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = _run(_incidents().recommend_incident_playbooks, conn, pk)
+        if payload is None:
+            raise NotFound('故障事件不存在')
+        policy = payload.get('policy') if isinstance(payload.get('policy'), dict) else {}
+        payload['policy'] = {**policy, 'automatic_execution': False}
+        return Response(payload)
 
     @action(detail=True, methods=['post'])
     def acknowledge(self, request, pk=None):
