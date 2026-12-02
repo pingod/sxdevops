@@ -18,7 +18,7 @@
 
 ## R5 · 原生指标查询
 
-- [ ] **指标可用性 / 最新值 / 区间 / 白名单** — 待完成。
+- [x] **指标可用性 / 最新值 / 区间 / 白名单** — 已完成（提交 b2b229d）：`metrics` 路由与设备抽屉指标区块落地；13 + 98 个 monitoring 用例、check 与前端构建通过。
   范围：新增 `backend/netops/monitoring/metric_views.py` 与 `metrics` router；经 `metric_provider.provider_from_environment` 暴露 `availability`/`latest`/`range`，并在无 `metric_key` 时返回 `ALLOWED_METRICS` 清单；设备详情抽屉增加指标区块。
   验收：未知指标或空 `asset_id` 返回 400；区间起止颠倒或超过 7 天返回 400；provider 构造失败返回 503；`monitoring/tests.py` 前缀集合包含 `metrics`；测试全部 mock provider，不访问 VictoriaMetrics 或数据库。
 
