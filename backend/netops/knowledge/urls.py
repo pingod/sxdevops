@@ -21,6 +21,8 @@ from .views import (
     KnowledgeDiagnosticCaseViewSet,
     KnowledgeDirectoryViewSet,
     KnowledgeDocumentViewSet,
+    KnowledgeIngestionImportViewSet,
+    KnowledgeIngestionJobViewSet,
     KnowledgeModelViewSet,
     KnowledgeOverviewViewSet,
     KnowledgeProviderViewSet,
@@ -54,6 +56,16 @@ router.register(
     'knowledge/retrieval-traces',
     KnowledgeRetrievalTraceViewSet,
     basename='netops-knowledge-retrieval-trace',
+)
+router.register(
+    'knowledge/ingestion/jobs',
+    KnowledgeIngestionJobViewSet,
+    basename='netops-knowledge-ingestion-job',
+)
+router.register(
+    'knowledge/ingestion',
+    KnowledgeIngestionImportViewSet,
+    basename='netops-knowledge-ingestion',
 )
 router.register(
     'knowledge/sources', KnowledgeSourceViewSet, basename='netops-knowledge-source'

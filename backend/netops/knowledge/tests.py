@@ -30,6 +30,8 @@ from netops.knowledge.views import (
     KnowledgeDiagnosticCaseViewSet,
     KnowledgeDirectoryViewSet,
     KnowledgeDocumentViewSet,
+    KnowledgeIngestionImportViewSet,
+    KnowledgeIngestionJobViewSet,
     KnowledgeModelViewSet,
     KnowledgeOverviewViewSet,
     KnowledgeProviderViewSet,
@@ -59,6 +61,8 @@ class KnowledgeRouteTests(SimpleTestCase):
                 'knowledge/models',
                 'knowledge/uat',
                 'knowledge/retrieval-traces',
+                'knowledge/ingestion/jobs',
+                'knowledge/ingestion',
                 'ai/prompts',
             },
         )
@@ -211,6 +215,34 @@ class KnowledgeRouteTests(SimpleTestCase):
             reverse('netops-knowledge-uat-history', args=['UAT-HUA-01']),
             '/api/netops/knowledge/uat/UAT-HUA-01/history/',
         )
+        self.assertEqual(
+            reverse('netops-knowledge-ingestion-job-list'),
+            '/api/netops/knowledge/ingestion/jobs/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-ingestion-job-detail', args=['ing_demo']),
+            '/api/netops/knowledge/ingestion/jobs/ing_demo/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-ingestion-job-errors', args=['ing_demo']),
+            '/api/netops/knowledge/ingestion/jobs/ing_demo/errors/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-ingestion-job-cancel', args=['ing_demo']),
+            '/api/netops/knowledge/ingestion/jobs/ing_demo/cancel/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-ingestion-job-retry', args=['ing_demo']),
+            '/api/netops/knowledge/ingestion/jobs/ing_demo/retry/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-ingestion-enterprise-sop'),
+            '/api/netops/knowledge/ingestion/enterprise-sop/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-ingestion-official-file'),
+            '/api/netops/knowledge/ingestion/official-file/',
+        )
 
 
 class KnowledgeFeatureTests(SimpleTestCase):
@@ -230,6 +262,8 @@ class KnowledgeFeatureTests(SimpleTestCase):
             KnowledgeDirectoryViewSet,
             KnowledgeDocumentViewSet,
             KnowledgeReindexJobViewSet,
+            KnowledgeIngestionJobViewSet,
+            KnowledgeIngestionImportViewSet,
         ):
             self.assertEqual(view_class.netops_module, 'knowledge')
 

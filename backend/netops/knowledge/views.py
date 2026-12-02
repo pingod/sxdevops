@@ -15,6 +15,7 @@ from . import (
     catalog_versions,
     collections,
     diagnostics,
+    ingestion,
     services,
     sources,
     traces,
@@ -259,6 +260,100 @@ class KnowledgeSourceViewSet(NetopsServiceViewSet):
     @action(detail=True, methods=['get'], url_path='refresh-status')
     def refresh_status(self, request, pk=None):
         return Response(_run(sources.refresh_status, pk, self.netops_user()))
+
+
+class KnowledgeIngestionJobViewSet(NetopsServiceViewSet):
+    netops_module = 'knowledge'
+    rbac_permissions = {
+        'list': 'netops.knowledge.view',
+        'retrieve': 'netops.knowledge.view',
+        'errors': 'netops.knowledge.view',
+        'cancel': 'netops.knowledge.manage',
+        'retry': 'netops.knowledge.manage',
+    }
+    lookup_value_regex = '[^/]+'
+
+    def list(self, request):
+        return Response(_run(ingestion.list_jobs, request.query_params, self.netops_user()))
+
+    def retrieve(self, request, pk=None):
+        return Response(_run(ingestion.get_job, pk, self.netops_user()))
+
+    @action(detail=True, methods=['get'], url_path='errors')
+    def errors(self, request, pk=None):
+        return Response(_run(ingestion.list_errors, pk, self.netops_user()))
+
+    @action(detail=True, methods=['post'], url_path='cancel')
+    def cancel(self, request, pk=None):
+        payload = _run(ingestion.cancel_job, pk, request.data or {}, self.netops_user())
+        mirror_event(
+            request=request,
+            action='knowledge.ingestion.cancel',
+            title=f'取消导入作业 {pk}',
+            summary=_summary_text(request.data or {}, 'reason') or '已提交取消请求',
+            resource_type='netops_knowledge_ingestion_job',
+            resource_id=pk,
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['post'], url_path='retry')
+    def retry(self, request, pk=None):
+        payload = _run(ingestion.retry_job, pk, request.data or {}, self.netops_user())
+        mirror_event(
+            request=request,
+            action='knowledge.ingestion.retry',
+            title=f'重试导入作业 {pk}',
+            summary=f'新作业 {payload.get("id") or ""}',
+            resource_type='netops_knowledge_ingestion_job',
+            resource_id=pk,
+        )
+        return Response(payload)
+
+
+class KnowledgeIngestionImportViewSet(NetopsServiceViewSet):
+    netops_module = 'knowledge'
+    rbac_permissions = {
+        'enterprise_sop': 'netops.knowledge.manage',
+        'official_file': 'netops.knowledge.manage',
+    }
+
+    @action(detail=False, methods=['post'], url_path='enterprise-sop', url_name='enterprise-sop')
+    def enterprise_sop(self, request):
+        payload = _run(
+            ingestion.import_enterprise_sop,
+            request.FILES.get('file'),
+            request.data or {},
+            self.netops_user(),
+        )
+        mirror_event(
+            request=request,
+            action='knowledge.ingestion.enterprise_sop',
+            title=f'导入企业 SOP {_summary_text(request.data or {}, "title") or "-"}',
+            summary=f'作业 {payload.get("job", {}).get("id") or ""}，分类 INTERNAL',
+            resource_type='netops_knowledge_ingestion_job',
+            resource_id=str(payload.get('job', {}).get('id') or ''),
+            resource_name=_summary_text(request.data or {}, 'title'),
+        )
+        return Response(payload, status=202 if payload.get('continuation_required') else 200)
+
+    @action(detail=False, methods=['post'], url_path='official-file', url_name='official-file')
+    def official_file(self, request):
+        payload = _run(
+            ingestion.import_official_file,
+            request.FILES.get('file'),
+            request.data or {},
+            self.netops_user(),
+        )
+        mirror_event(
+            request=request,
+            action='knowledge.ingestion.official_file',
+            title=f'导入本地官方文件 {_summary_text(request.data or {}, "name") or "-"}',
+            summary=f'作业 {payload.get("job", {}).get("id") or ""}',
+            resource_type='netops_knowledge_ingestion_job',
+            resource_id=str(payload.get('job', {}).get('id') or ''),
+            resource_name=_summary_text(request.data or {}, 'name'),
+        )
+        return Response(payload, status=202 if payload.get('continuation_required') else 200)
 
 
 class KnowledgeCatalogViewSet(NetopsServiceViewSet):

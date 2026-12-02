@@ -916,6 +916,117 @@
             </el-table-column>
           </el-table>
         </el-tab-pane>
+
+        <el-tab-pane label="导入任务" name="ingestion">
+          <div class="netops-diagnostic-stats">
+            <div class="netops-diagnostic-stat">
+              <span class="stat-value">{{ ingestionJobs.total }}</span>
+              <span class="stat-label">作业总数</span>
+            </div>
+            <div class="netops-diagnostic-stat">
+              <span class="stat-value">{{ ingestionStatusSummary.running }}</span>
+              <span class="stat-label">执行中</span>
+            </div>
+            <div class="netops-diagnostic-stat">
+              <span class="stat-value">{{ ingestionStatusSummary.succeeded }}</span>
+              <span class="stat-label">已完成</span>
+            </div>
+            <div class="netops-diagnostic-stat">
+              <span class="stat-value">{{ ingestionStatusSummary.failed }}</span>
+              <span class="stat-label">已失败</span>
+            </div>
+            <div class="netops-diagnostic-stat">
+              <span class="stat-value">{{ ingestionStatusSummary.cancelled }}</span>
+              <span class="stat-label">已取消</span>
+            </div>
+          </div>
+          <div class="netops-toolbar">
+            <span class="netops-device-sub">导入作业由引擎管线执行，取消与重试均为显式动作；重试会生成新的子作业。企业 SOP 固定 INTERNAL 分类，本地官方文件需命中官方白名单并完成条款复核。</span>
+            <el-select v-model="ingestionFilters.execution_state" style="width: 140px" @change="loadIngestionJobs">
+              <el-option label="全部状态" value="all" />
+              <el-option label="排队中" value="queued" />
+              <el-option label="执行中" value="running" />
+              <el-option label="等待重试" value="retry_wait" />
+              <el-option label="已暂停" value="paused" />
+              <el-option label="已取消" value="cancelled" />
+              <el-option label="已完成" value="succeeded" />
+              <el-option label="已失败" value="failed" />
+            </el-select>
+            <el-select v-model="ingestionFilters.job_kind" style="width: 160px" @change="loadIngestionJobs">
+              <el-option label="全部类型" value="all" />
+              <el-option label="文档导入" value="document_import" />
+              <el-option label="文档重建索引" value="document_reindex" />
+              <el-option label="分块重建" value="chunk_rebuild" />
+              <el-option label="向量重建" value="embedding_rebuild" />
+              <el-option label="索引构建" value="index_build" />
+              <el-option label="范围刷新" value="scope_refresh" />
+              <el-option label="目录回填" value="catalog_backfill" />
+              <el-option label="试运行校验" value="dry_run_validation" />
+            </el-select>
+            <el-input
+              v-model="ingestionFilters.search"
+              placeholder="搜索作业标识或标题"
+              clearable
+              style="width: 220px"
+              @keyup.enter="loadIngestionJobs"
+              @clear="loadIngestionJobs"
+            />
+            <el-button :loading="loading.ingestion" @click="loadIngestionJobs">查询</el-button>
+            <el-button v-if="canManage" type="primary" plain @click="openSopDialog">导入企业 SOP</el-button>
+            <el-button v-if="canManage" type="primary" plain @click="openOfficialDialog">导入本地官方文件</el-button>
+          </div>
+          <el-table v-loading="loading.ingestion" :data="ingestionJobs.items" size="small" empty-text="暂无导入作业">
+            <el-table-column label="创建时间" width="170">
+              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+            </el-table-column>
+            <el-table-column prop="job_kind" label="类型" width="150" show-overflow-tooltip />
+            <el-table-column label="状态" width="110">
+              <template #default="{ row }">
+                <el-tag size="small" :type="ingestionStateType(row.execution_state)">
+                  {{ row.execution_state_label || row.execution_state || '-' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="阶段" width="110">
+              <template #default="{ row }">{{ row.phase_label || row.phase || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="进度" width="180">
+              <template #default="{ row }">
+                <el-progress
+                  :percentage="Number(row.progress_percent || 0)"
+                  :status="row.execution_state === 'failed' ? 'exception' : (row.execution_state === 'succeeded' ? 'success' : undefined)"
+                  :stroke-width="8"
+                />
+              </template>
+            </el-table-column>
+            <el-table-column label="计数（总/成/败）" width="150">
+              <template #default="{ row }">{{ row.total_count || 0 }} / {{ row.succeeded_count || 0 }} / {{ row.failed_count || 0 }}</template>
+            </el-table-column>
+            <el-table-column label="重试" width="110">
+              <template #default="{ row }">{{ row.retry_count || 0 }} / {{ row.max_retries || 0 }}</template>
+            </el-table-column>
+            <el-table-column prop="id" label="作业标识" min-width="180" show-overflow-tooltip />
+            <el-table-column label="操作" width="220" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="openIngestionJob(row)">详情</el-button>
+                <el-button
+                  v-if="canManage && ['queued', 'running', 'retry_wait', 'paused'].includes(row.execution_state)"
+                  link
+                  type="warning"
+                  size="small"
+                  @click="cancelIngestionJob(row)"
+                >取消</el-button>
+                <el-button
+                  v-if="canManage && row.execution_state === 'failed'"
+                  link
+                  type="primary"
+                  size="small"
+                  @click="retryIngestionJob(row)"
+                >重试</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -1568,6 +1679,166 @@
       </div>
     </el-drawer>
 
+    <el-drawer v-model="ingestionDetail.visible" title="导入作业详情" size="62%">
+      <div v-loading="ingestionDetail.loading">
+        <template v-if="ingestionDetail.item">
+          <el-descriptions :column="3" border size="small">
+            <el-descriptions-item label="作业标识" :span="2">{{ ingestionDetail.item.id }}</el-descriptions-item>
+            <el-descriptions-item label="类型">{{ ingestionDetail.item.job_kind || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="执行状态">
+              <el-tag size="small" :type="ingestionStateType(ingestionDetail.item.execution_state)">
+                {{ ingestionDetail.item.execution_state_label || ingestionDetail.item.execution_state || '-' }}
+              </el-tag>
+            </el-descriptions-item>
+            <el-descriptions-item label="阶段">{{ ingestionDetail.item.phase_label || ingestionDetail.item.phase || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="进度">{{ Number(ingestionDetail.item.progress_percent || 0) }}%</el-descriptions-item>
+            <el-descriptions-item label="创建时间">{{ formatTime(ingestionDetail.item.created_at) }}</el-descriptions-item>
+            <el-descriptions-item label="开始时间">{{ formatTime(ingestionDetail.item.started_at) }}</el-descriptions-item>
+            <el-descriptions-item label="结束时间">{{ formatTime(ingestionDetail.item.finished_at) }}</el-descriptions-item>
+            <el-descriptions-item label="总数">{{ ingestionDetail.item.total_count || 0 }}</el-descriptions-item>
+            <el-descriptions-item label="成功">{{ ingestionDetail.item.succeeded_count || 0 }}</el-descriptions-item>
+            <el-descriptions-item label="失败">{{ ingestionDetail.item.failed_count || 0 }}</el-descriptions-item>
+            <el-descriptions-item label="重试">{{ ingestionDetail.item.retry_count || 0 }} / {{ ingestionDetail.item.max_retries || 0 }}</el-descriptions-item>
+            <el-descriptions-item label="重试来源">{{ ingestionDetail.item.retry_of_job_id || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="取消原因">{{ ingestionDetail.item.cancellation_reason || '-' }}</el-descriptions-item>
+          </el-descriptions>
+
+          <div class="netops-device-sub" style="margin: 14px 0 6px">阶段流转</div>
+          <el-table :data="ingestionDetail.item.phase_history || []" size="small" empty-text="暂无阶段记录">
+            <el-table-column label="时间" width="180">
+              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+            </el-table-column>
+            <el-table-column prop="before" label="原阶段" width="140" />
+            <el-table-column prop="after_label" label="新阶段" width="140" />
+            <el-table-column prop="after" label="阶段标识" min-width="140" />
+          </el-table>
+
+          <div class="netops-device-sub" style="margin: 14px 0 6px">错误明细（{{ (ingestionDetail.item.errors || []).length }}）</div>
+          <el-table :data="ingestionDetail.item.errors || []" size="small" empty-text="没有错误">
+            <el-table-column label="时间" width="180">
+              <template #default="{ row }">{{ formatTime(row.occurred_at) }}</template>
+            </el-table-column>
+            <el-table-column prop="code_label" label="错误" width="160" show-overflow-tooltip />
+            <el-table-column prop="safe_message" label="说明" min-width="200" show-overflow-tooltip />
+            <el-table-column prop="phase" label="阶段" width="110" />
+            <el-table-column label="可重试" width="90">
+              <template #default="{ row }">{{ row.retryable ? '是' : '否' }}</template>
+            </el-table-column>
+          </el-table>
+
+          <div class="netops-device-sub" style="margin: 14px 0 6px">审计事件</div>
+          <el-table :data="ingestionDetail.item.audit_events || []" size="small" empty-text="暂无审计事件">
+            <el-table-column label="时间" width="180">
+              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+            </el-table-column>
+            <el-table-column prop="event_type" label="事件" width="200" />
+            <el-table-column prop="attempt_no" label="尝试次数" width="110" />
+          </el-table>
+        </template>
+        <el-empty v-else-if="!ingestionDetail.loading" description="导入作业不存在或已清理" />
+      </div>
+    </el-drawer>
+
+    <el-dialog v-model="sopDialog.visible" title="导入企业 SOP" width="560px">
+      <el-form label-width="96px">
+        <el-form-item label="SOP 文件" required>
+          <el-upload
+            :auto-upload="false"
+            :limit="1"
+            :on-change="(file) => (sopDialog.file = file.raw)"
+            :on-remove="() => (sopDialog.file = null)"
+            accept=".md,.markdown,.txt,.log,.html,.htm,.json,.yaml,.yml,.csv,.xml,.conf,.cfg,.ini,.pdf,.docx"
+          >
+            <el-button>选择文件</el-button>
+            <template #tip>
+              <div class="el-upload__tip">分类由引擎固定为 INTERNAL，不接受外部来源 URL；单文件 ≤20 MB。</div>
+            </template>
+          </el-upload>
+        </el-form-item>
+        <el-form-item label="标题">
+          <el-input v-model="sopDialog.title" placeholder="可选，例如 交换机割接标准流程" maxlength="256" />
+        </el-form-item>
+        <el-form-item label="说明">
+          <el-input v-model="sopDialog.description" type="textarea" :rows="3" placeholder="可选" maxlength="4000" />
+        </el-form-item>
+        <el-form-item label="负责人">
+          <el-input v-model="sopDialog.owner" placeholder="可选" maxlength="256" />
+        </el-form-item>
+        <el-form-item label="部门">
+          <el-input v-model="sopDialog.department" placeholder="可选" maxlength="256" />
+        </el-form-item>
+        <el-form-item label="最大重试">
+          <el-input-number v-model="sopDialog.maxRetries" :min="0" :max="5" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="sopDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="sopDialog.saving" :disabled="!sopDialog.file" @click="submitSopImport">导入</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="officialDialog.visible" title="导入本地官方文件" width="600px">
+      <el-form label-width="110px">
+        <el-form-item label="官方文件" required>
+          <el-upload
+            :auto-upload="false"
+            :limit="1"
+            :on-change="(file) => (officialDialog.file = file.raw)"
+            :on-remove="() => (officialDialog.file = null)"
+            accept=".md,.markdown,.txt,.log,.html,.htm,.json,.yaml,.yml,.csv,.xml,.conf,.cfg,.ini,.pdf,.docx"
+          >
+            <el-button>选择文件</el-button>
+            <template #tip>
+              <div class="el-upload__tip">需命中官方来源白名单，且条款复核状态为 approved / waived / not_required；单文件 ≤20 MB。</div>
+            </template>
+          </el-upload>
+        </el-form-item>
+        <el-form-item label="来源 URL" required>
+          <el-input v-model="officialDialog.sourceUrl" placeholder="https://vendor.example/docs/page" maxlength="4096" />
+        </el-form-item>
+        <el-form-item label="来源类型">
+          <el-select v-model="officialDialog.sourceKind" style="width: 100%">
+            <el-option label="产品页" value="product_page" />
+            <el-option label="发行说明" value="release_notes" />
+            <el-option label="配置指南" value="configuration_guide" />
+            <el-option label="命令参考" value="command_reference" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="厂商" required>
+          <el-input v-model="officialDialog.vendor" placeholder="例如 VendorA" maxlength="128" />
+        </el-form-item>
+        <el-form-item label="产品族" required>
+          <el-input v-model="officialDialog.productFamily" placeholder="例如 核心交换机" maxlength="256" />
+        </el-form-item>
+        <el-form-item label="主版本" required>
+          <el-input v-model="officialDialog.versionPrimary" placeholder="例如 V200R010" maxlength="128" />
+        </el-form-item>
+        <el-form-item label="兼容版本" required>
+          <el-input v-model="officialDialog.versionCompatibility" placeholder="例如 V200R008,V200R009" maxlength="128" />
+        </el-form-item>
+        <el-form-item label="条款复核">
+          <el-select v-model="officialDialog.termsReviewStatus" style="width: 100%">
+            <el-option label="已批准" value="approved" />
+            <el-option label="已豁免" value="waived" />
+            <el-option label="无需复核" value="not_required" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="复核人">
+          <el-input v-model="officialDialog.reviewer" placeholder="可选" maxlength="256" />
+        </el-form-item>
+        <el-form-item label="证据 URL">
+          <el-input v-model="officialDialog.evidenceUrl" placeholder="可选，需与来源 URL 一致" maxlength="4096" />
+        </el-form-item>
+        <el-form-item label="最大重试">
+          <el-input-number v-model="officialDialog.maxRetries" :min="0" :max="5" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="officialDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="officialDialog.saving" :disabled="!officialDialog.file" @click="submitOfficialImport">导入</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="uploadDialog.visible" title="上传知识文档" width="560px">
       <el-form label-width="92px">
         <el-form-item label="知识库">
@@ -1649,6 +1920,12 @@ import {
   listKnowledgeUatCases,
   listKnowledgeRetrievalTraces,
   getKnowledgeRetrievalTrace,
+  listKnowledgeIngestionJobs,
+  getKnowledgeIngestionJob,
+  cancelKnowledgeIngestionJob,
+  retryKnowledgeIngestionJob,
+  importKnowledgeEnterpriseSop,
+  importKnowledgeOfficialFile,
   signKnowledgeUatCase,
   getKnowledgeUatHistory,
   listKnowledgeConversations,
@@ -1743,6 +2020,7 @@ const loading = reactive({
   aiModels: false,
   uat: false,
   traces: false,
+  ingestion: false,
 })
 const reindexJob = reactive({ id: '', status: '', operation: '', processed: 0, total: 0, progress_percent: 0, errors: [] })
 let reindexTimer = null
@@ -1858,6 +2136,43 @@ const traceStatusSummary = computed(() => {
 const traceDetailJson = computed(() => (
   traceDetail.item ? JSON.stringify(traceDetail.item, null, 2) : ''
 ))
+const ingestionJobs = reactive({ items: [], total: 0, page: 1, pageSize: 20 })
+const ingestionFilters = reactive({ execution_state: 'all', job_kind: 'all', search: '' })
+const ingestionDetail = reactive({ visible: false, loading: false, item: null })
+const ingestionStatusSummary = computed(() => {
+  const summary = { running: 0, succeeded: 0, failed: 0, cancelled: 0 }
+  for (const item of ingestionJobs.items) {
+    const state = String(item.execution_state || '')
+    if (state === 'running' || state === 'queued' || state === 'retry_wait' || state === 'paused') summary.running += 1
+    else if (state in summary) summary[state] += 1
+  }
+  return summary
+})
+const sopDialog = reactive({
+  visible: false,
+  saving: false,
+  file: null,
+  title: '',
+  description: '',
+  owner: '',
+  department: '',
+  maxRetries: 1,
+})
+const officialDialog = reactive({
+  visible: false,
+  saving: false,
+  file: null,
+  sourceUrl: '',
+  sourceKind: 'product_page',
+  vendor: '',
+  productFamily: '',
+  versionPrimary: '',
+  versionCompatibility: '',
+  termsReviewStatus: 'approved',
+  reviewer: '',
+  evidenceUrl: '',
+  maxRetries: 1,
+})
 const diagnosticStatusCards = [
   { value: 'open', label: '待处理' },
   { value: 'investigating', label: '排查中' },
@@ -3207,6 +3522,142 @@ async function loadTraces() {
   }
 }
 
+function ingestionStateType(state) {
+  return {
+    queued: 'info',
+    running: 'primary',
+    retry_wait: 'warning',
+    paused: 'info',
+    cancel_requested: 'warning',
+    cancelled: 'info',
+    succeeded: 'success',
+    failed: 'danger',
+  }[state] || 'info'
+}
+
+async function loadIngestionJobs() {
+  loading.ingestion = true
+  try {
+    const params = { page: ingestionJobs.page, page_size: ingestionJobs.pageSize }
+    if (ingestionFilters.execution_state !== 'all') params.execution_state = ingestionFilters.execution_state
+    if (ingestionFilters.job_kind !== 'all') params.job_kind = ingestionFilters.job_kind
+    if (ingestionFilters.search) params.search = ingestionFilters.search
+    const data = await listKnowledgeIngestionJobs(params)
+    ingestionJobs.items = Array.isArray(data?.items) ? data.items : []
+    ingestionJobs.total = Number(data?.total || 0)
+    ingestionJobs.page = Number(data?.page || 1)
+    ingestionJobs.pageSize = Number(data?.page_size || ingestionJobs.pageSize)
+  } catch (error) {
+    ingestionJobs.items = []
+  } finally {
+    loading.ingestion = false
+  }
+}
+
+async function openIngestionJob(row) {
+  ingestionDetail.visible = true
+  ingestionDetail.loading = true
+  ingestionDetail.item = null
+  try {
+    ingestionDetail.item = await getKnowledgeIngestionJob(row.id)
+  } catch (error) {
+    ingestionDetail.visible = false
+  } finally {
+    ingestionDetail.loading = false
+  }
+}
+
+async function cancelIngestionJob(row) {
+  try {
+    await ElMessageBox.confirm(`确认取消导入作业 ${row.id}？`, '取消导入作业', { type: 'warning' })
+  } catch (error) {
+    return
+  }
+  try {
+    await cancelKnowledgeIngestionJob(row.id, { reason: '用户在导入任务列表取消' })
+    ElMessage.success('已提交取消请求')
+    await loadIngestionJobs()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  }
+}
+
+async function retryIngestionJob(row) {
+  try {
+    await ElMessageBox.confirm(`确认重试导入作业 ${row.id}？重试会生成新的子作业。`, '重试导入作业', { type: 'warning' })
+  } catch (error) {
+    return
+  }
+  try {
+    const payload = await retryKnowledgeIngestionJob(row.id)
+    ElMessage.success(`已创建重试作业 ${payload?.id || ''}`)
+    await loadIngestionJobs()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  }
+}
+
+function openSopDialog() {
+  Object.assign(sopDialog, { visible: true, saving: false, file: null, title: '', description: '', owner: '', department: '', maxRetries: 1 })
+}
+
+async function submitSopImport() {
+  if (!sopDialog.file) return
+  sopDialog.saving = true
+  try {
+    const form = new FormData()
+    form.append('file', sopDialog.file)
+    if (sopDialog.title) form.append('title', sopDialog.title)
+    if (sopDialog.description) form.append('description', sopDialog.description)
+    if (sopDialog.owner) form.append('owner', sopDialog.owner)
+    if (sopDialog.department) form.append('department', sopDialog.department)
+    form.append('max_retries', String(sopDialog.maxRetries))
+    const payload = await importKnowledgeEnterpriseSop(form)
+    ElMessage.success(`企业 SOP 已受理，作业 ${payload?.job?.id || ''}`)
+    sopDialog.visible = false
+    await loadIngestionJobs()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    sopDialog.saving = false
+  }
+}
+
+function openOfficialDialog() {
+  Object.assign(officialDialog, {
+    visible: true, saving: false, file: null, sourceUrl: '', sourceKind: 'product_page',
+    vendor: '', productFamily: '', versionPrimary: '', versionCompatibility: '',
+    termsReviewStatus: 'approved', reviewer: '', evidenceUrl: '', maxRetries: 1,
+  })
+}
+
+async function submitOfficialImport() {
+  if (!officialDialog.file) return
+  officialDialog.saving = true
+  try {
+    const form = new FormData()
+    form.append('file', officialDialog.file)
+    form.append('source_url', officialDialog.sourceUrl)
+    form.append('source_kind', officialDialog.sourceKind)
+    form.append('vendor', officialDialog.vendor)
+    form.append('product_family', officialDialog.productFamily)
+    form.append('version_scope_primary', officialDialog.versionPrimary)
+    form.append('version_scope_compatibility', officialDialog.versionCompatibility)
+    form.append('terms_review_status', officialDialog.termsReviewStatus)
+    if (officialDialog.reviewer) form.append('reviewer', officialDialog.reviewer)
+    if (officialDialog.evidenceUrl) form.append('evidence_url', officialDialog.evidenceUrl)
+    form.append('max_retries', String(officialDialog.maxRetries))
+    const payload = await importKnowledgeOfficialFile(form)
+    ElMessage.success(`本地官方文件已受理，作业 ${payload?.job?.id || ''}`)
+    officialDialog.visible = false
+    await loadIngestionJobs()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    officialDialog.saving = false
+  }
+}
+
 async function openTraceDetail(row) {
   traceDetail.visible = true
   traceDetail.item = null
@@ -3267,6 +3718,7 @@ function onTabChange() {
   if (activeTab.value === 'diagnostic') loadDiagnosticCases()
   if (activeTab.value === 'uat') loadUat()
   if (activeTab.value === 'traces') loadTraces()
+  if (activeTab.value === 'ingestion') loadIngestionJobs()
 }
 
 async function openDocument(row) {
