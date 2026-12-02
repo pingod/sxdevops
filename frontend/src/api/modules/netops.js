@@ -571,6 +571,8 @@ export const deleteDhcpLease = (id, expectedRevision) => request.delete(
 )
 export const listIpamSubnets = (params = {}) => request.get('/netops/ipam-subnets/', { params })
 export const getIpamClassificationSummary = (params = {}) => request.get('/netops/ipam-subnets/classification-summary/', { params })
+export const getIpamUtilizationAnalytics = (params = {}) => request.get('/netops/ipam-subnets/analytics/', { params })
+export const getIpamCapacitySummary = (params = {}) => request.get('/netops/ipam-subnets/summary/', { params })
 export const batchSetIpamNetworkType = (data) => request.post('/netops/ipam-subnets/batch-network-type/', data)
 
 // IPAM 原生模型目录

@@ -22,6 +22,7 @@ from . import endpoint_history_ops
 from . import fhrp_ops
 from . import ipam_native_ops
 from . import ipam_pool_lease_ops
+from . import ipam_utilization_ops
 from . import locator_ops_service
 from . import mac_locate_ops
 from . import odf_ops
@@ -1940,6 +1941,8 @@ class SubnetViewSet(NetopsServiceViewSet):
         'address_space_batch_apply': 'netops.ipam.manage',
         'gateway_candidates': 'netops.ipam.view',
         'classification_summary': 'netops.ipam.view',
+        'analytics': 'netops.ipam.view',
+        'summary': 'netops.ipam.view',
         'batch_network_type': 'netops.ipam.manage',
     }
 
@@ -1995,6 +1998,33 @@ class SubnetViewSet(NetopsServiceViewSet):
                 family=_query(request, 'family', 'all') or 'all',
             )
         return Response(payload)
+
+    @action(detail=False, methods=['get'])
+    def analytics(self, request):
+        network_scope = _run(
+            ipam_utilization_ops.normalize_network_scope,
+            _query(request, 'network_scope', ipam_utilization_ops.DEFAULT_NETWORK_SCOPE),
+        )
+        user = self.netops_user()
+        with engine_connection() as conn:
+            visible_ids = _run(ipam_utilization_ops.visible_prefix_ids, conn, user)
+        payload = self.call_service(
+            'ipam_service', 'get_utilization_analytics',
+            network_scope=network_scope, allowed_prefix_ids=visible_ids,
+        )
+        return Response(ipam_utilization_ops.project_analytics(
+            payload, network_scope=network_scope,
+        ))
+
+    @action(detail=False, methods=['get'])
+    def summary(self, request):
+        user = self.netops_user()
+        with engine_connection() as conn:
+            visible_ids = _run(ipam_utilization_ops.visible_prefix_ids, conn, user)
+        payload = self.call_service(
+            'ipam_service', 'ipam_summary', allowed_prefix_ids=visible_ids,
+        )
+        return Response(ipam_utilization_ops.project_summary(payload))
 
     @action(detail=False, methods=['post'], url_path='batch-network-type')
     def batch_network_type(self, request):

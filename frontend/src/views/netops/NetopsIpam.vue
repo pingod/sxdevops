@@ -135,6 +135,109 @@
     <div class="workbench-card release-content-card">
       <div class="section-toolbar">
         <div class="toolbar-head">
+          <span class="toolbar-title">容量与利用率</span>
+          <span class="toolbar-desc">按容量前缀汇总地址容量、已登记与有效占用；业务口径只统计已分类的业务网络类型，全量口径保留历史统计范围。</span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-radio-group v-model="utilizationScope" size="small" @change="loadUtilization">
+            <el-radio-button label="all">全量</el-radio-button>
+            <el-radio-button label="business">业务</el-radio-button>
+          </el-radio-group>
+          <el-button :loading="loading.utilization" @click="loadUtilization">
+            <el-icon><RefreshRight /></el-icon>
+            刷新
+          </el-button>
+        </div>
+      </div>
+
+      <div class="netops-hint-strip">
+        <span class="netops-hint-dot"></span>
+        容量只统计可分配的叶子前缀；容器前缀、无地址空间归属的前缀与非法网段计入「排除前缀」。统计范围随当前账号资源范围收敛。
+      </div>
+
+      <div class="utilization-summary-grid">
+        <div class="utilization-summary-item">
+          <span class="utilization-summary-label">容量前缀</span>
+          <span class="utilization-summary-value">{{ summary.capacity_prefixes_count || 0 }}</span>
+          <span class="netops-device-sub">排除 {{ summary.excluded_prefixes_count || 0 }}</span>
+        </div>
+        <div class="utilization-summary-item">
+          <span class="utilization-summary-label">总容量</span>
+          <span class="utilization-summary-value">{{ formatCount(summary.total_capacity) }}</span>
+          <span class="netops-device-sub">{{ summary.total_subnets || 0 }} 个前缀 · {{ formatCount(summary.total_addresses) }} 条地址</span>
+        </div>
+        <div class="utilization-summary-item">
+          <span class="utilization-summary-label">已登记</span>
+          <span class="utilization-summary-value">{{ formatCount(summary.total_used) }}</span>
+          <span class="netops-device-sub">登记率 {{ formatPercent(summary.registered_utilization) }}%</span>
+        </div>
+        <div class="utilization-summary-item utilization-summary-item--success">
+          <span class="utilization-summary-label">可分配剩余</span>
+          <span class="utilization-summary-value">{{ formatCount(summary.total_allocatable_free) }}</span>
+          <span class="netops-device-sub">保留 {{ formatCount(summary.total_reserved) }}</span>
+        </div>
+        <div class="utilization-summary-item" :class="{ 'utilization-summary-item--warning': Number(analytics.overview.effective_utilization_rate || 0) >= 80 }">
+          <span class="utilization-summary-label">有效利用率</span>
+          <span class="utilization-summary-value">{{ formatPercent(analytics.overview.effective_utilization_rate) }}%</span>
+          <span class="netops-device-sub">有效占用 {{ formatCount(analytics.overview.effective_used_ips) }}</span>
+        </div>
+      </div>
+
+      <div class="utilization-grid">
+        <div class="utilization-panel">
+          <div class="utilization-panel-head">
+            <span class="utilization-panel-title">分配趋势</span>
+            <span class="netops-device-sub">{{ utilizationScopeLabel }}口径 · 最近 {{ analytics.forecast_trend.length }} 个分配日</span>
+          </div>
+          <div v-show="analytics.forecast_trend.length" ref="utilizationTrendRef" class="utilization-chart" />
+          <el-empty v-if="!analytics.forecast_trend.length" description="暂无地址分配记录" :image-size="60" />
+        </div>
+
+        <div class="utilization-panel">
+          <div class="utilization-panel-head">
+            <span class="utilization-panel-title">高利用率前缀</span>
+            <span class="netops-device-sub">按利用率倒序 Top 5</span>
+          </div>
+          <el-table :data="analytics.top_utilized_prefixes" size="small" stripe max-height="260">
+            <el-table-column label="前缀" min-width="170">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.prefix }}</span>
+                  <span class="netops-device-sub">{{ row.name || '未命名' }} · {{ networkTypeLabel(row.network_type) }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="利用率" width="150">
+              <template #default="{ row }">
+                <el-progress :percentage="Math.min(100, Number(row.utilization || 0))" :stroke-width="8" />
+                <span class="netops-device-sub">{{ formatCount(row.registered_ips) }} / {{ formatCount(row.total_ips) }}</span>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无容量前缀" :image-size="60" /></template>
+          </el-table>
+        </div>
+      </div>
+
+      <el-table :data="analytics.site_breakdown" size="small" stripe max-height="240" style="margin-top: 12px">
+        <el-table-column prop="site" label="站点" min-width="180" />
+        <el-table-column label="总地址" width="130">
+          <template #default="{ row }">{{ formatCount(row.total_ips) }}</template>
+        </el-table-column>
+        <el-table-column label="已用" width="130">
+          <template #default="{ row }">{{ formatCount(row.used_ips) }}</template>
+        </el-table-column>
+        <el-table-column label="利用率" width="200">
+          <template #default="{ row }">
+            <el-progress :percentage="Math.min(100, Number(row.utilization || 0))" :stroke-width="8" />
+          </template>
+        </el-table-column>
+        <template #empty><el-empty description="暂无站点容量数据" :image-size="60" /></template>
+      </el-table>
+    </div>
+
+    <div class="workbench-card release-content-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
           <span class="toolbar-title">地址池与 DHCP 租约</span>
           <span class="toolbar-desc">地址池归属前缀并限定可分配范围；DHCP 租约只登记到 external_dhcp 类型地址池。</span>
         </div>
@@ -1056,9 +1159,10 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { LocationInformation, RefreshRight } from '@element-plus/icons-vue'
+import echarts from '@/lib/echarts'
 import {
   allocateSubnetAddress,
   assignIpamVlanGroup,
@@ -1074,6 +1178,8 @@ import {
   deleteIpamRouteTarget,
   deleteIpamVlanGroup,
   getIpamClassificationSummary,
+  getIpamCapacitySummary,
+  getIpamUtilizationAnalytics,
   applySubnetAddressSpace,
   applySubnetAddressSpaceBatch,
   createDhcpLease,
@@ -1149,8 +1255,13 @@ const classificationOptions = [
   { value: 'stale', label: '已失效' },
 ]
 
-const loading = reactive({ subnets: false, pools: false, leases: false, conflicts: false, native: false, events: false })
+const loading = reactive({ subnets: false, pools: false, leases: false, conflicts: false, native: false, events: false, utilization: false })
 const subnets = ref([])
+const utilizationScope = ref('all')
+const summary = ref({})
+const analytics = reactive({ overview: {}, top_utilized_prefixes: [], site_breakdown: [], forecast_trend: [] })
+const utilizationTrendRef = ref(null)
+let utilizationChart = null
 const subnetTotal = ref(0)
 const spaces = ref([])
 const sites = ref([])
@@ -2117,6 +2228,71 @@ function applyFilters() {
   return Promise.all([loadSubnets(), loadClassification()])
 }
 
+const utilizationScopeLabel = computed(() => (utilizationScope.value === 'business' ? '业务' : '全量'))
+
+function formatCount(value) {
+  const number = Number(value || 0)
+  if (!Number.isFinite(number)) return '0'
+  return number.toLocaleString('zh-CN')
+}
+
+function formatPercent(value) {
+  const number = Number(value || 0)
+  if (!Number.isFinite(number)) return '0'
+  return Math.round(number * 10) / 10
+}
+
+function networkTypeLabel(value) {
+  return networkTypeOptions.find((item) => item.value === value)?.label || value || '未分类'
+}
+
+async function loadUtilization() {
+  loading.utilization = true
+  try {
+    const [summaryResult, analyticsResult] = await Promise.all([
+      getIpamCapacitySummary(),
+      getIpamUtilizationAnalytics({ network_scope: utilizationScope.value }),
+    ])
+    summary.value = summaryResult || {}
+    Object.assign(analytics, {
+      overview: analyticsResult?.overview || {},
+      top_utilized_prefixes: analyticsResult?.top_utilized_prefixes || [],
+      site_breakdown: analyticsResult?.site_breakdown || [],
+      forecast_trend: analyticsResult?.forecast_trend || [],
+    })
+    await nextTick()
+    renderUtilizationTrend()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载容量与利用率失败'))
+  } finally {
+    loading.utilization = false
+  }
+}
+
+function renderUtilizationTrend() {
+  const rows = analytics.forecast_trend || []
+  if (!utilizationTrendRef.value || !rows.length) return
+  if (!utilizationChart) utilizationChart = echarts.init(utilizationTrendRef.value)
+  utilizationChart.setOption({
+    tooltip: { trigger: 'axis' },
+    grid: { left: 56, right: 24, top: 24, bottom: 36 },
+    xAxis: { type: 'category', data: rows.map((item) => item.day), boundaryGap: false },
+    yAxis: { type: 'value', name: '累计地址', minInterval: 1 },
+    series: [{
+      name: '累计分配',
+      type: 'line',
+      smooth: true,
+      showSymbol: false,
+      areaStyle: { opacity: 0.12 },
+      data: rows.map((item) => Number(item.allocated || 0)),
+    }],
+  }, true)
+}
+
+function resizeUtilizationTrend() {
+  utilizationChart?.resize()
+}
+
 function openBatchTypeDialog() {
   if (!subnetSelection.value.length) return
   typeDialog.rows = [...subnetSelection.value]
@@ -2416,14 +2592,110 @@ async function submitEvent() {
 }
 
 onMounted(async () => {
+  window.addEventListener('resize', resizeUtilizationTrend)
   await Promise.all([
     loadOptions(), loadSubnets(), loadClassification(), loadPools(), loadPoolPrefixes(),
-    loadVlanGroups(), loadEvents(),
+    loadVlanGroups(), loadEvents(), loadUtilization(),
   ])
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', resizeUtilizationTrend)
+  utilizationChart?.dispose()
+  utilizationChart = null
 })
 </script>
 
 <style scoped>
+.utilization-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+  padding: 4px 16px 16px;
+}
+
+.utilization-summary-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--el-border-color-lighter);
+  background: var(--el-fill-color-blank);
+}
+
+.utilization-summary-item--success {
+  border-color: var(--el-color-success-light-5);
+  background: var(--el-color-success-light-9);
+}
+
+.utilization-summary-item--warning {
+  border-color: var(--el-color-warning-light-5);
+  background: var(--el-color-warning-light-9);
+}
+
+.utilization-summary-label {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.utilization-summary-value {
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+.utilization-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 12px;
+  padding: 0 16px;
+}
+
+.utilization-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--el-border-color-lighter);
+  background: var(--el-fill-color-blank);
+}
+
+.utilization-panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.utilization-panel-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--el-text-color-regular);
+}
+
+.utilization-chart {
+  width: 100%;
+  height: 240px;
+}
+
+@media (max-width: 1200px) {
+  .utilization-summary-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .utilization-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 768px) {
+  .utilization-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .netops-hint-strip {
   display: flex;
   align-items: center;
