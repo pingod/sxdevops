@@ -23,7 +23,7 @@ from .device_import import (
     credential_ids_found,
     prepare_import,
 )
-from . import discovery_ops, snmp_diagnostics, stack_member_ops
+from . import discovery_ops, operational_data_ops, snmp_diagnostics, stack_member_ops
 from .device_tools import (
     build_probe_result,
     icmp_probe,
@@ -526,6 +526,7 @@ class DeviceViewSet(NetopsServiceViewSet):
         'tags': 'netops.device.view',
         'connectivity': 'netops.device.view',
         'snmp_diagnostics': 'netops.device.view',
+        'operational_data': 'netops.device.view',
         'discover': 'netops.device.manage',
         'discover_batch': 'netops.device.manage',
         'stack_members': 'netops.device.view',
@@ -908,6 +909,49 @@ class DeviceViewSet(NetopsServiceViewSet):
             },
         )
         return Response(result)
+
+    @action(detail=True, methods=['post'], url_path='operational-data')
+    def operational_data(self, request, pk=None):
+        """按分类采集接口、邻居、路由与设备环境等只读运营数据。"""
+        device = Device.objects.filter(pk=pk).first()
+        if not device:
+            raise NotFound('设备不存在。')
+        try:
+            payload = operational_data_ops.collect(device, request.data)
+        except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+            mirror_failure(
+                request,
+                action='netops.device.operational_data',
+                title=f'运营数据采集 {device.hostname or device.ip_address}',
+                error='运营数据采集失败，请检查设备凭据、平台类型与采集策略。',
+                resource_type='netops.device',
+                resource_id=device.id,
+                resource_name=device.hostname,
+            )
+            raise translate_engine_exception(exc) from exc
+        summary = payload['summary']
+        mirror_event(
+            request,
+            action='netops.device.operational_data',
+            title=f'运营数据采集 {device.hostname or device.ip_address}',
+            summary=(
+                f"分类 {summary['category_count']} 个，成功 {summary['successful_categories']}，"
+                f"失败 {summary['failed_categories']}，记录 {summary['total_records']} 条"
+            ),
+            severity='warning' if summary['failed_categories'] else 'info',
+            resource_type='netops.device',
+            resource_id=device.id,
+            resource_name=device.hostname,
+            metadata={
+                'categories': summary['requested_categories'],
+                'successful_categories': summary['successful_categories'],
+                'failed_categories': summary['failed_categories'],
+                'total_records': summary['total_records'],
+                'auth_role': payload['auth_role'],
+                'include_raw': payload['include_raw'],
+            },
+        )
+        return Response(payload)
 
     @action(detail=True, methods=['post'])
     def discover(self, request, pk=None):

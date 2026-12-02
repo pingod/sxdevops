@@ -60,6 +60,11 @@ export const runDeviceSnmpDiagnostics = (id) => request.post(
   {},
   { timeout: 60000 },
 )
+export const collectDeviceOperationalData = (id, data = {}) => request.post(
+  `/netops/devices/${id}/operational-data/`,
+  data,
+  { timeout: 300000 },
+)
 export const discoverDevice = (id) => request.post(
   `/netops/devices/${id}/discover/`,
   {},

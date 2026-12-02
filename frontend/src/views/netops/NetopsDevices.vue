@@ -106,11 +106,12 @@
           <template #default="{ row }">{{ credentialName(row.credential_id) }}</template>
         </el-table-column>
         <el-table-column prop="lifecycle_status" label="生命周期" width="110" />
-        <el-table-column label="操作" width="390" fixed="right">
+        <el-table-column label="操作" width="470" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openDetail(row)">详情</el-button>
             <el-button link type="primary" size="small" @click="openConnectivity(row)">连通性</el-button>
             <el-button link type="primary" size="small" @click="openSnmpDiagnostics(row)">SNMP 诊断</el-button>
+            <el-button link type="primary" size="small" @click="openOperationalData(row)">运营数据</el-button>
             <el-button
               v-if="canManage"
               link
@@ -359,6 +360,8 @@
       </template>
     </el-dialog>
 
+    <NetopsOperationalDataDialog v-model="opDataVisible" :device="opDataDevice" />
+
     <el-dialog v-model="stackImportVisible" title="导入堆叠成员" width="860px" destroy-on-close>
       <el-form label-position="top">
         <el-form-item label="成员数据（CSV，首行可为表头）">
@@ -446,6 +449,7 @@
           <div>
             <el-button link type="primary" size="small" @click="openConnectivity(detail)">连通性测试</el-button>
             <el-button link type="primary" size="small" @click="openSnmpDiagnostics(detail)">SNMP 诊断</el-button>
+            <el-button link type="primary" size="small" @click="openOperationalData(detail)">运营数据</el-button>
           </div>
         </div>
       </div>
@@ -563,6 +567,7 @@ import {
   testDeviceConnectivity,
   updateDevice,
 } from '@/api/modules/netops'
+import NetopsOperationalDataDialog from '@/components/netops/NetopsOperationalDataDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
@@ -639,6 +644,9 @@ const connectivityDevice = ref({})
 const connectivityMode = ref('quick')
 const connectivityLoading = ref(false)
 const connectivityResult = ref(null)
+
+const opDataVisible = ref(false)
+const opDataDevice = ref({})
 
 const snmpDiagVisible = ref(false)
 const snmpDiagDevice = ref({})
@@ -1100,6 +1108,12 @@ async function runConnectivity() {
   } finally {
     connectivityLoading.value = false
   }
+}
+
+function openOperationalData(row) {
+  if (!row?.id) return
+  opDataDevice.value = row
+  opDataVisible.value = true
 }
 
 async function openSnmpDiagnostics(row) {
