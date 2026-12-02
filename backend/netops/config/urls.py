@@ -6,6 +6,7 @@ from .compliance_views import ComplianceViewSet
 from .views import (
     ConfigBackupPolicyViewSet,
     ConfigBackupRunViewSet,
+    ConfigBackupStatsView,
     ConfigRunNowView,
     ConfigSnapshotViewSet,
 )
@@ -35,5 +36,9 @@ router.register('compliance', ComplianceViewSet, basename='netops-compliance')
 
 urlpatterns = [
     path('run-now/', ConfigRunNowView.as_view(), name='netops-config-run-now'),
+    path(
+        'backup-stats/', ConfigBackupStatsView.as_view(),
+        name='netops-config-backup-stats',
+    ),
     *router.urls,
 ]

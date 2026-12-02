@@ -10,17 +10,17 @@
     </section>
 
     <div class="audit-grid">
-      <button type="button" class="audit-card audit-card--inline audit-card--action">
-        <div class="stat-value">{{ snapshotTotal }}</div>
+      <button type="button" class="audit-card audit-card--inline audit-card--action" @click="switchTab('overview')">
+        <div class="stat-value">{{ stats.total_snapshots || 0 }}</div>
         <div class="stat-label">配置快照</div>
       </button>
-      <button type="button" class="audit-card audit-card--inline audit-card--action">
-        <div class="stat-value">{{ runTotal }}</div>
-        <div class="stat-label">备份运行</div>
+      <button type="button" class="audit-card audit-card--inline audit-card--action" :class="todayCardClass" @click="switchTab('overview')">
+        <div class="stat-value">{{ stats.today?.total || 0 }}</div>
+        <div class="stat-label">今日备份</div>
       </button>
-      <button type="button" class="audit-card audit-card--inline audit-card--action" :class="latestRunClass">
-        <div class="stat-value">{{ latestRun?.status || '暂无' }}</div>
-        <div class="stat-label">最近运行</div>
+      <button type="button" class="audit-card audit-card--inline audit-card--action" @click="switchTab('overview')">
+        <div class="stat-value">{{ stats.total_devices_backed || 0 }}</div>
+        <div class="stat-label">已备份设备</div>
       </button>
       <button type="button" class="audit-card audit-card--inline audit-card--action">
         <div class="stat-value">{{ policyTotal }}</div>
@@ -31,7 +31,7 @@
     <div class="workbench-card release-content-card">
       <div class="section-toolbar">
         <div class="toolbar-head">
-          <span class="toolbar-title">配置快照与备份记录</span>
+          <span class="toolbar-title">备份概览、配置快照与备份记录</span>
           <span class="toolbar-desc">快照内容从对象存储读取，备份按策略由 worker 定时执行。</span>
         </div>
         <div class="workbench-card-actions">
@@ -47,6 +47,86 @@
       </div>
 
       <el-tabs v-model="activeTab">
+        <el-tab-pane label="备份概览" name="overview">
+          <div class="workbench-inline-tip">
+            今日口径{{ stats.today_source === 'ledger' ? '取自执行台账，可区分成功、失败与跳过' : '取自快照记录（当日暂无执行台账），未观测设备为在线但今日尚未产生快照' }}；
+            服务器资产不在配置备份范围内，已从统计中排除。
+          </div>
+
+          <div class="netops-stats-row">
+            <div class="netops-stat">
+              <div class="netops-stat-label">今日成功</div>
+              <div class="netops-stat-value">{{ stats.today?.success || 0 }}</div>
+            </div>
+            <div class="netops-stat">
+              <div class="netops-stat-label">今日失败</div>
+              <div class="netops-stat-value netops-stat-value--danger">{{ stats.today?.failed || 0 }}</div>
+            </div>
+            <div class="netops-stat">
+              <div class="netops-stat-label">今日跳过</div>
+              <div class="netops-stat-value">{{ stats.today?.skipped || 0 }}</div>
+            </div>
+            <div class="netops-stat">
+              <div class="netops-stat-label">今日未观测</div>
+              <div class="netops-stat-value">{{ stats.today?.unobserved || 0 }}</div>
+            </div>
+            <div class="netops-stat">
+              <div class="netops-stat-label">存储占用</div>
+              <div class="netops-stat-value">{{ formatSize(stats.storage_bytes) }}</div>
+            </div>
+          </div>
+
+          <div class="netops-overview-grid">
+            <div class="netops-overview-panel">
+              <div class="netops-overview-title">近 {{ stats.history_days || 7 }} 日备份趋势</div>
+              <el-table :data="stats.daily_history || []" size="small" empty-text="近 7 日暂无备份">
+                <el-table-column prop="date" label="日期" min-width="110" />
+                <el-table-column prop="scheduled" label="定时" width="80" />
+                <el-table-column prop="manual" label="手动" width="80" />
+                <el-table-column prop="other" label="其他" width="80" />
+                <el-table-column prop="total" label="合计" width="80" />
+              </el-table>
+            </div>
+
+            <div class="netops-overview-panel">
+              <div class="netops-overview-title">最近备份</div>
+              <el-table :data="stats.recent_backups || []" size="small" empty-text="暂无快照">
+                <el-table-column prop="hostname" label="设备" min-width="130" show-overflow-tooltip />
+                <el-table-column prop="trigger" label="触发" width="90" />
+                <el-table-column prop="timestamp" label="采集时间" width="180" show-overflow-tooltip />
+                <el-table-column label="大小" width="90">
+                  <template #default="{ row }">{{ formatSize(row.size) }}</template>
+                </el-table-column>
+              </el-table>
+            </div>
+          </div>
+
+          <div class="netops-overview-title netops-overview-title--section">
+            设备备份覆盖（共 {{ stats.device_stats_total || 0 }} 台）
+          </div>
+          <el-table v-loading="statsLoading" :data="stats.device_stats || []" size="small" stripe empty-text="暂无设备">
+            <el-table-column prop="hostname" label="设备" min-width="150" />
+            <el-table-column prop="ip_address" label="管理 IP" width="140" />
+            <el-table-column prop="platform" label="平台" width="130" />
+            <el-table-column prop="status" label="状态" width="90" />
+            <el-table-column prop="backup_count" label="备份次数" width="100" />
+            <el-table-column prop="last_trigger" label="最近触发" width="100" />
+            <el-table-column prop="latest_backup" label="最近备份时间" width="190" show-overflow-tooltip />
+          </el-table>
+
+          <div class="workbench-pagination">
+            <el-pagination
+              v-model:current-page="devicePage"
+              v-model:page-size="devicePageSize"
+              :total="stats.device_stats_total || 0"
+              :page-sizes="[20, 50, 100]"
+              layout="total, sizes, prev, pager, next"
+              @current-change="loadStats"
+              @size-change="reloadStats"
+            />
+          </div>
+        </el-tab-pane>
+
         <el-tab-pane label="配置快照" name="snapshots">
           <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
             <div class="workbench-toolbar-left">
@@ -189,6 +269,7 @@ import {
   deleteSnapshot,
   downloadSnapshot,
   getBackupRun,
+  getBackupStats,
   getSnapshotContent,
   listBackupPolicies,
   listBackupRuns,
@@ -201,9 +282,14 @@ const authStore = useAuthStore()
 const canBackup = computed(() => authStore.hasPermission('netops.config.backup'))
 const canManage = computed(() => authStore.hasPermission('netops.config.manage'))
 
-const activeTab = ref('snapshots')
+const activeTab = ref('overview')
 const loading = ref(false)
 const running = ref(false)
+
+const stats = ref({})
+const statsLoading = ref(false)
+const devicePage = ref(1)
+const devicePageSize = ref(20)
 
 const snapshots = ref([])
 const snapshotTotal = ref(0)
@@ -227,12 +313,11 @@ const contentMeta = ref({})
 const runVisible = ref(false)
 const currentRun = ref({})
 
-const latestRun = computed(() => runs.value[0] || null)
-const latestRunClass = computed(() => {
-  if (!latestRun.value) return ''
-  if (latestRun.value.status === 'completed') return 'audit-card--success'
-  if (latestRun.value.status === 'failed') return 'audit-card--danger'
-  return 'audit-card--warning'
+const todayCardClass = computed(() => {
+  const today = stats.value.today || {}
+  if (Number(today.failed || 0) > 0) return 'audit-card--danger'
+  if (Number(today.total || 0) > 0) return 'audit-card--success'
+  return ''
 })
 
 const RUN_STATUS = {
@@ -307,10 +392,31 @@ async function loadSummary() {
   policyTotal.value = data?.total || 0
 }
 
+async function loadStats() {
+  statsLoading.value = true
+  try {
+    stats.value = await getBackupStats({
+      device_limit: devicePageSize.value,
+      device_offset: (devicePage.value - 1) * devicePageSize.value,
+    })
+  } finally {
+    statsLoading.value = false
+  }
+}
+
+function reloadStats() {
+  devicePage.value = 1
+  loadStats()
+}
+
+function switchTab(name) {
+  activeTab.value = name
+}
+
 async function reloadAll() {
   loading.value = true
   try {
-    await Promise.all([loadSnapshots(), loadRuns(), loadSummary()])
+    await Promise.all([loadStats(), loadSnapshots(), loadRuns(), loadSummary()])
   } finally {
     loading.value = false
   }
@@ -324,6 +430,7 @@ async function runNow() {
     ElMessage.success(`备份已进入队列：${data?.run_id || ''}`)
     setTimeout(() => {
       loadRuns()
+      loadStats()
     }, 1500)
   } finally {
     running.value = false
@@ -338,7 +445,7 @@ async function cancelRun(row) {
   )
   const result = await cancelBackupRun(row.id)
   ElMessage.success(result?.status === 'cancelling' ? '已登记取消请求' : '备份已取消')
-  await loadRuns()
+  await Promise.all([loadRuns(), loadStats()])
 }
 
 async function openContent(row) {
@@ -362,7 +469,7 @@ async function removeSnapshot(row) {
   await ElMessageBox.confirm(`确认删除「${row.hostname}」的配置快照？`, '删除快照', { type: 'warning' })
   await deleteSnapshot(row.id)
   ElMessage.success('快照已删除')
-  await loadSnapshots()
+  await Promise.all([loadSnapshots(), loadStats()])
 }
 
 async function openRun(row) {
@@ -374,6 +481,74 @@ onMounted(reloadAll)
 </script>
 
 <style scoped>
+.netops-stats-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.netops-stat {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: linear-gradient(180deg, rgba(248, 250, 252, 0.9) 0%, #ffffff 100%);
+}
+
+.netops-stat-label {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.netops-stat-value {
+  margin-top: 4px;
+  color: #0f172a;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.netops-stat-value--danger {
+  color: #dc2626;
+}
+
+.netops-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 6px;
+}
+
+.netops-overview-panel {
+  min-width: 0;
+}
+
+.netops-overview-title {
+  margin-bottom: 8px;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.netops-overview-title--section {
+  margin-top: 16px;
+}
+
+@media (max-width: 1100px) {
+  .netops-stats-row {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .netops-overview-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 720px) {
+  .netops-stats-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .netops-config-content {
   margin: 0;
   padding: 12px 14px;

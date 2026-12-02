@@ -13,7 +13,7 @@ from netops.core.audit import mirror_event
 from netops.core.db import engine_connection
 from netops.core.views import NetopsAPIView, NetopsServiceViewSet, translate_engine_exception
 
-from . import service
+from . import backup_stats, service
 from .runner import cancel_backup_run, enqueue_backup_run, new_run_id
 
 POLICY_FIELDS = (
@@ -310,6 +310,56 @@ class ConfigBackupPolicyViewSet(NetopsServiceViewSet):
             {'status': 'queued', 'run_id': run_id, 'policy_id': pk},
             status=status.HTTP_202_ACCEPTED,
         )
+
+
+def _bounded_query_int(params, key, default, minimum, maximum, label):
+    raw = params.get(key)
+    if raw in (None, ''):
+        return default
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise ValidationError(f'{label} 必须是整数。') from None
+    if value < minimum or value > maximum:
+        raise ValidationError(f'{label} 必须在 {minimum}–{maximum} 之间。')
+    return value
+
+
+class ConfigBackupStatsView(NetopsAPIView):
+    """备份统计概览：今日口径、近 N 日趋势、设备覆盖与最近快照。"""
+
+    required_permissions = ('netops.config.view',)
+    netops_module = 'config'
+
+    def get(self, request):
+        params = request.query_params
+        history_days = _bounded_query_int(
+            params, 'history_days', backup_stats.DEFAULT_HISTORY_DAYS,
+            1, backup_stats.MAX_HISTORY_DAYS, 'history_days',
+        )
+        recent_limit = _bounded_query_int(
+            params, 'recent_limit', backup_stats.DEFAULT_RECENT_LIMIT,
+            1, backup_stats.MAX_RECENT_LIMIT, 'recent_limit',
+        )
+        device_limit = _bounded_query_int(
+            params, 'device_limit', backup_stats.DEFAULT_DEVICE_LIMIT,
+            1, backup_stats.MAX_DEVICE_LIMIT, 'device_limit',
+        )
+        device_offset = _bounded_query_int(
+            params, 'device_offset', 0, 0, 1_000_000, 'device_offset',
+        )
+        with engine_connection() as conn:
+            try:
+                payload = backup_stats.build_backup_stats(
+                    conn,
+                    history_days=history_days,
+                    recent_limit=recent_limit,
+                    device_limit=device_limit,
+                    device_offset=device_offset,
+                )
+            except Exception as exc:  # noqa: BLE001 - 统一映射为 DRF 异常
+                raise translate_engine_exception(exc) from exc
+        return Response(payload)
 
 
 class ConfigRunNowView(NetopsAPIView):
