@@ -90,6 +90,130 @@
           <el-empty v-else description="输入 IP 地址开始定位" :image-size="90" />
         </el-tab-pane>
 
+        <el-tab-pane label="MAC 定位" name="mac-locate">
+          <div class="netops-locate-bar">
+            <el-input
+              v-model="macLocateForm.mac"
+              placeholder="输入 MAC，例如 aa:bb:cc:dd:ee:ff / aabb.ccdd.eeff"
+              clearable
+              style="max-width: 360px"
+              @keyup.enter="locateMacAddress"
+            />
+            <el-select
+              v-model="macLocateForm.site_id"
+              clearable
+              filterable
+              placeholder="全部站点"
+              style="width: 200px"
+            >
+              <el-option
+                v-for="site in macLocateSites"
+                :key="site.id"
+                :label="site.site_name || site.site_code || site.id"
+                :value="site.id"
+              />
+            </el-select>
+            <el-button v-if="canLocate" type="primary" :loading="macLocating" @click="locateMacAddress">开始定位</el-button>
+            <span class="netops-device-sub">在最近的 MAC 表快照、拓扑上联与反向 ARP/ND 观测中反查接入位置，不会实时连接设备。</span>
+          </div>
+
+          <template v-if="macLocateResult">
+            <el-descriptions :column="4" border size="small">
+              <el-descriptions-item label="目标 MAC">{{ macLocateResult.mac_display || macLocateResult.mac || '-' }}</el-descriptions-item>
+              <el-descriptions-item label="命中">{{ macLocateResult.found ? '是' : '否' }}</el-descriptions-item>
+              <el-descriptions-item label="关联 IP">{{ macLocateResult.ip || '-' }}</el-descriptions-item>
+              <el-descriptions-item label="检索设备">
+                {{ (macLocateResult.scope?.authorized_device_count ?? 0) }} 台{{ macLocateResult.scope?.site_id ? ' · 站点过滤' : '' }}
+              </el-descriptions-item>
+              <el-descriptions-item label="ARP 来源">
+                {{ macLocateResult.arp_source?.device || macLocateResult.arp_source?.device_id || '-' }}
+              </el-descriptions-item>
+              <el-descriptions-item label="来源接口">{{ macLocateResult.arp_source?.interface || '-' }}</el-descriptions-item>
+              <el-descriptions-item label="来源 VLAN">{{ macLocateResult.arp_source?.vlan || '-' }}</el-descriptions-item>
+              <el-descriptions-item label="耗时">{{ macLocateResult.elapsed_ms }} ms</el-descriptions-item>
+            </el-descriptions>
+
+            <el-alert
+              v-if="macLocateResult.message"
+              :title="macLocateResult.message"
+              :type="macLocateResult.found ? 'success' : 'warning'"
+              :closable="false"
+              show-icon
+              class="netops-locate-note"
+            />
+
+            <h4 class="netops-drawer-title">接入位置</h4>
+            <el-table :data="macLocateResult.locations || []" size="small" stripe>
+              <el-table-column label="交换机" min-width="180">
+                <template #default="{ row }">{{ row.switch_name || row.switch_id || '-' }}</template>
+              </el-table-column>
+              <el-table-column prop="port" label="端口" width="170" />
+              <el-table-column prop="vlan" label="VLAN" width="90" />
+              <el-table-column label="类型" width="90">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="row.is_uplink ? 'warning' : 'success'" effect="plain">
+                    {{ row.is_uplink ? '上联' : '接入' }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="上联邻居" min-width="200">
+                <template #default="{ row }">
+                  <span v-if="!row.uplink_neighbors?.length">-</span>
+                  <span v-else>
+                    {{ row.uplink_neighbors.map(item => `${item.neighbor_device_name || item.neighbor_device_id}:${item.neighbor_port || '-'}`).join('，') }}
+                  </span>
+                </template>
+              </el-table-column>
+              <el-table-column label="停止原因" min-width="200" show-overflow-tooltip>
+                <template #default="{ row }">{{ row.stop_reason_label || row.stop_reason || '-' }}</template>
+              </el-table-column>
+              <el-table-column label="观测时间" width="180">
+                <template #default="{ row }">{{ formatTime(row.observed_at) }}</template>
+              </el-table-column>
+              <template #empty><el-empty description="未发现该 MAC 的接入位置" :image-size="70" /></template>
+            </el-table>
+
+            <template v-if="macLocateResult.related_ips?.length">
+              <h4 class="netops-drawer-title">关联 IP（反向 ARP / ND）</h4>
+              <el-table :data="macLocateResult.related_ips" size="small" stripe max-height="260">
+                <el-table-column prop="ip" label="IP" width="160" />
+                <el-table-column label="来源" width="90">
+                  <template #default="{ row }">{{ row.source === 'ndp' ? 'ND' : 'ARP' }}</template>
+                </el-table-column>
+                <el-table-column label="设备" min-width="160">
+                  <template #default="{ row }">{{ row.device_name || row.device_id || '-' }}</template>
+                </el-table-column>
+                <el-table-column prop="interface_name" label="接口" width="160" />
+                <el-table-column prop="vlan" label="VLAN" width="90" />
+                <el-table-column label="观测时间" width="180">
+                  <template #default="{ row }">{{ formatTime(row.observed_at) }}</template>
+                </el-table-column>
+              </el-table>
+            </template>
+
+            <template v-if="macLocateResult.trace_steps?.length">
+              <h4 class="netops-drawer-title">追踪步骤</h4>
+              <el-table :data="macLocateResult.trace_steps" size="small" stripe max-height="260">
+                <el-table-column label="步骤" width="120">
+                  <template #default="{ row }">{{ row.step || '-' }}</template>
+                </el-table-column>
+                <el-table-column label="设备" min-width="160">
+                  <template #default="{ row }">{{ row.device_name || row.device_id || '-' }}</template>
+                </el-table-column>
+                <el-table-column prop="port" label="端口" width="160" />
+                <el-table-column prop="vlan" label="VLAN" width="90" />
+                <el-table-column label="停止原因" min-width="200" show-overflow-tooltip>
+                  <template #default="{ row }">{{ row.stop_reason_label || row.stop_reason || '-' }}</template>
+                </el-table-column>
+                <el-table-column label="观测时间" width="180">
+                  <template #default="{ row }">{{ formatTime(row.observed_at) }}</template>
+                </el-table-column>
+              </el-table>
+            </template>
+          </template>
+          <el-empty v-else description="输入 MAC 地址开始定位" :image-size="90" />
+        </el-tab-pane>
+
         <el-tab-pane label="路径诊断" name="diagnose">
           <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
             <div class="workbench-toolbar-left">
@@ -518,10 +642,12 @@ import {
   getRouteCache,
   getRoutingNeighbors,
   collectRoutingNeighbors,
+  listCmdbSites,
   listDevices,
   listNetworkEndpoints,
   listRoutingContexts,
   locateIp,
+  locateMac,
   probeConnectivity,
   runNsotSync,
 } from '@/api/modules/netops'
@@ -590,6 +716,11 @@ const targetIp = ref('')
 const forceRefresh = ref(false)
 const locating = ref(false)
 const locateResult = ref(null)
+const macLocateForm = reactive({ mac: '', site_id: '' })
+const macLocating = ref(false)
+const macLocateResult = ref(null)
+const macLocateSites = ref([])
+const macLocateSitesLoaded = ref(false)
 const loading = reactive({ endpoints: false, arp: false })
 const loaded = reactive({ endpoints: false, arp: false, routes: false, bgp: false, neighbors: false, mac: false })
 const routeLoading = ref(false)
@@ -654,6 +785,35 @@ async function locate() {
     ElMessage.error(errorMessage(error, 'IP 定位失败'))
   } finally {
     locating.value = false
+  }
+}
+
+async function locateMacAddress() {
+  const mac = macLocateForm.mac.trim()
+  if (!mac) return ElMessage.warning('请输入 MAC 地址')
+  macLocating.value = true
+  try {
+    const data = await locateMac({
+      mac,
+      site_id: macLocateForm.site_id || '',
+    })
+    macLocateResult.value = data
+    if (!data?.found) ElMessage.warning('未定位到该 MAC 的接入位置')
+  } catch (error) {
+    ElMessage.error(errorMessage(error, 'MAC 定位失败'))
+  } finally {
+    macLocating.value = false
+  }
+}
+
+async function loadMacLocateSites() {
+  if (macLocateSitesLoaded.value) return
+  macLocateSitesLoaded.value = true
+  try {
+    const data = await listCmdbSites({ page: 1, page_size: 200 })
+    macLocateSites.value = data?.items || []
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载站点失败'))
   }
 }
 
@@ -887,6 +1047,7 @@ function searchMac() {
 }
 
 function onTabChange(name) {
+  if (name === 'mac-locate') loadMacLocateSites()
   if (name === 'endpoints' && !loaded.endpoints) loadEndpoints()
   if (name === 'arp' && !loaded.arp) loadArp()
   if (name === 'routes' && !loaded.routes) loadRoutes()
@@ -924,6 +1085,10 @@ onMounted(() => {
 
 .netops-drawer-title {
   margin: 20px 0 12px;
+}
+
+.netops-locate-note {
+  margin: 8px 0 4px;
 }
 
 .netops-locate-errors {

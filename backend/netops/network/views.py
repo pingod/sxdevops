@@ -18,6 +18,7 @@ from netops.core.views import NetopsAPIView, NetopsConflict, NetopsServiceViewSe
 from . import cmdb_mapping_service
 from . import fhrp_ops
 from . import locator_ops_service
+from . import mac_locate_ops
 from . import odf_ops
 from . import panorama_ops
 from . import rack_ops_service
@@ -2240,6 +2241,7 @@ class IpLocatorViewSet(NetopsServiceViewSet):
     netops_module = 'ipam'
     rbac_permissions = {
         'locate': 'netops.locate.operate',
+        'locate_mac': 'netops.locate.operate',
         'endpoints': 'netops.locate.view',
         'arp_table': 'netops.locate.view',
         'mac_changes': 'netops.locate.view',
@@ -2281,6 +2283,45 @@ class IpLocatorViewSet(NetopsServiceViewSet):
         payload = self.call_service(
             'ip_locator_service', 'locate_ip', target_ip,
             force_refresh=force_refresh,
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['post', 'get'], url_path='locate-mac')
+    def locate_mac(self, request):
+        data = self._data(request) if request.method == 'POST' else {}
+        mac = str(
+            data.get('mac')
+            or request.query_params.get('mac')
+            or ''
+        ).strip()
+        if not mac:
+            raise ValidationError('mac 不能为空')
+        site_id = str(
+            data.get('site_id')
+            or request.query_params.get('site_id')
+            or ''
+        ).strip()
+        with engine_connection() as conn:
+            payload = _run(
+                mac_locate_ops.locate,
+                conn,
+                self.netops_user(),
+                mac,
+                site_id=site_id,
+            )
+        mirror_event(
+            request,
+            action='netops.locate.mac',
+            title='MAC 地址接入位置定位',
+            summary=f"MAC {payload.get('mac_display') or mac}（位置 {len(payload.get('locations') or [])} 处）",
+            resource_type='netops.locate.mac',
+            resource_name=payload.get('mac_display') or mac,
+            metadata={
+                'found': bool(payload.get('found')),
+                'location_count': len(payload.get('locations') or []),
+                'related_ip_count': len(payload.get('related_ips') or []),
+                'authorized_device_count': (payload.get('scope') or {}).get('authorized_device_count', 0),
+            },
         )
         return Response(payload)
 
