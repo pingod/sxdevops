@@ -740,6 +740,12 @@ const routes = [
         meta: { title: '知识库', icon: 'Reading', permission: 'netops.knowledge.view' },
       },
       {
+        path: 'netops/prompts',
+        name: 'NetopsPrompts',
+        component: () => import('@/views/netops/NetopsPrompts.vue'),
+        meta: { title: 'Prompt 中心', icon: 'MagicStick', permission: 'netops.knowledge.view' },
+      },
+      {
         path: 'netops/change-orders',
         name: 'NetopsChangeOrders',
         component: () => import('@/views/netops/NetopsChangeOrders.vue'),

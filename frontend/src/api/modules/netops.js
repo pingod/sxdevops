@@ -978,6 +978,16 @@ export const listServerAssets = (params = {}) => request.get('/netops/assets/ser
 export const getServerAsset = (id) => request.get(`/netops/assets/servers/${id}/`)
 export const getServerAssetOptions = () => request.get('/netops/assets/servers/options/')
 
+// ── AI Prompt 中心（ai_prompt / ai_prompt_version） ──
+export const listPrompts = (params = {}) => request.get('/netops/ai/prompts/', { params })
+export const getPrompt = (id) => request.get(`/netops/ai/prompts/${id}/`)
+export const createPrompt = (data) => request.post('/netops/ai/prompts/', data)
+export const updatePrompt = (id, data) => request.patch(`/netops/ai/prompts/${id}/`, data)
+export const listPromptVersions = (id) => request.get(`/netops/ai/prompts/${id}/versions/`)
+export const publishPrompt = (id, data) => request.post(`/netops/ai/prompts/${id}/publish/`, data)
+export const getPromptAudit = (id, params = {}) => request.get(`/netops/ai/prompts/${id}/audit/`, { params })
+export const seedPrompts = () => request.post('/netops/ai/prompts/seed/')
+
 // ── Wave 9 变更工单 ──
 export const listChangeOrders = (params = {}) => request.get('/netops/change-orders/', { params })
 export const getChangeOrderSummary = () => request.get('/netops/change-orders/summary/')

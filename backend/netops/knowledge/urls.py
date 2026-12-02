@@ -1,6 +1,7 @@
 """知识库路由。"""
 from rest_framework.routers import DefaultRouter
 
+from .prompt_views import PromptViewSet
 from .views import (
     KnowledgeAssistantViewSet,
     KnowledgeBaseViewSet,
@@ -75,5 +76,6 @@ router.register(
 router.register(
     'knowledge/uat', KnowledgeUatViewSet, basename='netops-knowledge-uat'
 )
+router.register('ai/prompts', PromptViewSet, basename='netops-ai-prompt')
 
 urlpatterns = [*router.urls]

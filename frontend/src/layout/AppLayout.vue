@@ -324,6 +324,7 @@ const menuItems = [
       { path: '/netops/librenms', visibilityKey: 'netops.librenms', title: 'LibreNMS 兼容', icon: 'Connection', permission: 'netops.platform.view' },
       { path: '/netops/storage', visibilityKey: 'netops.storage', title: '对象存储', icon: 'Coin', permission: 'netops.storage.view' },
       { path: '/netops/knowledge', visibilityKey: 'netops.knowledge', title: '知识库', icon: 'Reading', permission: 'netops.knowledge.view' },
+      { path: '/netops/prompts', visibilityKey: 'netops.prompts', title: 'Prompt 中心', icon: 'MagicStick', permission: 'netops.knowledge.view' },
       { path: '/netops/change-orders', visibilityKey: 'netops.changeorders', title: '变更工单', icon: 'DocumentChecked', permission: 'netops.change.view' },
     ],
   },

@@ -58,6 +58,7 @@ class KnowledgeRouteTests(SimpleTestCase):
                 'knowledge/models',
                 'knowledge/uat',
                 'knowledge/retrieval-traces',
+                'ai/prompts',
             },
         )
 
