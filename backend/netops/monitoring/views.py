@@ -19,6 +19,7 @@ from . import (
     capacity_service,
     collection_diagnostics_ops,
     collection_health,
+    collection_status_ops,
     export_ops,
     health_samples,
     mib_ops,
@@ -124,6 +125,35 @@ class CollectionHealthView(NetopsAPIView):
         with engine_connection() as conn:
             payload = _run(
                 collection_health.collection_health, conn, request.query_params,
+            )
+        return Response(payload)
+
+
+class CollectionStatusView(NetopsAPIView):
+    """设备采集状态：按设备 × 采集器浏览最近结果与熔断状态。"""
+
+    netops_module = 'monitoring'
+    required_permissions = ('netops.monitoring.view',)
+
+    def get(self, request):
+        with engine_connection() as conn:
+            payload = _run(
+                collection_status_ops.list_status, conn,
+                self.netops_user(), request.query_params,
+            )
+        return Response(payload)
+
+
+class CollectionStatusSummaryView(NetopsAPIView):
+    """采集状态汇总：状态/采集器计数与有界扫描、队列水位。"""
+
+    netops_module = 'monitoring'
+    required_permissions = ('netops.monitoring.view',)
+
+    def get(self, request):
+        with engine_connection() as conn:
+            payload = _run(
+                collection_status_ops.status_summary, conn, self.netops_user(),
             )
         return Response(payload)
 

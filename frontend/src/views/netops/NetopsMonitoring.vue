@@ -224,6 +224,113 @@
       </div>
     </div>
 
+    <div class="workbench-card release-content-card netops-collection-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
+          <span class="toolbar-title">采集状态</span>
+          <span class="toolbar-desc">
+            {{ collectionStatusData.summary.total || 0 }} 条采集记录，覆盖 {{ collectionStatusData.summary.device_count || 0 }} 台设备
+            <template v-if="collectionStatusData.summary.failing_device_count">
+              · 失败或过期设备 {{ collectionStatusData.summary.failing_device_count }} 台
+            </template>
+            <template v-if="collectionStatusData.scope_limited"> · 仅显示授权范围设备</template>
+          </span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-select v-model="collectionStatusCollector" clearable placeholder="全部采集器" style="width: 170px" @change="reloadCollectionStatus">
+            <el-option v-for="item in collectionStatusData.collectors" :key="item.id" :label="item.name || item.id" :value="item.id" />
+          </el-select>
+          <el-select v-model="collectionStatusFilter" style="width: 130px" @change="reloadCollectionStatus">
+            <el-option label="全部状态" value="" />
+            <el-option v-for="item in collectionStatusOptions" :key="item" :label="collectionStatusText(item)" :value="item" />
+          </el-select>
+          <el-select v-model="collectionCircuit" style="width: 120px" @change="reloadCollectionStatus">
+            <el-option label="全部熔断" value="" />
+            <el-option label="正常" value="closed" />
+            <el-option label="退避" value="backoff" />
+            <el-option label="熔断" value="open" />
+          </el-select>
+          <el-input v-model="collectionStatusKeyword" clearable placeholder="主机名 / IP / 站点" style="width: 190px" @keyup.enter="reloadCollectionStatus" @clear="reloadCollectionStatus" />
+          <el-button :loading="collectionStatusLoading" @click="loadCollectionStatus">
+            <el-icon><RefreshRight /></el-icon>
+            刷新
+          </el-button>
+        </div>
+      </div>
+
+      <div class="netops-collection-status-strip">
+        <el-tag v-for="item in collectionStatusTags" :key="item.status" :type="item.type" size="small" effect="plain">
+          {{ item.label }} {{ item.count }}
+        </el-tag>
+      </div>
+
+      <div class="netops-collection-status-strip">
+        <el-tag v-for="item in collectionQueueTags" :key="item.key" size="small" type="info" effect="plain">
+          {{ item.label }} {{ item.value }}
+        </el-tag>
+      </div>
+
+      <el-table v-loading="collectionStatusLoading" :data="collectionStatusData.items" size="small" stripe>
+        <el-table-column label="设备" min-width="200">
+          <template #default="{ row }">
+            <div class="netops-device-cell">
+              <span class="netops-device-name">{{ row.hostname || row.device_id }}</span>
+              <span class="netops-device-sub">{{ row.ip_address || '-' }} · {{ row.site_name || row.site_id || '-' }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="采集器" width="160">
+          <template #default="{ row }">
+            <span class="netops-device-name">{{ row.collector }}</span>
+            <span class="netops-device-sub"> {{ row.transport || row.source || '-' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="110">
+          <template #default="{ row }">
+            <el-tag size="small" :type="collectionStatusTagType(row.effective_status)">{{ collectionStatusText(row.effective_status) }}</el-tag>
+            <span v-if="row.status !== row.effective_status" class="netops-device-sub"> 原始 {{ collectionStatusText(row.status) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="熔断" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="collectionCircuitTagType(row.circuit_state)">{{ collectionCircuitText(row.circuit_state) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="最近成功" width="180">
+          <template #default="{ row }">
+            <span>{{ formatTime(row.last_success_at) }}</span>
+            <span class="netops-device-sub"> {{ formatAge(row.age_seconds) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="失败 / 覆盖" width="120">
+          <template #default="{ row }">
+            <span>{{ row.consecutive_failures || 0 }} 次</span>
+            <span class="netops-device-sub"> {{ row.coverage_supported || 0 }}/{{ row.coverage_total || 0 }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="错误" min-width="180" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span>{{ row.error_code || '-' }}</span>
+            <span v-if="row.error_message" class="netops-device-sub"> {{ row.error_message }}</span>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="暂无采集状态" :image-size="70" />
+        </template>
+      </el-table>
+
+      <div v-if="collectionStatusData.total > collectionStatusData.page_size" class="netops-collection-pagination">
+        <el-pagination
+          background
+          layout="total, prev, pager, next"
+          :total="collectionStatusData.total"
+          :page-size="collectionStatusData.page_size"
+          :current-page="collectionStatusPage"
+          @current-change="changeCollectionStatusPage"
+        />
+      </div>
+    </div>
+
     <div class="workbench-card release-content-card netops-host-card">
       <div class="section-toolbar">
         <div class="toolbar-head">
@@ -433,6 +540,8 @@ import {
   getHealthSampleCoverage,
   getHostResources,
   getMonitoringCollectionHealth,
+  getMonitoringCollectionStatus,
+  getMonitoringCollectionStatusSummary,
   getMonitoringDevice,
   getMetricLatest,
   getMetricRange,
@@ -588,6 +697,49 @@ const collectionSummaryTags = computed(() => {
   }))
 })
 
+const collectionStatusOptions = ['success', 'stale', 'failed', 'no_neighbors', 'not_configured', 'unsupported', 'skipped', 'unknown']
+const collectionStatusData = ref({
+  items: [], total: 0, page: 1, page_size: 50, summary: {}, collectors: [], scope_limited: false,
+})
+const collectionStatusLoading = ref(false)
+const collectionStatusCollector = ref('')
+const collectionStatusFilter = ref('')
+const collectionCircuit = ref('')
+const collectionStatusKeyword = ref('')
+const collectionStatusPage = ref(1)
+const collectionStatusSummaryData = ref({ by_status: {}, sweeps: {}, queues: {} })
+
+const collectionStatusTags = computed(() => {
+  const byStatus = collectionStatusData.value.summary?.by_status || {}
+  return ['success', 'stale', 'failed', 'unsupported', 'not_configured', 'unknown'].map(status => ({
+    status,
+    label: collectionStatusText(status),
+    type: collectionStatusTagType(status),
+    count: Number(byStatus[status] || 0),
+  }))
+})
+
+const collectionQueueTags = computed(() => {
+  const queues = collectionStatusSummaryData.value.queues || {}
+  const sweeps = collectionStatusSummaryData.value.sweeps || {}
+  const tags = []
+  Object.entries(queues).forEach(([collector, counts]) => {
+    const total = Number(counts?.total || 0)
+    if (!total) return
+    tags.push({ key: `queue-${collector}`, label: `${collector} 队列`, value: total })
+  })
+  Object.entries(sweeps).forEach(([collector, state]) => {
+    const eligible = Number(state?.last_eligible || 0)
+    if (!eligible) return
+    tags.push({
+      key: `sweep-${collector}`,
+      label: `${collector} 扫描`,
+      value: `${state?.last_successful || 0}/${eligible}`,
+    })
+  })
+  return tags
+})
+
 const hostStatusSummary = computed(() => {
   const status = host.value.current?.status
   if (status === 'critical') {
@@ -700,6 +852,40 @@ function collectionHealthTagType(status) {
   }[status] || 'info'
 }
 
+function collectionStatusText(status) {
+  return {
+    success: '成功',
+    stale: '过期',
+    failed: '失败',
+    no_neighbors: '无邻居',
+    not_configured: '未配置',
+    unsupported: '不支持',
+    skipped: '跳过',
+    unknown: '未知',
+  }[status] || status || '未知'
+}
+
+function collectionStatusTagType(status) {
+  return {
+    success: 'success',
+    stale: 'warning',
+    failed: 'danger',
+    no_neighbors: 'info',
+    not_configured: 'info',
+    unsupported: 'info',
+    skipped: 'info',
+    unknown: 'info',
+  }[status] || 'info'
+}
+
+function collectionCircuitText(state) {
+  return { closed: '正常', backoff: '退避', open: '熔断' }[state] || state || '未知'
+}
+
+function collectionCircuitTagType(state) {
+  return { closed: 'success', backoff: 'warning', open: 'danger' }[state] || 'info'
+}
+
 function formatRatio(value) {
   if (value === null || value === undefined || value === '') return '-'
   const number = Number(value)
@@ -760,6 +946,56 @@ function reloadCollectionHealth() {
 function changeCollectionPage(page) {
   collectionPage.value = page
   loadCollectionHealth()
+}
+
+async function loadCollectionStatus() {
+  collectionStatusLoading.value = true
+  try {
+    const data = await getMonitoringCollectionStatus({
+      collector: collectionStatusCollector.value || undefined,
+      status: collectionStatusFilter.value || undefined,
+      circuit: collectionCircuit.value || undefined,
+      q: collectionStatusKeyword.value.trim() || undefined,
+      page: collectionStatusPage.value,
+      page_size: collectionStatusData.value.page_size || 50,
+    })
+    collectionStatusData.value = {
+      items: Array.isArray(data?.items) ? data.items : [],
+      total: Number(data?.total || 0),
+      page: Number(data?.page || collectionStatusPage.value),
+      page_size: Number(data?.page_size || 50),
+      summary: data?.summary || {},
+      collectors: Array.isArray(data?.collectors) ? data.collectors : [],
+      scope_limited: Boolean(data?.scope_limited),
+    }
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '采集状态加载失败')
+  } finally {
+    collectionStatusLoading.value = false
+  }
+}
+
+async function loadCollectionStatusSummary() {
+  try {
+    const data = await getMonitoringCollectionStatusSummary()
+    collectionStatusSummaryData.value = {
+      by_status: data?.by_status || {},
+      sweeps: data?.sweeps || {},
+      queues: data?.queues || {},
+    }
+  } catch {
+    collectionStatusSummaryData.value = { by_status: {}, sweeps: {}, queues: {} }
+  }
+}
+
+function reloadCollectionStatus() {
+  collectionStatusPage.value = 1
+  loadCollectionStatus()
+}
+
+function changeCollectionStatusPage(page) {
+  collectionStatusPage.value = page
+  loadCollectionStatus()
 }
 
 async function loadHealthSamples() {
@@ -869,6 +1105,8 @@ onMounted(() => {
   load()
   loadHealthSamples()
   loadCollectionHealth()
+  loadCollectionStatus()
+  loadCollectionStatusSummary()
   loadHostResources()
   loadMetricCatalog()
   window.addEventListener('resize', handleResize)

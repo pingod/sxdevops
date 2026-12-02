@@ -12,6 +12,8 @@ from .views import (
     CapacityViewSet,
     CollectionDiagnosticsView,
     CollectionHealthView,
+    CollectionStatusSummaryView,
+    CollectionStatusView,
     DeviceMonitoringExportView,
     HealthSampleView,
     HostResourceRecordView,
@@ -66,6 +68,16 @@ urlpatterns = [
         'monitoring/collection-health/',
         CollectionHealthView.as_view(),
         name='netops-monitoring-collection-health',
+    ),
+    path(
+        'monitoring/collection-status/',
+        CollectionStatusView.as_view(),
+        name='netops-monitoring-collection-status',
+    ),
+    path(
+        'monitoring/collection-status/summary/',
+        CollectionStatusSummaryView.as_view(),
+        name='netops-monitoring-collection-status-summary',
     ),
     path(
         'monitoring/host-resources/',
