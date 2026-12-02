@@ -12,6 +12,16 @@ from django.conf import settings
 from . import services
 
 MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+# 变更控制表只接受 PDF / Word / Excel，单文件上限 20 MiB。
+MAX_CONTROL_SHEET_BYTES = 20 * 1024 * 1024
+CONTROL_SHEET_EXTENSIONS = {
+    'pdf': 'application/pdf',
+    'doc': 'application/msword',
+    'docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'xls': 'application/vnd.ms-excel',
+    'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+}
+CONTROL_SHEET_UPLOAD_STATUSES = {'draft', 'initial_review', 'final_review', 'approved', 'implementing'}
 ALLOWED_ATTACHMENT_EXTENSIONS = {
     'pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'txt', 'log', 'csv',
     'xls', 'xlsx', 'doc', 'docx', 'ppt', 'pptx', 'zip',
@@ -102,7 +112,16 @@ def list_attachments(order_id, user):
 
 
 def save_attachment(order_id, upload, user):
-    _ensure_order(order_id, user)
+    order = _ensure_order(order_id, user)
+    status = str(order.get('status') or '')
+    if status in FINAL_STATUSES:
+        raise ValueError('终态工单不能更改附件')
+    if status in RESULT_REVIEW_STATUSES:
+        raise ValueError('实施结果审核中，不能修改工单或附件')
+    detail = order.get('result_detail')
+    detail = detail if isinstance(detail, dict) else {}
+    if status in {'implementing', 'executing'} and str(detail.get('execution_started_at') or '').strip():
+        raise ValueError('设备操作已经开始，不能更改附件')
     if upload is None:
         raise ValueError('请选择要上传的附件')
     original_name = os.path.basename(str(getattr(upload, 'name', '') or ''))
@@ -140,6 +159,11 @@ def save_attachment(order_id, upload, user):
                     str(user.get('username') or ''),
                 ),
             )
+            _reopen_after_scope_change(
+                conn, order, user,
+                reason=f'工单附件已变更: {attachment_id}',
+                occurred_at=now,
+            )
             conn.commit()
     except Exception:
         try:
@@ -152,6 +176,139 @@ def save_attachment(order_id, upload, user):
         'file_size': size, 'created_at': now,
         'uploaded_by': str(user.get('username') or ''),
     }
+
+
+def upload_control_sheet(order_id, upload, user, note=''):
+    """上传变更控制表：仅申请人或管理员，且审批后上传会让原审批失效。"""
+    from . import snapshot
+
+    order = _ensure_order(order_id, user)
+    status = str(order.get('status') or '')
+    if status in FINAL_STATUSES:
+        raise ValueError('终态工单不能更改控制表附件')
+    if status not in CONTROL_SHEET_UPLOAD_STATUSES:
+        raise ValueError(
+            f'当前工单状态 {status} 不允许上传变更控制表附件；'
+            f'允许的状态：{", ".join(sorted(CONTROL_SHEET_UPLOAD_STATUSES))}'
+        )
+    detail = order.get('result_detail')
+    detail = detail if isinstance(detail, dict) else {}
+    if status in {'implementing', 'executing'} and str(detail.get('execution_started_at') or '').strip():
+        raise ValueError('设备操作已经开始，不能更改控制表附件')
+    is_admin = _is_admin(user)
+    if str(order.get('requester_id') or '') != str(user.get('id') or '') and not is_admin:
+        raise PermissionError('只有工单申请人或管理员才能上传变更控制表附件')
+    if upload is None:
+        raise ValueError('请选择要上传的控制表文件')
+    original_name = os.path.basename(str(getattr(upload, 'name', '') or ''))
+    extension = original_name.rsplit('.', 1)[-1].lower() if '.' in original_name else ''
+    content_type = CONTROL_SHEET_EXTENSIONS.get(extension)
+    if not content_type:
+        raise ValueError('仅允许上传 PDF、Word（.doc/.docx）、Excel（.xls/.xlsx）文件')
+    size = int(getattr(upload, 'size', 0) or 0)
+    if size <= 0:
+        raise ValueError('上传的文件不能为空')
+    if size > MAX_CONTROL_SHEET_BYTES:
+        raise ValueError('控制表不能超过 20 MB')
+
+    root = _root()
+    attachment_id = f'cs-{uuid.uuid4().hex[:12]}'
+    stored_name = f'{attachment_id}.{extension}'
+    path = os.path.realpath(os.path.join(root, stored_name))
+    if os.path.commonpath((root, path)) != root:
+        raise ValueError('附件路径不合法')
+    with open(path, 'wb') as handle:
+        for chunk in upload.chunks():
+            handle.write(chunk)
+
+    now = _now()
+    note = _text(note, 'note', 4000)
+    try:
+        with _connection() as conn:
+            conn.execute(
+                '''INSERT INTO change_order_control_sheet_attachments
+                       (id, order_id, file_path, file_name, file_size, created_at, uploaded_by)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)''',
+                (
+                    attachment_id, order_id, path, original_name, size, now,
+                    str(user.get('username') or ''),
+                ),
+            )
+            _reopen_after_scope_change(
+                conn, order, user,
+                reason=f'控制表附件已变更: {attachment_id}' + (f'（{note}）' if note else ''),
+                occurred_at=now,
+            )
+            conn.commit()
+    except Exception:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise
+    return {
+        'id': attachment_id,
+        'order_id': order_id,
+        'file_name': original_name,
+        'file_size': size,
+        'content_type': content_type,
+        'created_at': now,
+        'note': note,
+        'uploaded_by': str(user.get('username') or ''),
+    }
+
+
+def _reopen_after_scope_change(conn, order, user, *, reason, occurred_at):
+    """审批后附件变化：作废一次性授权，并把工单退回初审。"""
+    from . import snapshot
+
+    status = str(order.get('status') or '')
+    detail = order.get('result_detail')
+    detail = dict(detail) if isinstance(detail, dict) else {}
+    requires_review = (
+        status in {'approved', 'implementing', 'executing', 'failed', 'final_review'}
+        or bool(detail.get('approval_snapshot_hash'))
+    )
+    snapshot.archive_authorization(
+        detail,
+        actor={'id': str(user.get('id') or ''), 'username': str(user.get('username') or '')},
+        reason=reason,
+        at=occurred_at,
+    )
+    events = detail.get('lifecycle_events')
+    events = events if isinstance(events, list) else []
+    events.append({
+        'event_id': f'attachment-{uuid.uuid4().hex}',
+        'status': 'approval_invalidated' if requires_review else 'attachment_changed',
+        'summary': reason,
+        'actor': {
+            'id': str(user.get('id') or ''),
+            'username': str(user.get('username') or ''),
+        },
+        'occurred_at': occurred_at,
+    })
+    detail['lifecycle_events'] = events
+    updates = {'result_detail': detail}
+    if requires_review:
+        updates.update({
+            'status': 'initial_review',
+            'initial_reviewer_id': '',
+            'initial_reviewer_username': '',
+            'assigned_final_approver_id': '',
+            'assigned_final_approver_username': '',
+            'final_approver_id': '',
+            'final_approver_username': '',
+            'approver_id': '',
+            'approver_username': '',
+            'actual_start': '',
+            'actual_end': '',
+            'result_summary': '',
+        })
+    from netops.engine.services import change_order_service
+
+    change_order_service.update_change_order(
+        conn, str(order.get('id') or ''), updates, commit=False,
+    )
 
 
 def get_attachment_file(order_id, attachment_id, user):
@@ -182,7 +339,14 @@ def get_attachment_preview(order_id, attachment_id, user):
 
 
 def delete_attachment(order_id, attachment_id, user):
-    _ensure_order(order_id, user)
+    order = _ensure_order(order_id, user)
+    status = str(order.get('status') or '')
+    if status in FINAL_STATUSES:
+        raise ValueError('终态工单不能更改附件')
+    detail = order.get('result_detail')
+    detail = detail if isinstance(detail, dict) else {}
+    if status in {'implementing', 'executing'} and str(detail.get('execution_started_at') or '').strip():
+        raise ValueError('设备操作已经开始，不能更改附件')
     with _connection() as conn:
         row = conn.execute(
             '''SELECT * FROM change_order_control_sheet_attachments
@@ -194,6 +358,11 @@ def delete_attachment(order_id, attachment_id, user):
         conn.execute(
             'DELETE FROM change_order_control_sheet_attachments WHERE id = ?',
             (attachment_id,),
+        )
+        _reopen_after_scope_change(
+            conn, order, user,
+            reason=f'工单附件已删除: {attachment_id}',
+            occurred_at=_now(),
         )
         conn.commit()
     try:

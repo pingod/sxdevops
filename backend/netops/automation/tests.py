@@ -1305,13 +1305,14 @@ class _RuleConnection:
     def __init__(self, responses):
         self._responses = list(responses)
         self.calls = []
+        self.commits = 0
 
     def execute(self, sql, params=None):
         self.calls.append((sql, tuple(params or ())))
         return self._responses.pop(0)
 
     def commit(self):
-        return None
+        self.commits += 1
 
     def close(self):
         return None
@@ -1670,3 +1671,220 @@ class PlaybookChangeOrderGuardTests(SimpleTestCase):
         self.assertIsNone(check['matched'])
         self.assertIn('仅包含平台动作', check['devices'][0]['reason'])
         self.assertEqual(check['devices'][0]['actions'], ['show_version'])
+
+
+class PlaybookChangeOrderAuthorizationTests(SimpleTestCase):
+    """关联变更工单的单次执行授权复核与事实写回。"""
+
+    def _order(self, **overrides):
+        from netops.changeorders import snapshot
+
+        order = {
+            'id': 'CO-1',
+            'order_number': 'BG202612020001',
+            'order_type': 'config_change',
+            'status': 'implementing',
+            'tenant_id': 't-1',
+            'target_devices': ['dev-1'],
+            'commands': ['interface Gi0/1'],
+            'scheduled_start': '2026-12-01T00:00:00Z',
+            'scheduled_end': '2026-12-31T00:00:00Z',
+            'control_sheet': {'implementer': {'id': 'u-2', 'username': 'bob'}},
+            'final_approver_id': 'u-9',
+            'result_detail': {},
+        }
+        order.update(overrides)
+        detail = dict(order.get('result_detail') or {})
+        detail.setdefault('approval_snapshot_hash', snapshot.approval_snapshot_hash(order))
+        detail.setdefault('approval_snapshot_version', snapshot.APPROVAL_SNAPSHOT_VERSION)
+        detail.setdefault('executing_snapshot_hash', detail['approval_snapshot_hash'])
+        detail.setdefault('mfa_verified_at', snapshot.utc_now_iso())
+        detail.setdefault('mfa_verified_by_id', 'u-2')
+        detail.setdefault('mfa_verified_by', 'bob')
+        order['result_detail'] = detail
+        return order
+
+    def _row(self, **overrides):
+        row = {
+            'id': 'exec-1',
+            'author': 'bob',
+            'tenant_id': 't-1',
+            'device_ids': json.dumps(['dev-1']),
+            'command_check_json': json.dumps({'order_commands': ['interface Gi0/1']}),
+        }
+        row.update(overrides)
+        return row
+
+    def _check(self, order, row=None, actor=None, now=None):
+        connection = _RuleConnection([_RuleCursor(row={
+            'id': 'u-2', 'username': 'bob', 'role': 'Operator',
+            'role_profile': 'net_ops', 'status': 'active', 'tenant_id': 't-1',
+        })])
+        actor = actor or {'id': 'u-2', 'username': 'bob', 'role': 'Operator'}
+        with mock.patch.object(
+            playbook_runs, '_execution_actor', return_value=actor,
+        ):
+            return playbook_runs.change_order_authorization_error(
+                connection, row or self._row(), order, now=now,
+            )
+
+    def test_missing_order_is_rejected(self):
+        self.assertIn(
+            '不存在',
+            playbook_runs.change_order_authorization_error(
+                object(), self._row(), None,
+            ),
+        )
+
+    def test_order_type_and_status_are_enforced(self):
+        self.assertIn('不是配置变更工单', self._check(self._order(order_type='emergency')))
+        self.assertIn('已不在实施中状态', self._check(self._order(status='approved')))
+
+    def test_snapshot_mismatch_blocks_execution(self):
+        order = self._order()
+        order['result_detail']['approval_snapshot_hash'] = 'a' * 64
+        order['result_detail']['executing_snapshot_hash'] = 'a' * 64
+        self.assertIn('快照已变化', self._check(order))
+
+    def test_missing_execution_snapshot_blocks_execution(self):
+        order = self._order()
+        order['result_detail'].pop('executing_snapshot_hash')
+        self.assertIn('缺少执行快照', self._check(order))
+
+    def test_consumed_authorization_blocks_execution(self):
+        order = self._order()
+        order['result_detail']['execution_started_at'] = '2026-12-02T01:00:00Z'
+        self.assertIn('单次执行授权已被消费', self._check(order))
+
+    def test_closed_window_blocks_execution(self):
+        from datetime import datetime, timezone
+
+        order = self._order()
+        error = self._check(
+            order, now=datetime(2027, 1, 1, tzinfo=timezone.utc),
+        )
+        self.assertIn('变更窗口已结束', error)
+
+    def test_implementer_must_match_actor(self):
+        error = self._check(
+            self._order(),
+            actor={'id': 'u-3', 'username': 'cara', 'role': 'Operator'},
+        )
+        self.assertIn('只有工单指定的实施人', error)
+
+    def test_approver_must_be_independent(self):
+        error = self._check(
+            self._order(final_approver_id='u-2'),
+            actor={'id': 'u-2', 'username': 'bob', 'role': 'Operator'},
+        )
+        self.assertIn('终审人必须独立', error)
+
+    def test_stale_mfa_blocks_execution(self):
+        from datetime import datetime, timezone
+
+        order = self._order()
+        order['result_detail']['mfa_verified_at'] = '2026-12-01T00:00:00Z'
+        error = self._check(
+            order, now=datetime(2026, 12, 2, tzinfo=timezone.utc),
+        )
+        self.assertIn('MFA 已过期', error)
+
+    def test_missing_implementer_blocks_execution(self):
+        order = self._order(control_sheet={})
+        self.assertIn('未指定实施人', self._check(order))
+
+    def test_device_scope_must_match(self):
+        row = self._row(device_ids=json.dumps(['dev-2']))
+        self.assertIn('目标设备与工单审批范围不一致', self._check(self._order(), row))
+
+    def test_frozen_commands_must_match(self):
+        row = self._row(command_check_json=json.dumps({'order_commands': ['shutdown']}))
+        self.assertIn('冻结命令已变更', self._check(self._order(), row))
+
+    def test_valid_order_passes(self):
+        self.assertEqual(self._check(self._order()), '')
+
+    def test_append_fact_writes_to_result_detail(self):
+        order = {'id': 'CO-1', 'result_detail': {'verification_records': []}}
+        connection = _RuleConnection([_RuleCursor(rowcount=1)])
+        with mock.patch.object(
+            playbook_runs, 'engine_connection', return_value=connection,
+        ), mock.patch.object(
+            playbook_runs, '_load_change_order', return_value=order,
+        ):
+            written = playbook_runs._append_change_order_execution_fact(
+                'CO-1', {'kind': 'execution', 'execution_id': 'exec-1', 'status': 'succeeded'},
+            )
+        self.assertTrue(written)
+        sql, params = connection.calls[0]
+        self.assertIn('UPDATE change_orders SET result_detail_json', sql)
+        detail = json.loads(params[0])
+        self.assertEqual(detail['playbook_execution_events'][-1]['status'], 'succeeded')
+        self.assertIn('created_at', detail['playbook_execution_events'][-1])
+        self.assertEqual(connection.commits, 1)
+
+    def test_rollback_fact_uses_rollback_key(self):
+        order = {'id': 'CO-1', 'result_detail': {}}
+        connection = _RuleConnection([_RuleCursor(rowcount=1)])
+        with mock.patch.object(
+            playbook_runs, 'engine_connection', return_value=connection,
+        ), mock.patch.object(
+            playbook_runs, '_load_change_order', return_value=order,
+        ):
+            playbook_runs._append_change_order_execution_fact(
+                'CO-1', {'kind': 'rollback', 'execution_id': 'exec-1'},
+            )
+        detail = json.loads(connection.calls[0][1][0])
+        self.assertIn('rollback_events', detail)
+        self.assertNotIn('playbook_execution_events', detail)
+
+    def test_append_fact_is_skipped_without_order(self):
+        self.assertFalse(playbook_runs._append_change_order_execution_fact('', {}))
+        connection = _RuleConnection([])
+        with mock.patch.object(
+            playbook_runs, 'engine_connection', return_value=connection,
+        ), mock.patch.object(
+            playbook_runs, '_load_change_order', return_value=None,
+        ):
+            self.assertFalse(
+                playbook_runs._append_change_order_execution_fact('CO-1', {'kind': 'execution'})
+            )
+        self.assertEqual(connection.calls, [])
+
+    def test_consume_skips_unbound_and_dry_run_rows(self):
+        self.assertEqual(playbook_runs._consume_change_order_authorization({}), '')
+        self.assertEqual(
+            playbook_runs._consume_change_order_authorization(
+                {'change_order_id': 'CO-1', 'dry_run': 1},
+            ),
+            '',
+        )
+
+    def test_consume_records_started_authorization(self):
+        order = self._order()
+        connection = _RuleConnection([
+            _RuleCursor(row={
+                'id': 'u-2', 'username': 'bob', 'role': 'Operator',
+                'role_profile': 'net_ops', 'status': 'active', 'tenant_id': 't-1',
+            }),
+            _RuleCursor(rowcount=1),
+        ])
+        with mock.patch.object(
+            playbook_runs, 'engine_connection', return_value=connection,
+        ), mock.patch.object(
+            playbook_runs, '_load_change_order', return_value=order,
+        ), mock.patch.object(
+            playbook_runs, '_execution_actor',
+            return_value={'id': 'u-2', 'username': 'bob'},
+        ):
+            error = playbook_runs._consume_change_order_authorization(
+                self._row(change_order_id='CO-1', approval_snapshot_hash='b' * 64),
+            )
+        self.assertEqual(error, '')
+        sql, params = connection.calls[-1]
+        self.assertIn("status = 'implementing'", sql)
+        detail = json.loads(params[0])
+        self.assertEqual(detail['playbook_execution_events'][-1]['status'], 'started')
+        self.assertEqual(detail['execution_started_by'], 'u-2')
+        self.assertEqual(detail['execution_request_hash'], 'b' * 64)
+        self.assertEqual(connection.commits, 1)

@@ -233,6 +233,145 @@
               </el-table>
             </el-tab-pane>
 
+            <el-tab-pane label="实施与验证" name="implementation">
+              <el-descriptions :column="2" border size="small">
+                <el-descriptions-item label="实施人">
+                  {{ implementerLabel(detail.order) }}
+                </el-descriptions-item>
+                <el-descriptions-item label="终审人">
+                  {{ detail.order.final_approver_username || detail.order.approver_username || '-' }}
+                </el-descriptions-item>
+                <el-descriptions-item label="实际开始">{{ formatTime(detail.order.actual_start) }}</el-descriptions-item>
+                <el-descriptions-item label="实际结束">{{ formatTime(detail.order.actual_end) }}</el-descriptions-item>
+                <el-descriptions-item label="审批快照" :span="2">
+                  <span v-if="approvalSnapshot(detail.order).hash" class="netops-change-mono">
+                    v{{ approvalSnapshot(detail.order).version }} · {{ approvalSnapshot(detail.order).hash.slice(0, 16) }}…
+                  </span>
+                  <span v-else>未记录审批快照</span>
+                </el-descriptions-item>
+                <el-descriptions-item label="紧急复核" :span="2">
+                  <template v-if="detail.order.order_type === 'emergency'">
+                    <el-tag size="small" :type="emergencyTagType(detail.order.emergency_review_status)">
+                      {{ emergencyReviewLabel(detail.order.emergency_review_status) }}
+                    </el-tag>
+                    <span v-if="detail.order.emergency_review_note" class="netops-change-hint">
+                      {{ detail.order.emergency_review_note }}
+                    </span>
+                  </template>
+                  <span v-else>-</span>
+                </el-descriptions-item>
+              </el-descriptions>
+
+              <div v-if="canManage && !isTerminalStatus(detail.order.status)" class="netops-change-action-row">
+                <el-button size="small" @click="openAssignment(detail.order, 'assign')">指派实施人</el-button>
+                <el-button
+                  v-if="!implementerId(detail.order)"
+                  size="small"
+                  @click="openAssignment(detail.order, 'claim')"
+                >
+                  接手工单
+                </el-button>
+                <el-button
+                  v-else-if="implementerId(detail.order) !== currentUserId"
+                  size="small"
+                  @click="openAssignment(detail.order, 'transfer')"
+                >
+                  转派实施人
+                </el-button>
+                <el-upload
+                  action="#"
+                  :show-file-list="false"
+                  :before-upload="checkControlSheet"
+                  :http-request="uploadControlSheet"
+                >
+                  <el-button size="small" :loading="loading.controlSheet">上传控制表</el-button>
+                </el-upload>
+                <el-button
+                  v-if="canReviewEmergency(detail.order)"
+                  size="small"
+                  type="warning"
+                  @click="openEmergencyReview(detail.order)"
+                >
+                  紧急变更复核
+                </el-button>
+              </div>
+              <div v-if="canManage" class="netops-change-hint">
+                变更控制表支持 PDF / Word / Excel，单个不超过 20 MB；审批后上传会让原审批失效并退回初审。
+              </div>
+
+              <div class="netops-change-section">
+                <div class="netops-platform-section-head">
+                  <span class="title">验证记录 ({{ verificationRecords.length }})</span>
+                  <el-button
+                    v-if="canRecordVerification"
+                    size="small"
+                    @click="openVerification(detail.order)"
+                  >
+                    记录验证
+                  </el-button>
+                </div>
+                <el-table :data="verificationRecords" size="small" empty-text="暂无验证记录">
+                  <el-table-column label="类型" width="100">
+                    <template #default="{ row }">
+                      {{ row.kind === 'business' ? '业务验证' : '技术验证' }}
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="结论" width="90">
+                    <template #default="{ row }">
+                      <el-tag size="small" :type="row.result === 'passed' ? 'success' : 'danger'">
+                        {{ row.result === 'passed' ? '通过' : '未通过' }}
+                      </el-tag>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="actor_username" label="验证人" width="120" />
+                  <el-table-column prop="summary" label="说明" min-width="200" show-overflow-tooltip />
+                  <el-table-column label="时间" min-width="160">
+                    <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+                  </el-table-column>
+                </el-table>
+              </div>
+
+              <div class="netops-change-section">
+                <div class="netops-platform-section-head">
+                  <span class="title">执行与回滚事实</span>
+                </div>
+                <el-timeline v-if="executionFacts.length">
+                  <el-timeline-item
+                    v-for="(fact, index) in executionFacts"
+                    :key="`${fact.created_at}-${index}`"
+                    :timestamp="formatTime(fact.created_at)"
+                    placement="top"
+                  >
+                    <div class="netops-change-fact">
+                      <span class="netops-change-mono">{{ fact.kind || 'execution' }}</span>
+                      <span>{{ fact.summary || fact.status || '-' }}</span>
+                    </div>
+                  </el-timeline-item>
+                </el-timeline>
+                <div v-else class="netops-change-empty">暂无 Playbook 执行或回滚记录</div>
+              </div>
+            </el-tab-pane>
+
+            <el-tab-pane label="时间线" name="timeline">
+              <el-timeline v-if="detail.timeline.length">
+                <el-timeline-item
+                  v-for="event in detail.timeline"
+                  :key="event.id"
+                  :timestamp="formatTime(event.created_at)"
+                  placement="top"
+                >
+                  <div class="netops-change-comment">
+                    <div class="netops-change-comment-head">
+                      <span>{{ event.actor_username || '系统' }}</span>
+                      <el-tag size="small" type="info">{{ event.event_type || '-' }}</el-tag>
+                    </div>
+                    <div class="netops-change-comment-body">{{ event.summary || '-' }}</div>
+                  </div>
+                </el-timeline-item>
+              </el-timeline>
+              <div v-else class="netops-change-empty">暂无审计事件</div>
+            </el-tab-pane>
+
             <el-tab-pane :label="`意见 (${detail.comments.length})`" name="comments">
               <el-timeline v-if="detail.comments.length">
                 <el-timeline-item
@@ -346,10 +485,25 @@
             <el-option v-for="value in nextStatuses" :key="value" :label="statusLabels[value] || value" :value="value" />
           </el-select>
         </el-form-item>
+        <el-form-item v-if="transitionDialog.next === 'implementing'" label="MFA 动态码" required>
+          <el-input
+            v-model="transitionDialog.mfaCode"
+            maxlength="8"
+            placeholder="输入当前账号的动态验证码"
+            autocomplete="one-time-code"
+          />
+        </el-form-item>
         <el-form-item label="审批意见">
           <el-input v-model="transitionDialog.comment" type="textarea" :rows="3" maxlength="4000" placeholder="可选：填写审批或处理意见" />
         </el-form-item>
       </el-form>
+      <el-alert
+        v-if="transitionDialog.next === 'implementing'"
+        type="warning"
+        :closable="false"
+        show-icon
+        title="开始实施会消费一次性执行授权：仅指定实施人可操作，终审人不能实施，且必须处于变更窗口内。"
+      />
       <el-alert
         v-if="!nextStatuses.length"
         type="info"
@@ -387,6 +541,126 @@
       <template #footer>
         <el-button @click="resultDialog.visible = false">取消</el-button>
         <el-button type="warning" :loading="resultDialog.saving" :disabled="!resultDialog.summary.trim()" @click="submitResultReview">提交复核</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="assignmentDialog.visible"
+      :title="assignmentDialog.action === 'claim' ? '接手工单' : (assignmentDialog.action === 'transfer' ? '转派实施人' : '指派实施人')"
+      width="480px"
+    >
+      <el-form label-width="96px">
+        <el-form-item v-if="assignmentDialog.action !== 'claim'" label="实施人" required>
+          <el-select v-model="assignmentDialog.implementerId" filterable style="width: 100%" placeholder="选择活跃账号">
+            <el-option
+              v-for="option in assignmentOptions"
+              :key="option.id"
+              :label="`${option.username}${option.display_name ? ' · ' + option.display_name : ''}`"
+              :value="option.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="原因" :required="assignmentDialog.action === 'transfer'">
+          <el-input
+            v-model="assignmentDialog.reason"
+            type="textarea"
+            :rows="2"
+            maxlength="2000"
+            placeholder="转派必须填写原因"
+          />
+        </el-form-item>
+      </el-form>
+      <el-alert
+        v-if="assignmentNeedsReapproval"
+        type="warning"
+        :closable="false"
+        show-icon
+        title="该工单已审批，更改实施人会让原审批失效并退回初审。"
+      />
+      <template #footer>
+        <el-button @click="assignmentDialog.visible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="assignmentDialog.saving"
+          :disabled="assignmentDialog.action !== 'claim' && !assignmentDialog.implementerId"
+          @click="submitAssignment"
+        >
+          确认
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="verificationDialog.visible" title="记录验证" width="500px">
+      <el-form label-width="96px">
+        <el-form-item label="验证类型" required>
+          <el-radio-group v-model="verificationDialog.kind">
+            <el-radio label="technical">技术验证</el-radio>
+            <el-radio label="business">业务验证</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="结论" required>
+          <el-radio-group v-model="verificationDialog.result">
+            <el-radio label="passed">通过</el-radio>
+            <el-radio label="failed">未通过</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="验证说明" required>
+          <el-input
+            v-model="verificationDialog.summary"
+            type="textarea"
+            :rows="3"
+            maxlength="4000"
+            placeholder="验证范围、关键指标与结论"
+          />
+        </el-form-item>
+      </el-form>
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        title="技术验证人必须独立于实施人；业务验证只能由申请人或控制表指定的业务确认人提交。"
+      />
+      <template #footer>
+        <el-button @click="verificationDialog.visible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="verificationDialog.saving"
+          :disabled="!verificationDialog.summary.trim()"
+          @click="submitVerification"
+        >
+          提交
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="emergencyDialog.visible" title="紧急变更事后复核" width="480px">
+      <el-form label-width="96px">
+        <el-form-item label="复核结论" required>
+          <el-radio-group v-model="emergencyDialog.outcome">
+            <el-radio label="accepted">通过</el-radio>
+            <el-radio label="follow_up_required">需要跟进</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="复核说明" required>
+          <el-input
+            v-model="emergencyDialog.note"
+            type="textarea"
+            :rows="3"
+            maxlength="4000"
+            placeholder="紧急变更执行情况与后续改进"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="emergencyDialog.visible = false">取消</el-button>
+        <el-button
+          type="warning"
+          :loading="emergencyDialog.saving"
+          :disabled="!emergencyDialog.note.trim()"
+          @click="submitEmergencyReview"
+        >
+          提交复核
+        </el-button>
       </template>
     </el-dialog>
 
@@ -480,6 +754,7 @@ import {
 } from '@element-plus/icons-vue'
 import {
   addChangeOrderComment,
+  assignChangeOrderImplementer,
   bulkTransitionChangeOrders,
   createChangeOrder,
   createChangeOrderTemplate,
@@ -487,18 +762,23 @@ import {
   downloadChangeOrderAttachment,
   exportChangeOrders,
   getChangeOrder,
+  getChangeOrderAssignmentOptions,
   getChangeOrderReminders,
   getChangeOrderSummary,
+  getChangeOrderTimeline,
   previewChangeOrderAttachment,
   listChangeOrderAttachments,
   listChangeOrderBookmarks,
   listChangeOrderComments,
   listChangeOrders,
   listChangeOrderTemplates,
+  recordChangeOrderVerification,
+  reviewChangeOrderEmergency,
   reviewChangeOrderResult,
   toggleChangeOrderBookmark,
   transitionChangeOrder,
   uploadChangeOrderAttachment,
+  uploadChangeOrderControlSheet,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
 
@@ -544,7 +824,9 @@ const allowedTransitions = {
   executing: ['completed', 'failed', 'rollback_in_progress', 'cancelled'],
 }
 
-const loading = reactive({ list: false, detail: false, export: false, upload: false, comment: false })
+const loading = reactive({
+  list: false, detail: false, export: false, upload: false, comment: false, controlSheet: false,
+})
 const summary = reactive({ total: 0, my_todo_count: 0, group_todo_count: 0, by_status: {} })
 const reminders = reactive({
   my_todo_count: 0,
@@ -566,6 +848,7 @@ const detail = reactive({
   tab: 'info',
   attachments: [],
   comments: [],
+  timeline: [],
   commentDraft: '',
 })
 const preview = reactive({
@@ -645,8 +928,51 @@ const createDialog = reactive({
   targetDevices: [],
   commands: [],
 })
-const transitionDialog = reactive({ visible: false, saving: false, orderId: '', current: '', next: '', comment: '' })
+const transitionDialog = reactive({
+  visible: false, saving: false, orderId: '', current: '', next: '', comment: '', mfaCode: '',
+})
 const resultDialog = reactive({ visible: false, saving: false, order: null, decision: 'pass', summary: '', comment: '' })
+const assignmentDialog = reactive({
+  visible: false, saving: false, order: null, action: 'assign', implementerId: '', reason: '',
+})
+const verificationDialog = reactive({
+  visible: false, saving: false, order: null, kind: 'technical', result: 'passed', summary: '',
+})
+const emergencyDialog = reactive({
+  visible: false, saving: false, order: null, outcome: 'accepted', note: '',
+})
+const assignmentOptions = ref([])
+const currentUserId = computed(() => String(authStore.currentUser?.id || authStore.currentUser?.user_id || ''))
+const assignmentNeedsReapproval = computed(() => {
+  const order = assignmentDialog.order
+  if (!order) return false
+  const detail = order.result_detail || {}
+  return Boolean(
+    detail.approval_snapshot_hash
+    || ['approved', 'implementing', 'failed', 'final_review'].includes(order.status),
+  )
+})
+const verificationRecords = computed(() => {
+  const records = detail.order?.result_detail?.verification_records
+  return Array.isArray(records) ? records.slice().reverse() : []
+})
+const canRecordVerification = computed(() => (
+  canManage.value && ['implementing', 'failed', 'rollback_in_progress', 'rolled_back']
+    .includes(String(detail.order?.status || ''))
+))
+const executionFacts = computed(() => {
+  const resultDetail = detail.order?.result_detail || {}
+  const events = []
+  for (const item of resultDetail.playbook_execution_events || []) {
+    if (item && typeof item === 'object') events.push({ ...item, kind: 'playbook' })
+  }
+  for (const item of resultDetail.rollback_events || []) {
+    if (item && typeof item === 'object') events.push({ ...item, kind: 'rollback' })
+  }
+  return events
+    .slice()
+    .sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')))
+})
 const templateDialog = reactive({ visible: false, saving: false, name: '', description: '', order: null })
 const bulkDialog = reactive({ visible: false, saving: false, ids: [], next: '' })
 const reminderDialog = reactive({ visible: false })
@@ -724,6 +1050,46 @@ function isBookmarked(id) {
 }
 function isResultReviewStatus(status) {
   return RESULT_REVIEW_STATUSES.includes(status)
+}
+const TERMINAL_STATUSES = ['completed', 'rolled_back', 'cancelled', 'rejected']
+function isTerminalStatus(status) {
+  return TERMINAL_STATUSES.includes(String(status || ''))
+}
+function implementerId(order) {
+  const implementer = order?.control_sheet?.implementer
+  return String(implementer?.id || order?.control_sheet?.implementer_id || '')
+}
+function implementerLabel(order) {
+  const implementer = order?.control_sheet?.implementer
+  const name = implementer?.username || order?.control_sheet?.implementer_username
+  return name || (implementerId(order) ? implementerId(order) : '-')
+}
+function approvalSnapshot(order) {
+  const resultDetail = order?.result_detail || {}
+  return {
+    hash: String(resultDetail.approval_snapshot_hash || ''),
+    version: Number(resultDetail.approval_snapshot_version || 0),
+  }
+}
+function emergencyReviewLabel(value) {
+  return {
+    pending: '待复核',
+    accepted: '复核通过',
+    follow_up_required: '需要跟进',
+  }[value] || '无需复核'
+}
+function emergencyTagType(value) {
+  if (value === 'accepted') return 'success'
+  if (value === 'follow_up_required') return 'warning'
+  if (value === 'pending') return 'primary'
+  return 'info'
+}
+function canReviewEmergency(order) {
+  if (!order || order.order_type !== 'emergency') return false
+  if (String(order.emergency_review_status || '') !== 'pending') return false
+  if (!['completed', 'rolled_back'].includes(String(order.status || ''))) return false
+  const reviewerId = String(order.emergency_review_owner_id || '')
+  return Boolean(reviewerId) && reviewerId === currentUserId.value
 }
 function canReview(row) {
   return Boolean(canManage.value && row && isResultReviewStatus(row.status))
@@ -851,9 +1217,10 @@ async function openDetail(row) {
 }
 
 async function loadOrderAppendix(orderId) {
-  const [attachments, comments] = await Promise.allSettled([
+  const [attachments, comments, timeline] = await Promise.allSettled([
     listChangeOrderAttachments(orderId),
     listChangeOrderComments(orderId),
+    getChangeOrderTimeline(orderId),
   ])
   detail.attachments = attachments.status === 'fulfilled'
     ? (Array.isArray(attachments.value?.items) ? attachments.value.items : [])
@@ -861,6 +1228,132 @@ async function loadOrderAppendix(orderId) {
   detail.comments = comments.status === 'fulfilled'
     ? (Array.isArray(comments.value?.items) ? comments.value.items : [])
     : []
+  detail.timeline = timeline.status === 'fulfilled'
+    ? (Array.isArray(timeline.value?.items) ? timeline.value.items : [])
+    : []
+}
+
+async function loadAssignmentOptions() {
+  try {
+    const payload = await getChangeOrderAssignmentOptions()
+    assignmentOptions.value = Array.isArray(payload?.items) ? payload.items : []
+  } catch (error) {
+    assignmentOptions.value = []
+  }
+}
+
+function openAssignment(order, action) {
+  Object.assign(assignmentDialog, {
+    visible: true,
+    saving: false,
+    order,
+    action,
+    implementerId: '',
+    reason: '',
+  })
+  if (action !== 'claim' && !assignmentOptions.value.length) loadAssignmentOptions()
+}
+
+async function submitAssignment() {
+  if (!assignmentDialog.order?.id) return
+  if (assignmentDialog.action !== 'claim' && !assignmentDialog.implementerId) return
+  assignmentDialog.saving = true
+  try {
+    await assignChangeOrderImplementer(assignmentDialog.order.id, {
+      action: assignmentDialog.action,
+      implementer_id: assignmentDialog.action === 'claim'
+        ? undefined : assignmentDialog.implementerId,
+      reason: assignmentDialog.reason.trim() || undefined,
+    })
+    assignmentDialog.visible = false
+    ElMessage.success('实施人已更新')
+    await reload()
+    if (detail.visible) await openDetail({ id: assignmentDialog.order.id })
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    assignmentDialog.saving = false
+  }
+}
+
+function checkControlSheet(file) {
+  const name = String(file?.name || '')
+  const extension = name.includes('.') ? name.split('.').pop().toLowerCase() : ''
+  if (!['pdf', 'doc', 'docx', 'xls', 'xlsx'].includes(extension)) {
+    ElMessage.warning('控制表仅支持 PDF、Word 或 Excel')
+    return false
+  }
+  if (Number(file?.size || 0) > 20 * 1024 * 1024) {
+    ElMessage.warning('控制表不能超过 20 MB')
+    return false
+  }
+  return true
+}
+
+async function uploadControlSheet(options) {
+  if (!detail.order?.id) return
+  loading.controlSheet = true
+  try {
+    await uploadChangeOrderControlSheet(detail.order.id, options.file)
+    ElMessage.success('控制表已上传')
+    options.onSuccess?.({})
+    await reload()
+    await openDetail({ id: detail.order.id })
+  } catch (error) {
+    options.onError?.(error)
+  } finally {
+    loading.controlSheet = false
+  }
+}
+
+function openVerification(order) {
+  Object.assign(verificationDialog, {
+    visible: true, saving: false, order, kind: 'technical', result: 'passed', summary: '',
+  })
+}
+
+async function submitVerification() {
+  if (!verificationDialog.order?.id || !verificationDialog.summary.trim()) return
+  verificationDialog.saving = true
+  try {
+    await recordChangeOrderVerification(verificationDialog.order.id, {
+      kind: verificationDialog.kind,
+      result: verificationDialog.result,
+      summary: verificationDialog.summary.trim(),
+    })
+    verificationDialog.visible = false
+    ElMessage.success('验证记录已提交')
+    await openDetail({ id: verificationDialog.order.id })
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    verificationDialog.saving = false
+  }
+}
+
+function openEmergencyReview(order) {
+  Object.assign(emergencyDialog, {
+    visible: true, saving: false, order, outcome: 'accepted', note: '',
+  })
+}
+
+async function submitEmergencyReview() {
+  if (!emergencyDialog.order?.id || !emergencyDialog.note.trim()) return
+  emergencyDialog.saving = true
+  try {
+    await reviewChangeOrderEmergency(emergencyDialog.order.id, {
+      outcome: emergencyDialog.outcome,
+      note: emergencyDialog.note.trim(),
+    })
+    emergencyDialog.visible = false
+    ElMessage.success('事后复核已登记')
+    await reload()
+    await openDetail({ id: emergencyDialog.order.id })
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    emergencyDialog.saving = false
+  }
 }
 
 function checkAttachment(file) {
@@ -1040,15 +1533,22 @@ function openTransition(row) {
     current: row.status || 'draft',
     next: '',
     comment: '',
+    mfaCode: '',
   })
 }
 
 async function submitTransition() {
+  if (transitionDialog.next === 'implementing' && !transitionDialog.mfaCode.trim()) {
+    ElMessage.warning('开始实施前必须输入 MFA 动态验证码')
+    return
+  }
   transitionDialog.saving = true
   try {
     await transitionChangeOrder(transitionDialog.orderId, {
       status: transitionDialog.next,
       comment: transitionDialog.comment.trim() || undefined,
+      mfa_code: transitionDialog.next === 'implementing'
+        ? transitionDialog.mfaCode.trim() : undefined,
     })
     transitionDialog.visible = false
     ElMessage.success('状态已更新')
@@ -1222,6 +1722,27 @@ onMounted(reload)
 .netops-change-hint {
   color: var(--el-text-color-secondary);
   font-size: 12px;
+}
+
+.netops-change-action-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 8px;
+}
+
+.netops-change-mono {
+  font-family: var(--el-font-family-mono, monospace);
+  font-size: 12px;
+}
+
+.netops-change-fact {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--el-text-color-regular);
 }
 
 .netops-change-comment {

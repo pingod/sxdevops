@@ -1025,6 +1025,18 @@ export const reviewChangeOrderResult = (id, data) => request.post(`/netops/chang
 export const getChangeOrderReminders = () => request.get('/netops/change-orders/reminders/')
 export const bulkTransitionChangeOrders = (data) => request.post('/netops/change-orders/bulk-transition/', data)
 export const exportChangeOrders = (params = {}) => request.get('/netops/change-orders/export/', { params, responseType: 'blob' })
+export const getChangeOrderAssignmentOptions = () => request.get('/netops/change-orders/assignment-options/')
+export const validateChangeOrderTicket = (orderNumber) => request.get(`/netops/change-orders/validate-ticket/${encodeURIComponent(orderNumber)}/`)
+export const getChangeOrderTimeline = (id) => request.get(`/netops/change-orders/${id}/timeline/`)
+export const assignChangeOrderImplementer = (id, data) => request.post(`/netops/change-orders/${id}/assignment/`, data)
+export const recordChangeOrderVerification = (id, data) => request.post(`/netops/change-orders/${id}/verification/`, data)
+export const uploadChangeOrderControlSheet = (id, file, note = '') => {
+  const form = new FormData()
+  form.append('file', file)
+  if (note) form.append('note', note)
+  return request.post(`/netops/change-orders/${id}/control-sheet/`, form)
+}
+export const reviewChangeOrderEmergency = (id, data) => request.post(`/netops/change-orders/${id}/emergency-review/`, data)
 
 // ── 站内消息 ──
 export const listNetopsNotifications = (params = {}) => request.get('/netops/notifications/', { params })

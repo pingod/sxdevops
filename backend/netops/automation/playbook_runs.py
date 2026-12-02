@@ -854,6 +854,145 @@ def _approval_snapshot_error(row):
     return ''
 
 
+def _load_change_order(conn, order_id):
+    from netops.engine.services import change_order_service
+
+    return change_order_service.get_change_order(conn, str(order_id or ''))
+
+
+def _append_change_order_execution_fact(order_id, event):
+    """把脱敏后的执行/回滚事实追加到工单 ``result_detail``。
+
+    失败只记日志：工单侧写回不能反过来阻断设备操作。
+    """
+    order_id = str(order_id or '').strip()
+    if not order_id:
+        return False
+    key = 'rollback_events' if event.get('kind') == 'rollback' else 'playbook_execution_events'
+    try:
+        with engine_connection() as conn:
+            order = _load_change_order(conn, order_id)
+            if not order:
+                logger.warning('Playbook change order disappeared before fact recording')
+                return False
+            detail = order.get('result_detail')
+            detail = dict(detail) if isinstance(detail, dict) else {}
+            records = detail.get(key)
+            records = list(records) if isinstance(records, list) else []
+            records.append({**event, 'created_at': _iso()})
+            detail[key] = records
+            conn.execute(
+                'UPDATE change_orders SET result_detail_json = ?, updated_at = ? WHERE id = ?',
+                (_json_dumps(detail), _iso(), order_id),
+            )
+            conn.commit()
+        return True
+    except Exception:  # noqa: BLE001 - 写回失败不影响执行本身
+        logger.warning('Playbook change order fact write-back failed', exc_info=True)
+        return False
+
+
+def change_order_authorization_error(conn, row, order, *, now=None):
+    """启动前复核工单的单次执行授权；返回中文错误文案或空字符串。
+
+    校验项与引擎一致：工单仍在实施中、审批快照未变化、执行授权尚未被
+    消费、变更窗口已打开、实施人身份与执行人一致、终审人独立、目标设备
+    与冻结命令未变。
+    """
+    from netops.changeorders import snapshot
+
+    if not isinstance(order, dict):
+        return '关联变更工单不存在，执行已终止。'
+    if str(order.get('order_type') or '') != 'config_change':
+        return '关联工单不是配置变更工单，执行已终止。'
+    if str(order.get('status') or '') != 'implementing':
+        return '关联变更工单已不在实施中状态，执行已终止。'
+    detail = order.get('result_detail')
+    detail = detail if isinstance(detail, dict) else {}
+    try:
+        approved_hash = snapshot.assert_snapshot_matches(order)
+    except (ValueError, PermissionError) as exc:
+        return f'{exc}，执行已终止。'
+    if str(detail.get('executing_snapshot_hash') or '') != approved_hash:
+        return '关联工单缺少执行快照，执行已终止。'
+    if str(detail.get('execution_started_at') or '').strip():
+        return '关联工单的单次执行授权已被消费，执行已终止。'
+    try:
+        snapshot.assert_window_open(order, now=now)
+    except ValueError as exc:
+        return f'{exc}，执行已终止。'
+
+    try:
+        implementer = snapshot.resolve_active_implementer(conn, order)
+    except (ValueError, PermissionError) as exc:
+        return f'{exc}，执行已终止。'
+    actor = _execution_actor(row)
+    if str(implementer.get('id') or '') != str(actor.get('id') or ''):
+        return '只有工单指定的实施人可以启动关联 Playbook，执行已终止。'
+    approver_id = str(order.get('final_approver_id') or order.get('approver_id') or '')
+    if not approver_id or approver_id == str(actor.get('id') or ''):
+        return '关联工单的终审人必须独立于 Playbook 实施人，执行已终止。'
+    try:
+        snapshot.assert_mfa_valid(order, actor.get('id'), actor.get('username'))
+    except PermissionError as exc:
+        return f'{exc}，执行已终止。'
+
+    from netops.engine.services.change_order_service import normalize_control_sheet_identity
+
+    control_sheet = normalize_control_sheet_identity(order.get('control_sheet'))
+    if not control_sheet.get('implementer'):
+        return '关联工单未指定实施人，执行已终止。'
+
+    device_ids = _json_loads(row.get('device_ids'), [])
+    targets = _change_order_device_ids(order.get('target_devices'))
+    if targets and set(targets) != set(device_ids):
+        return 'Playbook 目标设备与工单审批范围不一致，执行已终止。'
+    check = _json_loads(row.get('command_check_json'), {})
+    snapshot_commands = check.get('order_commands') if isinstance(check, dict) else None
+    if isinstance(snapshot_commands, list):
+        current = _change_order_commands(order.get('commands'))
+        if current != snapshot_commands:
+            return '变更工单冻结命令已变更，执行已终止，请重新提交执行。'
+    return ''
+
+
+def _consume_change_order_authorization(row):
+    """复核并消费工单的一次性执行授权；无绑定或预演时直接返回空字符串。"""
+    reference = str(row.get('change_order_id') or '').strip()
+    if not reference or bool(row.get('dry_run')):
+        return ''
+    with engine_connection() as conn:
+        order = _load_change_order(conn, reference)
+        error = change_order_authorization_error(conn, row, order)
+        if error:
+            return error
+        actor = _execution_actor(row)
+        detail = order.get('result_detail')
+        detail = dict(detail) if isinstance(detail, dict) else {}
+        now = _iso()
+        events = detail.get('playbook_execution_events')
+        events = list(events) if isinstance(events, list) else []
+        events.append({
+            'execution_id': str(row.get('id') or ''),
+            'request_hash': str(row.get('approval_snapshot_hash') or ''),
+            'status': 'started',
+            'actor_id': str(actor.get('id') or ''),
+            'actor_username': str(row.get('author') or ''),
+            'created_at': now,
+        })
+        detail['playbook_execution_events'] = events
+        detail['execution_started_at'] = now
+        detail['execution_started_by'] = str(actor.get('id') or '')
+        detail['execution_request_hash'] = str(row.get('approval_snapshot_hash') or '')
+        conn.execute(
+            'UPDATE change_orders SET result_detail_json = ?, updated_at = ? '
+            "WHERE id = ? AND status = 'implementing'",
+            (_json_dumps(detail), now, reference),
+        )
+        conn.commit()
+    return ''
+
+
 def _published_version(version_id, user):
     from netops.engine.services import playbook_version_service
 
@@ -1485,6 +1624,7 @@ def _run_phase(
 def _run_rollback(
     execution_id, device_id, device, phases, *,
     service, connection, variables, actor, cancel_event,
+    change_order_id='', reason='',
 ):
     rollback_steps = phases.get('rollback') or []
     commands, actions, notifications = split_phase_steps(
@@ -1520,10 +1660,22 @@ def _run_rollback(
         'success': bool(output.get('success')),
         'timestamp': _iso(),
     })
+    if change_order_id:
+        _append_change_order_execution_fact(change_order_id, {
+            'kind': 'rollback',
+            'execution_id': str(execution_id),
+            'status': 'completed' if output.get('success') else 'failed',
+            'device_id': str(device_id),
+            'reason': str(reason or 'manual_rollback'),
+            'success': bool(output.get('success')),
+        })
     return output
 
 
-def _run_device(execution_id, device, phases, variables, dry_run, actor, cancel_event):
+def _run_device(
+    execution_id, device, phases, variables, dry_run, actor, cancel_event,
+    change_order_id='',
+):
     from netops.engine.builtin_scenarios import PLATFORM_SAVE_COMMANDS, PLATFORM_SHOW_RUNNING
     from netops.engine.playbook_scenarios import resolve_platform_phases, resolve_platform_value
     from netops.engine.services.automation_service import AutomationService
@@ -1640,6 +1792,7 @@ def _run_device(execution_id, device, phases, variables, dry_run, actor, cancel_
                     execution_id, device_id, device, device_phases,
                     service=service, connection=connection, variables=variables,
                     actor=actor, cancel_event=cancel_event,
+                    change_order_id=change_order_id, reason='execute_failed',
                 )
                 result['phases']['rollback'] = {
                     'triggered': True,
@@ -1670,6 +1823,7 @@ def _run_device(execution_id, device, phases, variables, dry_run, actor, cancel_
                     execution_id, device_id, device, device_phases,
                     service=service, connection=connection, variables=variables,
                     actor=actor, cancel_event=cancel_event,
+                    change_order_id=change_order_id, reason='post_check_failed',
                 )
                 result['phases']['rollback'] = {
                     'triggered': True,
@@ -1753,8 +1907,18 @@ def _run_execution(execution_id, cancel_event):
     if str(row.get('status') or '') != 'pending':
         return
     binding_error = _change_order_binding_error(row) or _approval_snapshot_error(row)
+    if not binding_error:
+        binding_error = _consume_change_order_authorization(row)
     if binding_error:
         _set_status(execution_id, 'failed')
+        change_order_id = str(row.get('change_order_id') or '').strip()
+        if change_order_id:
+            _append_change_order_execution_fact(change_order_id, {
+                'kind': 'authorization_failed',
+                'execution_id': str(execution_id),
+                'status': 'failed',
+                'reason': str(binding_error)[:500],
+            })
         _emit(execution_id, {
             'type': 'notice',
             'level': 'warning',
@@ -1777,6 +1941,7 @@ def _run_execution(execution_id, cancel_event):
     concurrency = max(1, min(int(row.get('concurrency') or 1), MAX_EXECUTION_CONCURRENCY))
     total = len(device_ids)
     actor = _execution_actor(row)
+    change_order_id = str(row.get('change_order_id') or '').strip()
 
     _emit(execution_id, {
         'type': 'start',
@@ -1804,6 +1969,7 @@ def _run_execution(execution_id, cancel_event):
             return device_id, {'status': 'error', 'error': '设备已不存在。'}
         result = _run_device(
             execution_id, device, phases, variables, dry_run, actor, event,
+            change_order_id=change_order_id,
         )
         _emit(execution_id, {
             'type': 'device_done',
@@ -1887,6 +2053,32 @@ def _run_execution(execution_id, cancel_event):
         cleanup_expired_playbook_outputs()
     except Exception:  # noqa: BLE001 - 清理失败不影响本次执行
         logger.warning('Playbook output cleanup failed', exc_info=True)
+
+    if change_order_id:
+        check = _json_loads(row.get('command_check_json'), {})
+        approved_commands = (
+            check.get('order_commands')
+            if isinstance(check, dict) and isinstance(check.get('order_commands'), list)
+            else []
+        )
+        _append_change_order_execution_fact(change_order_id, {
+            'kind': 'execution_result',
+            'execution_id': str(execution_id),
+            'status': final_status,
+            'total_devices': total,
+            'success_count': success,
+            'failed_count': failed,
+            'partial_count': partial,
+            'device_statuses': {
+                str(device_id): str((result or {}).get('status') or '')
+                for device_id, result in device_results.items()
+            },
+            'approved_commands': list(approved_commands),
+            'rollback_device_ids': [
+                str(device_id) for device_id, result in device_results.items()
+                if ((result or {}).get('phases') or {}).get('rollback', {}).get('triggered')
+            ],
+        })
 
     if not encrypted:
         _emit(execution_id, {

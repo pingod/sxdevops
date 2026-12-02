@@ -34,12 +34,19 @@ class ChangeOrderViewSet(NetopsServiceViewSet):
         'retrieve': 'netops.change.view',
         'summary': 'netops.change.view',
         'bookmarks': 'netops.change.view',
+        'assignment_options': 'netops.change.view',
+        'validate_ticket': 'netops.change.view',
+        'timeline': 'netops.change.view',
         'create': 'netops.change.manage',
         'update': 'netops.change.manage',
         'partial_update': 'netops.change.manage',
         'destroy': 'netops.change.manage',
         'transition': 'netops.change.manage',
         'bookmark': 'netops.change.manage',
+        'assignment': 'netops.change.manage',
+        'verification': 'netops.change.manage',
+        'control_sheet': 'netops.change.manage',
+        'emergency_review': 'netops.change.manage',
         'attachments': 'netops.change.view',
         'attachment_detail': 'netops.change.view',
         'attachment_preview': 'netops.change.view',
@@ -121,10 +128,92 @@ class ChangeOrderViewSet(NetopsServiceViewSet):
     def summary(self, request):
         return Response(_run(services.get_summary, self.netops_user()))
 
+    @action(detail=False, methods=['get'], url_path='assignment-options')
+    def assignment_options(self, request):
+        payload = _run(services.assignment_options, self.netops_user())
+        return Response({'items': payload, 'total': len(payload)})
+
+    @action(
+        detail=False, methods=['get'],
+        url_path=r'validate-ticket/(?P<order_number>[^/.]+)',
+    )
+    def validate_ticket(self, request, order_number=None):
+        return Response(
+            _run(services.validate_ticket, order_number, self.netops_user())
+        )
+
+    @action(detail=True, methods=['get'], url_path='timeline')
+    def timeline(self, request, pk=None):
+        payload = _run(services.get_timeline, pk, self.netops_user())
+        return Response({'items': payload, 'total': len(payload)})
+
+    @action(detail=True, methods=['post'], url_path='assignment')
+    def assignment(self, request, pk=None):
+        payload = _run(
+            services.assign_implementer, pk, request.data or {}, self.netops_user(),
+        )
+        mirror_event(
+            request=request,
+            action='change_order.assignment',
+            title=f'变更工单 {_label(payload, "order_number") or pk} 更新实施人',
+            summary=_label(payload, 'status'),
+            resource_type='netops_change_order',
+            resource_id=pk,
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['post'], url_path='verification')
+    def verification(self, request, pk=None):
+        payload = _run(
+            services.record_verification, pk, request.data or {}, self.netops_user(),
+        )
+        mirror_event(
+            request=request,
+            action='change_order.verification',
+            title=f'变更工单 {_label(payload, "order_number") or pk} 记录验证',
+            summary=_label((request.data or {}), 'kind'),
+            resource_type='netops_change_order',
+            resource_id=pk,
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['post'], url_path='control-sheet')
+    def control_sheet(self, request, pk=None):
+        payload = _run(
+            collaboration.upload_control_sheet,
+            pk, request.FILES.get('file'), self.netops_user(),
+            (request.data or {}).get('note', ''),
+        )
+        mirror_event(
+            request=request,
+            action='change_order.control_sheet.upload',
+            title=f'变更工单 {pk} 上传控制表',
+            summary=str(payload.get('file_name') or ''),
+            resource_type='netops_change_order',
+            resource_id=pk,
+        )
+        return Response(payload, status=201)
+
+    @action(detail=True, methods=['post'], url_path='emergency-review')
+    def emergency_review(self, request, pk=None):
+        payload = _run(
+            services.record_emergency_review, pk, request.data or {}, self.netops_user(),
+        )
+        mirror_event(
+            request=request,
+            action='change_order.emergency_review',
+            title=f'紧急变更 {_label(payload, "order_number") or pk} 事后复核',
+            summary=_label(payload, 'emergency_review_status'),
+            resource_type='netops_change_order',
+            resource_id=pk,
+        )
+        return Response(payload)
+
     @action(detail=True, methods=['post'], url_path='transition')
     def transition(self, request, pk=None):
         payload = _run(
-            services.transition_order, pk, request.data or {}, self.netops_user()
+            services.transition_order, pk, request.data or {},
+            self.netops_user(), request.user,
         )
         mirror_event(
             request=request,
