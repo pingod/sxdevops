@@ -16,6 +16,7 @@ from .views import (
     HostResourceView,
     InterfaceMonitoringExportView,
     KnowledgeGraphPathView,
+    MonitoringReportDataView,
     KnowledgeGraphSearchView,
     KnowledgeGraphView,
     MonitoringViewSet,
@@ -62,6 +63,11 @@ urlpatterns = [
         'monitoring/collection-diagnostics/',
         CollectionDiagnosticsView.as_view(),
         name='netops-monitoring-collection-diagnostics',
+    ),
+    path(
+        'monitoring/report-data/',
+        MonitoringReportDataView.as_view(),
+        name='netops-monitoring-report-data',
     ),
     path(
         'monitoring/export/devices/',

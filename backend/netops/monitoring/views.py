@@ -19,6 +19,7 @@ from . import (
     collection_health,
     export_ops,
     health_samples,
+    report_ops,
     host_resources,
     knowledge_graph,
     services,
@@ -153,6 +154,24 @@ class MonitoringExportView(NetopsAPIView):
             },
         )
         return response
+
+
+class MonitoringReportDataView(NetopsAPIView):
+    """报表预览：KPI、筛选选项与分页明细。"""
+
+    netops_module = 'monitoring'
+    required_permissions = ('netops.monitoring.view',)
+
+    def get(self, request):
+        report_type = str(request.query_params.get('report_type') or '').strip()
+        if not report_type:
+            raise ValidationError('report_type 不能为空。')
+        with engine_connection() as conn:
+            payload = _run(
+                report_ops.preview, report_type,
+                request.query_params, conn,
+            )
+        return Response(payload)
 
 
 class DeviceMonitoringExportView(MonitoringExportView):

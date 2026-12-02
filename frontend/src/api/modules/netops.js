@@ -194,6 +194,10 @@ export const exportMonitoringReport = (reportType, params = {}) => request.get(
   `/netops/monitoring/export/${reportType}/`,
   { params, responseType: 'blob', timeout: 120000 },
 )
+export const getMonitoringReportData = (params = {}) => request.get(
+  '/netops/monitoring/report-data/',
+  { params, timeout: 120000 },
+)
 
 export const listAlerts = (params = {}) => request.get('/netops/alerts/', { params })
 export const getAlertSummary = () => request.get('/netops/alerts/summary/')

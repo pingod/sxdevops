@@ -42,6 +42,7 @@
           </span>
         </div>
         <div class="workbench-card-actions">
+          <el-button @click="openReportPreview">报表预览</el-button>
           <el-dropdown trigger="click" :disabled="exporting" @command="exportReport">
             <el-button :loading="exporting">导出报表</el-button>
             <template #dropdown>
@@ -391,6 +392,7 @@
     </el-drawer>
 
     <NetopsCollectionDiagnosticsDialog v-model="diagVisible" :device="diagDevice" />
+    <NetopsMonitoringReportDialog v-model="reportVisible" :initial-keyword="reportKeyword" />
   </div>
 </template>
 
@@ -409,6 +411,7 @@ import {
   recordHostResource,
 } from '@/api/modules/netops'
 import NetopsCollectionDiagnosticsDialog from '@/components/netops/NetopsCollectionDiagnosticsDialog.vue'
+import NetopsMonitoringReportDialog from '@/components/netops/NetopsMonitoringReportDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
@@ -429,6 +432,8 @@ const detailVisible = ref(false)
 const detailLoading = ref(false)
 const diagVisible = ref(false)
 const diagDevice = ref({})
+const reportVisible = ref(false)
+const reportKeyword = ref('')
 const detail = ref({ device: null, interfaces: [], trend: { series: [] } })
 
 const healthSamples = ref({ latest_ts: null, samples_24h: 0, sample_interval_seconds: null })
@@ -585,6 +590,11 @@ function formatAge(seconds) {
   if (value < 3600) return `${Math.round(value / 60)} 分钟前`
   if (value < 86400) return `${(value / 3600).toFixed(1)} 小时前`
   return `${(value / 86400).toFixed(1)} 天前`
+}
+
+function openReportPreview() {
+  reportKeyword.value = search.value.trim()
+  reportVisible.value = true
 }
 
 function openDiagnostics(device) {
