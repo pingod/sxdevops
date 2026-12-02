@@ -625,6 +625,65 @@
             <el-pagination v-model:current-page="macFilters.page" v-model:page-size="macFilters.page_size" :total="macData.total" :page-sizes="[50, 100, 200]" layout="total, sizes, prev, pager, next" @current-change="loadMac" @size-change="searchMac" />
           </div>
         </el-tab-pane>
+
+        <el-tab-pane label="位置漂移" name="endpoint-history">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-input v-model="driftFilters.q" clearable placeholder="搜索 IP / MAC / 接入设备" style="width: 240px" @keyup.enter="searchDrift" @clear="searchDrift" />
+              <el-select v-model="driftFilters.hours" clearable placeholder="时间窗" style="width: 140px" @change="searchDrift">
+                <el-option label="最近 1 小时" :value="1" />
+                <el-option label="最近 24 小时" :value="24" />
+                <el-option label="最近 7 天" :value="168" />
+                <el-option label="最近 30 天" :value="720" />
+              </el-select>
+              <span class="netops-device-sub">
+                共 {{ driftData.total }} 条漂移 · 涉及设备 {{ driftData.device_count }} 台
+                <template v-if="driftData.scope_limited"> · 仅授权范围</template>
+              </span>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button type="primary" @click="searchDrift">查询</el-button>
+              <el-button :loading="driftLoading" @click="loadDrift">刷新</el-button>
+            </div>
+          </div>
+          <el-alert
+            v-if="driftData.truncated"
+            type="warning"
+            :closable="false"
+            show-icon
+            title="记录超过扫描上限，已按最近检测时间截断，请缩小时间窗或关键词"
+          />
+          <el-table v-loading="driftLoading" :data="driftData.items" size="small" stripe max-height="560">
+            <el-table-column prop="ip" label="IP" width="150" />
+            <el-table-column prop="mac" label="MAC" width="160" />
+            <el-table-column label="原接入位置" min-width="200">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span>{{ row.old_device_name || row.old_device_id || '-' }}</span>
+                  <span class="netops-device-sub">{{ [row.old_port, row.old_vlan].filter(Boolean).join(' · ') || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="新接入位置" min-width="200">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span>{{ row.new_device_name || row.new_device_id || '-' }}</span>
+                  <span class="netops-device-sub">{{ [row.new_port, row.new_vlan].filter(Boolean).join(' · ') || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="类型" width="90">
+              <template #default="{ row }">{{ driftTypeLabel(row.drift_type) }}</template>
+            </el-table-column>
+            <el-table-column label="检测时间" width="180">
+              <template #default="{ row }">{{ formatTime(row.detected_at) }}</template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无位置漂移记录" :image-size="70" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination v-model:current-page="driftFilters.page" v-model:page-size="driftFilters.page_size" :total="driftData.total" :page-sizes="[50, 100, 200]" layout="total, sizes, prev, pager, next" @current-change="loadDrift" @size-change="searchDrift" />
+          </div>
+        </el-tab-pane>
       </el-tabs>
     </div>
   </div>
@@ -639,6 +698,7 @@ import {
   getArpTable,
   getBgpRoutes,
   getMacChanges,
+  listEndpointHistory,
   getRouteCache,
   getRoutingNeighbors,
   collectRoutingNeighbors,
@@ -739,6 +799,9 @@ const collectDevices = ref([])
 const collectDevicesLoading = ref(false)
 const collecting = ref(false)
 const macData = reactive({ entries: [], total: 0 })
+const driftLoading = ref(false)
+const driftFilters = reactive({ q: '', hours: '', page: 1, page_size: 50 })
+const driftData = reactive({ items: [], total: 0, device_count: 0, scope_limited: false, truncated: false })
 const endpointStats = reactive({ total: 0 })
 const arpStats = reactive({ total: 0, out_of_scope_total: 0, ttl_seconds: 0 })
 const endpoints = ref([])
@@ -1046,6 +1109,34 @@ function searchMac() {
   loadMac()
 }
 
+function driftTypeLabel(value) {
+  return value === 'drift' ? '位置漂移' : (value || '-')
+}
+
+async function loadDrift() {
+  driftLoading.value = true
+  try {
+    const params = { page: driftFilters.page, page_size: driftFilters.page_size }
+    if (driftFilters.q.trim()) params.q = driftFilters.q.trim()
+    if (driftFilters.hours) params.hours = driftFilters.hours
+    const data = await listEndpointHistory(params)
+    driftData.items = data?.items || []
+    driftData.total = data?.total || 0
+    driftData.device_count = data?.device_count || 0
+    driftData.scope_limited = Boolean(data?.scope_limited)
+    driftData.truncated = Boolean(data?.truncated)
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载位置漂移失败'))
+  } finally {
+    driftLoading.value = false
+  }
+}
+
+function searchDrift() {
+  driftFilters.page = 1
+  loadDrift()
+}
+
 function onTabChange(name) {
   if (name === 'mac-locate') loadMacLocateSites()
   if (name === 'endpoints' && !loaded.endpoints) loadEndpoints()
@@ -1055,6 +1146,7 @@ function onTabChange(name) {
   if (name === 'neighbors' && !loaded.neighbors) loadNeighbors()
   if (name === 'neighbors' && canLocate.value && !collectDevices.value.length) searchCollectDevices('')
   if (name === 'mac-changes' && !loaded.mac) loadMac()
+  if (name === 'endpoint-history' && !driftData.items.length) loadDrift()
   if (name === 'routing-contexts' && !routingContexts.value.length) loadRoutingContexts()
 }
 

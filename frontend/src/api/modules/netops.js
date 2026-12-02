@@ -573,6 +573,7 @@ export const listRoutingContexts = (params = {}) => request.get('/netops/ip-loca
 export const listNetworkEndpoints = () => request.get('/netops/ip-locator/endpoints/')
 export const getArpTable = () => request.get('/netops/ip-locator/arp-table/')
 export const getMacChanges = (params = {}) => request.get('/netops/ip-locator/mac-changes/', { params })
+export const listEndpointHistory = (params = {}) => request.get('/netops/ip-locator/endpoint-history/', { params })
 export const getRouteCache = (params = {}) => request.get('/netops/ip-locator/route-cache/', { params })
 export const getBgpRoutes = (params = {}) => request.get('/netops/ip-locator/bgp-routes/', { params })
 export const getRoutingNeighbors = (params = {}) => request.get('/netops/ip-locator/routing-neighbors/', { params })

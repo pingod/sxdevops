@@ -16,6 +16,7 @@ from netops.core.db import engine_connection
 from netops.core.views import NetopsAPIView, NetopsConflict, NetopsServiceViewSet, translate_engine_exception
 
 from . import cmdb_mapping_service
+from . import endpoint_history_ops
 from . import fhrp_ops
 from . import ipam_pool_lease_ops
 from . import locator_ops_service
@@ -2557,6 +2558,7 @@ class IpLocatorViewSet(NetopsServiceViewSet):
         'endpoints': 'netops.locate.view',
         'arp_table': 'netops.locate.view',
         'mac_changes': 'netops.locate.view',
+        'endpoint_history': 'netops.locate.view',
         'route_cache': 'netops.locate.view',
         'bgp_routes': 'netops.locate.view',
         'diagnose': 'netops.locate.operate',
@@ -2655,6 +2657,20 @@ class IpLocatorViewSet(NetopsServiceViewSet):
                 locator_ops_service.list_mac_changes, conn,
                 page=page, page_size=page_size,
                 q=_query(request, 'q'),
+            )
+        return Response(payload)
+
+    @action(detail=False, methods=['get'], url_path='endpoint-history')
+    def endpoint_history(self, request):
+        page, page_size = _paged(request, 50)
+        with engine_connection() as conn:
+            payload = _run(
+                endpoint_history_ops.list_endpoint_history, conn,
+                self.netops_user(),
+                page=page, page_size=page_size,
+                keyword=_query(request, 'q') or _query(request, 'keyword'),
+                drift_type=_query(request, 'drift_type', 'all') or 'all',
+                hours=_query(request, 'hours'),
             )
         return Response(payload)
 
