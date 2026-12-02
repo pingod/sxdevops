@@ -13,6 +13,10 @@ from .views import (
     StackMemberViewSet,
     TagViewSet,
 )
+from .web_profile_views import (
+    ServerWebProfileDetailView,
+    ServerWebProfileListView,
+)
 
 router = DefaultRouter()
 router.register('credentials', CredentialViewSet, basename='netops-credential')
@@ -30,6 +34,16 @@ urlpatterns = [
         'assets/servers/options/',
         ServerAssetOptionsView.as_view(),
         name='netops-server-asset-options',
+    ),
+    path(
+        'assets/servers/<str:asset_id>/web-profiles/',
+        ServerWebProfileListView.as_view(),
+        name='netops-server-web-profile-list',
+    ),
+    path(
+        'assets/servers/<str:asset_id>/web-profiles/<str:profile_id>/',
+        ServerWebProfileDetailView.as_view(),
+        name='netops-server-web-profile-detail',
     ),
     path(
         'assets/servers/<str:asset_id>/',

@@ -30,7 +30,7 @@
 
     <div class="netops-hint-strip">
       <span class="netops-hint-dot"></span>
-      服务器资产为只读视图，数据来自物理资产台账；凭据、密码与指纹字段不会在此页面返回。
+      服务器台账来自物理资产，只读展示；详情抽屉可维护 Web 访问入口，密码仅回显是否已设置，凭据、指纹字段不会在此页面返回。
     </div>
 
     <div class="workbench-card release-content-card">
@@ -168,16 +168,140 @@
           <div v-if="detail.device_id" class="server-detail-muted">设备 ID：{{ detail.device_id }}</div>
           <div v-else class="server-detail-muted">该资产尚未关联到网络设备记录。</div>
         </div>
+
+        <div class="server-detail-section">
+          <div class="server-detail-section-head">
+            <div>
+              <div class="server-detail-section-title">Web 访问入口</div>
+              <div class="server-detail-muted">维护 BMC / iDRAC / iLO 等带外管理入口，密码只显示是否已设置。</div>
+            </div>
+            <el-button v-if="canManage" size="small" type="primary" @click="openProfileDialog()">
+              <el-icon><Plus /></el-icon>
+              新增入口
+            </el-button>
+          </div>
+          <el-table
+            v-loading="profileLoading"
+            :data="profiles"
+            row-key="id"
+            size="small"
+            stripe
+          >
+            <el-table-column label="入口" min-width="150">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.profile_name || '-' }}</span>
+                  <span class="netops-device-sub">{{ profileUrl(row) }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="凭据" min-width="130">
+              <template #default="{ row }">
+                <span class="netops-device-sub">{{ credentialModeText(row) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="80">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '启用' : '停用' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column v-if="canManage" label="操作" width="110" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="openProfileDialog(row)">编辑</el-button>
+                <el-button link type="danger" size="small" @click="removeProfile(row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无 Web 访问入口" :image-size="60" />
+            </template>
+          </el-table>
+        </div>
       </div>
     </el-drawer>
+
+    <el-dialog
+      v-model="profileDialogVisible"
+      :title="profileForm.id ? '编辑 Web 访问入口' : '新增 Web 访问入口'"
+      width="520px"
+    >
+      <el-form label-width="100px">
+        <el-form-item label="入口名称">
+          <el-input v-model="profileForm.profile_name" maxlength="100" placeholder="例如 iDRAC" />
+        </el-form-item>
+        <el-form-item label="协议 / 端口">
+          <div class="server-profile-row">
+            <el-select v-model="profileForm.scheme" style="width: 110px">
+              <el-option label="https" value="https" />
+              <el-option label="http" value="http" />
+            </el-select>
+            <el-input-number v-model="profileForm.port" :min="1" :max="65535" :controls="false" style="width: 120px" />
+          </div>
+        </el-form-item>
+        <el-form-item label="路径">
+          <el-input v-model="profileForm.path" maxlength="200" placeholder="/" />
+        </el-form-item>
+        <el-form-item label="启用">
+          <el-switch v-model="profileForm.enabled" />
+        </el-form-item>
+        <el-form-item label="凭据模式">
+          <el-radio-group v-model="profileForm.credential_mode">
+            <el-radio label="inherit_asset">沿用资产凭据</el-radio>
+            <el-radio label="independent">独立凭据</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="普通账号">
+          <el-input v-model="profileForm.normal_username" maxlength="255" autocomplete="off" />
+        </el-form-item>
+        <el-form-item label="普通密码">
+          <el-input
+            v-model="profileForm.normal_password"
+            type="password"
+            show-password
+            autocomplete="new-password"
+            :placeholder="profileForm.id && profileForm.normal_password_set ? '留空表示保持不变' : ''"
+          />
+        </el-form-item>
+        <el-form-item label="管理员账号">
+          <el-input v-model="profileForm.admin_username" maxlength="255" autocomplete="off" />
+        </el-form-item>
+        <el-form-item label="管理员密码">
+          <el-input
+            v-model="profileForm.admin_password"
+            type="password"
+            show-password
+            autocomplete="new-password"
+            :placeholder="profileForm.id && profileForm.admin_password_set ? '留空表示保持不变' : ''"
+          />
+        </el-form-item>
+        <div class="server-detail-muted">
+          入口只写入资产台账，不会触发采集或下发设备配置；密码由引擎加密保存，接口只返回是否已设置。
+        </div>
+      </el-form>
+      <template #footer>
+        <el-button @click="profileDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="profileSaving" @click="saveProfile">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
-import { Cpu, RefreshRight } from '@element-plus/icons-vue'
-import { getServerAsset, getServerAssetOptions, listServerAssets } from '@/api/modules/netops'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Cpu, Plus, RefreshRight } from '@element-plus/icons-vue'
+import {
+  createServerWebProfile,
+  deleteServerWebProfile,
+  getServerAsset,
+  getServerAssetOptions,
+  listServerAssets,
+  listServerWebProfiles,
+  updateServerWebProfile,
+} from '@/api/modules/netops'
+import { useAuthStore } from '@/stores/auth'
+
+const authStore = useAuthStore()
+const canManage = computed(() => authStore.hasPermission('netops.device.manage'))
 
 const loading = ref(false)
 const rows = ref([])
@@ -189,6 +313,26 @@ const filters = ref({ keyword: '', asset_type: 'server', site_id: '', lifecycle_
 
 const detailVisible = ref(false)
 const detail = ref(null)
+
+const profiles = ref([])
+const profileLoading = ref(false)
+const profileDialogVisible = ref(false)
+const profileSaving = ref(false)
+const profileForm = reactive({
+  id: '',
+  profile_name: '',
+  scheme: 'https',
+  port: 443,
+  path: '/',
+  enabled: true,
+  credential_mode: 'inherit_asset',
+  normal_username: '',
+  normal_password: '',
+  normal_password_set: false,
+  admin_username: '',
+  admin_password: '',
+  admin_password_set: false,
+})
 
 const managedCount = computed(() => rows.value.filter((row) => row.is_managed).length)
 const siteCount = computed(() => new Set(rows.value.map((row) => row.site_id).filter(Boolean)).size)
@@ -277,16 +421,144 @@ function reload() {
   load()
 }
 
+function profileUrl(row) {
+  if (!row?.scheme) return '-'
+  const port = Number(row.port) || 0
+  const defaultPort = row.scheme === 'https' ? 443 : 80
+  const host = detail.value?.management_ip || detail.value?.hostname || '管理地址'
+  const portPart = port && port !== defaultPort ? `:${port}` : ''
+  return `${row.scheme}://${host}${portPart}${row.path || '/'}`
+}
+
+function credentialModeText(row) {
+  const mode = row?.credential_mode === 'independent' ? '独立凭据' : '沿用资产凭据'
+  const flags = []
+  if (row?.normal_password_set) flags.push('普通密码已设置')
+  if (row?.admin_password_set) flags.push('管理员密码已设置')
+  return flags.length ? `${mode} · ${flags.join('、')}` : mode
+}
+
+function resetProfileForm() {
+  Object.assign(profileForm, {
+    id: '',
+    profile_name: '',
+    scheme: 'https',
+    port: 443,
+    path: '/',
+    enabled: true,
+    credential_mode: 'inherit_asset',
+    normal_username: '',
+    normal_password: '',
+    normal_password_set: false,
+    admin_username: '',
+    admin_password: '',
+    admin_password_set: false,
+  })
+}
+
+async function loadProfiles(assetId) {
+  if (!assetId) {
+    profiles.value = []
+    return
+  }
+  profileLoading.value = true
+  try {
+    const data = await listServerWebProfiles(assetId)
+    profiles.value = data?.items || []
+  } catch (error) {
+    profiles.value = []
+    ElMessage.error(errorText(error, '加载 Web 访问入口失败'))
+  } finally {
+    profileLoading.value = false
+  }
+}
+
+function openProfileDialog(row = null) {
+  resetProfileForm()
+  if (row) {
+    Object.assign(profileForm, {
+      id: row.id,
+      profile_name: row.profile_name || '',
+      scheme: row.scheme || 'https',
+      port: Number(row.port) || (row.scheme === 'http' ? 80 : 443),
+      path: row.path || '/',
+      enabled: Boolean(row.enabled),
+      credential_mode: row.credential_mode || 'inherit_asset',
+      normal_username: row.normal_username || '',
+      normal_password: '',
+      normal_password_set: Boolean(row.normal_password_set),
+      admin_username: row.admin_username || '',
+      admin_password: '',
+      admin_password_set: Boolean(row.admin_password_set),
+    })
+  }
+  profileDialogVisible.value = true
+}
+
+async function saveProfile() {
+  if (!detail.value?.id) return
+  const payload = {
+    profile_name: profileForm.profile_name || '',
+    scheme: profileForm.scheme,
+    port: profileForm.port,
+    path: profileForm.path || '/',
+    enabled: profileForm.enabled,
+    credential_mode: profileForm.credential_mode,
+    normal_username: profileForm.normal_username || '',
+    admin_username: profileForm.admin_username || '',
+  }
+  if (profileForm.normal_password) payload.normal_password = profileForm.normal_password
+  if (profileForm.admin_password) payload.admin_password = profileForm.admin_password
+  profileSaving.value = true
+  try {
+    if (profileForm.id) {
+      await updateServerWebProfile(detail.value.id, profileForm.id, payload)
+      ElMessage.success('Web 访问入口已更新')
+    } else {
+      await createServerWebProfile(detail.value.id, payload)
+      ElMessage.success('Web 访问入口已新增')
+    }
+    profileDialogVisible.value = false
+    await loadProfiles(detail.value.id)
+  } catch (error) {
+    ElMessage.error(errorText(error, '保存 Web 访问入口失败'))
+  } finally {
+    profileSaving.value = false
+  }
+}
+
+async function removeProfile(row) {
+  if (!detail.value?.id || !row?.id) return
+  try {
+    await ElMessageBox.confirm(
+      `确认删除访问入口「${row.profile_name || row.id}」？该操作只移除台账记录。`,
+      '删除确认',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await deleteServerWebProfile(detail.value.id, row.id)
+    ElMessage.success('Web 访问入口已删除')
+    await loadProfiles(detail.value.id)
+  } catch (error) {
+    ElMessage.error(errorText(error, '删除 Web 访问入口失败'))
+  }
+}
+
 async function openDetail(row) {
   if (!row?.id) return
   detail.value = row
   detailVisible.value = true
+  profiles.value = []
   try {
     const data = await getServerAsset(row.id)
     if (data) detail.value = data
   } catch (error) {
     ElMessage.error(errorText(error, '加载资产详情失败'))
   }
+  await loadProfiles(row.id)
 }
 
 onMounted(() => {
@@ -367,5 +639,18 @@ onMounted(() => {
 .server-detail-muted {
   color: var(--el-text-color-secondary);
   font-size: 12px;
+}
+
+.server-detail-section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.server-profile-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 </style>

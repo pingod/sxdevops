@@ -1063,6 +1063,10 @@ export async function streamKnowledgeAssistant(data, handlers = {}) {
 export const listServerAssets = (params = {}) => request.get('/netops/assets/servers/', { params })
 export const getServerAsset = (id) => request.get(`/netops/assets/servers/${id}/`)
 export const getServerAssetOptions = () => request.get('/netops/assets/servers/options/')
+export const listServerWebProfiles = (assetId) => request.get(`/netops/assets/servers/${assetId}/web-profiles/`)
+export const createServerWebProfile = (assetId, data) => request.post(`/netops/assets/servers/${assetId}/web-profiles/`, data)
+export const updateServerWebProfile = (assetId, profileId, data) => request.put(`/netops/assets/servers/${assetId}/web-profiles/${profileId}/`, data)
+export const deleteServerWebProfile = (assetId, profileId) => request.delete(`/netops/assets/servers/${assetId}/web-profiles/${profileId}/`)
 
 // ── AI Prompt 中心（ai_prompt / ai_prompt_version） ──
 export const listPrompts = (params = {}) => request.get('/netops/ai/prompts/', { params })
