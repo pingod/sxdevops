@@ -132,16 +132,21 @@
             <el-table-column label="内置" width="80">
               <template #default="{ row }">{{ row.built_in ? '是' : '否' }}</template>
             </el-table-column>
-            <el-table-column v-if="canManage" label="操作" width="130" fixed="right">
+            <el-table-column label="操作" width="290" fixed="right">
               <template #default="{ row }">
-                <el-button link type="primary" size="small" @click="openModuleDialog(row)">编辑</el-button>
-                <el-button
-                  link
-                  type="danger"
-                  size="small"
-                  :disabled="row.built_in"
-                  @click="removeModule(row)"
-                >删除</el-button>
+                <el-button link type="primary" size="small" @click="validateModule(row)">校验</el-button>
+                <template v-if="canManage">
+                  <el-button link type="primary" size="small" @click="testModule(row)">测试</el-button>
+                  <el-button link type="success" size="small" @click="publishModule(row)">发布</el-button>
+                  <el-button link type="primary" size="small" @click="openModuleDialog(row)">编辑</el-button>
+                  <el-button
+                    link
+                    type="danger"
+                    size="small"
+                    :disabled="row.built_in"
+                    @click="removeModule(row)"
+                  >删除</el-button>
+                </template>
               </template>
             </el-table-column>
             <template #empty>
@@ -178,8 +183,10 @@
             <el-table-column label="更新时间" width="170">
               <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
             </el-table-column>
-            <el-table-column v-if="canManage" label="操作" width="130" fixed="right">
+            <el-table-column v-if="canManage" label="操作" width="230" fixed="right">
               <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="testVariant(row)">测试</el-button>
+                <el-button link type="success" size="small" @click="publishVariant(row)">发布</el-button>
                 <el-button link type="primary" size="small" @click="openVariantDialog(row)">编辑</el-button>
                 <el-button link type="danger" size="small" @click="removeVariant(row)">删除</el-button>
               </template>
@@ -524,11 +531,16 @@ import {
   listSnmpPlans,
   previewSnmpPlan,
   publishSnmpCollector,
+  publishSnmpModule,
+  publishSnmpModuleVariant,
   rollbackSnmpCollector,
+  testSnmpModule,
+  testSnmpModuleVariant,
   updateSnmpCollector,
   updateSnmpModule,
   updateSnmpModuleVariant,
   updateSnmpPlan,
+  validateSnmpModule,
 } from '@/api/modules/netops'
 import NetopsMibRepository from '@/components/netops/NetopsMibRepository.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -848,6 +860,61 @@ async function removeModule(row) {
   }
 }
 
+function moduleCheckSummary(payload) {
+  return `启用变体 ${payload.variant_count ?? 0} 个，通过指标 ${payload.metric_count ?? 0} 项`
+}
+
+async function validateModule(row) {
+  try {
+    const payload = await validateSnmpModule(row.id)
+    const summary = moduleCheckSummary(payload)
+    if (payload.valid) {
+      ElMessage.success(`模块校验通过：${summary}`)
+      return
+    }
+    const errors = (payload.errors || []).join('；') || '未返回具体原因'
+    ElMessage.warning(`模块校验未通过：${errors}（${summary}）`)
+  } catch (error) {
+    ElMessage.error(errorText(error, '模块校验失败，请稍后重试'))
+  }
+}
+
+async function testModule(row) {
+  try {
+    const payload = await testSnmpModule(row.id)
+    const summary = moduleCheckSummary(payload)
+    if (payload.status === 'SUCCESS') {
+      ElMessage.success(`模块测试通过：${summary}`)
+      return
+    }
+    const errors = (payload.errors || []).join('；')
+    ElMessage.warning(
+      `模块测试未通过：${payload.error_code || 'VALIDATION_FAILED'}${errors ? `（${errors}）` : ''}；${summary}`,
+    )
+  } catch (error) {
+    ElMessage.error(errorText(error, '模块测试失败，请稍后重试'))
+  }
+}
+
+async function publishModule(row) {
+  try {
+    await ElMessageBox.confirm(
+      `发布前会校验模块下所有启用变体的 OID 配置，通过后启用模块「${row.module_key}」。是否继续？`,
+      '发布采集模块',
+      { type: 'warning', confirmButtonText: '发布', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await publishSnmpModule(row.id)
+    ElMessage.success('采集模块已发布并启用')
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, '发布采集模块失败，请先处理校验问题'))
+  }
+}
+
 function openVariantDialog(row = null) {
   variantEditing.value = row?.id || null
   Object.assign(variantForm, {
@@ -928,6 +995,40 @@ async function removeVariant(row) {
     await loadAll()
   } catch (error) {
     ElMessage.error(errorText(error, '删除采集变体失败'))
+  }
+}
+
+async function testVariant(row) {
+  try {
+    const payload = await testSnmpModuleVariant(row.id)
+    if (payload.status === 'SUCCESS') {
+      ElMessage.success(
+        `变体测试通过：解析 ${payload.oid_metric_count ?? 0} 项指标，重试 ${payload.snmp_retries ?? 0} 次`,
+      )
+      return
+    }
+    ElMessage.warning(`变体测试未通过：${payload.error_code || 'VALIDATION_FAILED'}`)
+  } catch (error) {
+    ElMessage.error(errorText(error, '变体测试失败，请稍后重试'))
+  }
+}
+
+async function publishVariant(row) {
+  try {
+    await ElMessageBox.confirm(
+      `发布前会校验变体「${row.variant_key}」的 OID 配置，通过后标记为 PUBLISHED 并启用。是否继续？`,
+      '发布采集变体',
+      { type: 'warning', confirmButtonText: '发布', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await publishSnmpModuleVariant(row.id)
+    ElMessage.success('采集变体已发布并启用')
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, '发布采集变体失败，请先修正 OID 配置'))
   }
 }
 

@@ -10,7 +10,12 @@ from netops.core.audit import mirror_event
 from netops.core.db import engine_connection
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
-from . import collector_compile_service, snmp_service, telemetry_publish_service
+from . import (
+    collector_compile_service,
+    snmp_module_ops,
+    snmp_service,
+    telemetry_publish_service,
+)
 
 
 def _run(function, *args, **kwargs):
@@ -699,6 +704,114 @@ class TelemetryViewSet(NetopsServiceViewSet):
             resource_name=result.get('variant_key', ''),
         )
         return Response(result)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'modules/(?P<module_id>[^/]+)/validate',
+        url_name='module-validate',
+    )
+    def module_validate(self, request, module_id=None):
+        with engine_connection() as conn:
+            payload = _run(snmp_module_ops.validate_module, conn, module_id)
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'modules/(?P<module_id>[^/]+)/test',
+        url_name='module-test',
+    )
+    def module_test(self, request, module_id=None):
+        _require_manage(request)
+        with engine_connection() as conn:
+            payload = _run(snmp_module_ops.test_module, conn, module_id)
+        failed = payload.get('status') != 'SUCCESS'
+        mirror_event(
+            request,
+            action='netops.snmp.module.test',
+            title=(
+                f"测试 SNMP 采集模块 {payload.get('module_key') or module_id}"
+                f"：{'失败' if failed else '通过'}"
+            ),
+            summary=(
+                f"启用变体 {payload.get('variant_count', 0)} 个，"
+                f"指标 {payload.get('metric_count', 0)} 项"
+            ),
+            result='failure' if failed else 'success',
+            severity='warning' if failed else 'info',
+            resource_type='netops.monitoring.snmp_module',
+            resource_id=module_id,
+            resource_name=payload.get('module_key') or '',
+            metadata={
+                'error_code': payload.get('error_code') or '',
+                'errors': payload.get('errors') or [],
+            },
+        )
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'modules/(?P<module_id>[^/]+)/publish',
+        url_name='module-publish',
+    )
+    def module_publish(self, request, module_id=None):
+        _require_manage(request)
+        with engine_connection() as conn:
+            payload = _run(snmp_module_ops.publish_module, conn, module_id)
+        mirror_event(
+            request,
+            action='netops.snmp.module.publish',
+            title=f"发布 SNMP 采集模块 {payload.get('module_key') or module_id}",
+            resource_type='netops.monitoring.snmp_module',
+            resource_id=module_id,
+            resource_name=payload.get('module_key') or '',
+        )
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'module-variants/(?P<variant_id>[^/]+)/test',
+        url_name='module-variant-test',
+    )
+    def module_variant_test(self, request, variant_id=None):
+        _require_manage(request)
+        with engine_connection() as conn:
+            payload = _run(snmp_module_ops.test_variant, conn, variant_id)
+        failed = payload.get('status') != 'SUCCESS'
+        mirror_event(
+            request,
+            action='netops.snmp.variant.test',
+            title=(
+                f"测试 SNMP 采集变体 {payload.get('variant_key') or variant_id}"
+                f"：{'失败' if failed else '通过'}"
+            ),
+            summary=f"指标 {payload.get('oid_metric_count', 0)} 项",
+            result='failure' if failed else 'success',
+            severity='warning' if failed else 'info',
+            resource_type='netops.monitoring.snmp_variant',
+            resource_id=variant_id,
+            resource_name=payload.get('variant_key') or '',
+            metadata={'error_code': payload.get('error_code') or ''},
+        )
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'module-variants/(?P<variant_id>[^/]+)/publish',
+        url_name='module-variant-publish',
+    )
+    def module_variant_publish(self, request, variant_id=None):
+        _require_manage(request)
+        with engine_connection() as conn:
+            payload = _run(snmp_module_ops.publish_variant, conn, variant_id)
+        mirror_event(
+            request,
+            action='netops.snmp.variant.publish',
+            title=f"发布 SNMP 采集变体 {payload.get('variant_key') or variant_id}",
+            resource_type='netops.monitoring.snmp_variant',
+            resource_id=variant_id,
+            resource_name=payload.get('variant_key') or '',
+        )
+        return Response(payload)
 
     # ----- SNMP 采集计划 -----
 
