@@ -198,6 +198,17 @@ export const getMonitoringReportData = (params = {}) => request.get(
   '/netops/monitoring/report-data/',
   { params, timeout: 120000 },
 )
+export const listNetopsMibs = (params = {}) => request.get('/netops/monitoring/mibs/', { params })
+export const getNetopsMib = (id) => request.get(`/netops/monitoring/mibs/${id}/`)
+export const searchNetopsMibNodes = (params = {}) => request.get(
+  '/netops/monitoring/mibs/nodes/search/',
+  { params },
+)
+export const resetNetopsBuiltinMibs = () => request.post(
+  '/netops/monitoring/mibs/reset-builtin/',
+  {},
+  { timeout: 120000 },
+)
 
 export const listAlerts = (params = {}) => request.get('/netops/alerts/', { params })
 export const getAlertSummary = () => request.get('/netops/alerts/summary/')

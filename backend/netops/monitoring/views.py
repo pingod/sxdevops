@@ -19,6 +19,7 @@ from . import (
     collection_health,
     export_ops,
     health_samples,
+    mib_ops,
     report_ops,
     host_resources,
     knowledge_graph,
@@ -171,6 +172,72 @@ class MonitoringReportDataView(NetopsAPIView):
                 report_ops.preview, report_type,
                 request.query_params, conn,
             )
+        return Response(payload)
+
+
+class MibRepositoryView(NetopsAPIView):
+    """SNMP MIB 模块分页列表。"""
+
+    netops_module = 'monitoring'
+    required_permissions = ('netops.monitoring.view',)
+
+    def get(self, request):
+        with engine_connection() as conn:
+            payload = _run(mib_ops.list_mibs, request.query_params, conn)
+        return Response(payload)
+
+
+class MibDetailView(NetopsAPIView):
+    """MIB 模块详情与 OID 符号节点。"""
+
+    netops_module = 'monitoring'
+    required_permissions = ('netops.monitoring.view',)
+
+    def get(self, request, mib_id=None):
+        with engine_connection() as conn:
+            payload = _run(mib_ops.get_mib, mib_id, conn)
+        return Response(payload)
+
+
+class MibNodeSearchView(NetopsAPIView):
+    """跨 MIB 模块检索 OID 符号节点。"""
+
+    netops_module = 'monitoring'
+    required_permissions = ('netops.monitoring.view',)
+
+    def get(self, request):
+        with engine_connection() as conn:
+            payload = _run(mib_ops.search_nodes, request.query_params, conn)
+        return Response(payload)
+
+
+class MibBuiltinResetView(NetopsAPIView):
+    """重建内置标准/厂商 MIB 资源库。"""
+
+    netops_module = 'monitoring'
+    required_permissions = ('netops.monitoring.manage',)
+
+    def post(self, request):
+        try:
+            payload = _run(mib_ops.reset_builtin)
+        except Exception:
+            mirror_failure(
+                request,
+                action='netops.monitoring.mib_reset',
+                title='重建内置 MIB 资源库失败',
+                error='重建内置 MIB 资源库失败，请稍后重试。',
+                resource_type='snmp_mib',
+            )
+            raise
+        count = int(payload.get('count') or 0)
+        mirror_event(
+            request,
+            action='netops.monitoring.mib_reset',
+            title='重建内置 MIB 资源库',
+            summary=f'重建 {count} 个内置 MIB 模块',
+            resource_type='snmp_mib',
+            metadata={'count': count},
+        )
         return Response(payload)
 
 

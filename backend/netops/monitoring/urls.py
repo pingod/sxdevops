@@ -16,6 +16,10 @@ from .views import (
     HostResourceView,
     InterfaceMonitoringExportView,
     KnowledgeGraphPathView,
+    MibBuiltinResetView,
+    MibDetailView,
+    MibNodeSearchView,
+    MibRepositoryView,
     MonitoringReportDataView,
     KnowledgeGraphSearchView,
     KnowledgeGraphView,
@@ -63,6 +67,26 @@ urlpatterns = [
         'monitoring/collection-diagnostics/',
         CollectionDiagnosticsView.as_view(),
         name='netops-monitoring-collection-diagnostics',
+    ),
+    path(
+        'monitoring/mibs/',
+        MibRepositoryView.as_view(),
+        name='netops-monitoring-mibs',
+    ),
+    path(
+        'monitoring/mibs/nodes/search/',
+        MibNodeSearchView.as_view(),
+        name='netops-monitoring-mib-node-search',
+    ),
+    path(
+        'monitoring/mibs/reset-builtin/',
+        MibBuiltinResetView.as_view(),
+        name='netops-monitoring-mib-reset-builtin',
+    ),
+    path(
+        'monitoring/mibs/<str:mib_id>/',
+        MibDetailView.as_view(),
+        name='netops-monitoring-mib-detail',
     ),
     path(
         'monitoring/report-data/',

@@ -238,6 +238,10 @@
             </template>
           </el-table>
         </el-tab-pane>
+
+        <el-tab-pane label="MIB 资源库" name="mibs" lazy>
+          <NetopsMibRepository />
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -526,6 +530,7 @@ import {
   updateSnmpModuleVariant,
   updateSnmpPlan,
 } from '@/api/modules/netops'
+import NetopsMibRepository from '@/components/netops/NetopsMibRepository.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
