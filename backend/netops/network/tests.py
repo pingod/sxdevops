@@ -39,6 +39,7 @@ class NetworkRouteTests(SimpleTestCase):
             'rack-data-quality',
             'ipam-address-spaces', 'ipam-fhrp-groups', 'ipam-vips', 'ipam-subnets',
             'ipam-addresses', 'ipam-interface-prefixes', 'ipam-inventory',
+            'ipam-pools', 'ipam-leases',
             'reconciliation',
             'ip-locator',
         })

@@ -12,7 +12,9 @@ from .views import (
     InterfacePrefixViewSet,
     IpInventoryViewSet,
     IpLocatorViewSet,
+    LeaseViewSet,
     OdfViewSet,
+    PoolViewSet,
     RackDeviceViewSet,
     RackQualityViewSet,
     RackTypeViewSet,
@@ -49,6 +51,8 @@ router.register(
     'ipam-fhrp-groups', FhrpGroupViewSet, basename='netops-ipam-fhrp-group',
 )
 router.register('ipam-vips', VipViewSet, basename='netops-ipam-vip')
+router.register('ipam-pools', PoolViewSet, basename='netops-ipam-pool')
+router.register('ipam-leases', LeaseViewSet, basename='netops-ipam-lease')
 router.register('ipam-subnets', SubnetViewSet, basename='netops-ipam-subnet')
 router.register('ipam-addresses', AddressViewSet, basename='netops-ipam-address')
 router.register(

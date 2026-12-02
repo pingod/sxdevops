@@ -505,6 +505,21 @@ export const deleteIpamVip = (id, expectedRevision) => request.delete(
   `/netops/ipam-vips/${id}/`,
   { params: { expected_revision: expectedRevision } },
 )
+export const listIpamPools = (params = {}) => request.get('/netops/ipam-pools/', { params })
+export const createIpamPool = (data) => request.post('/netops/ipam-pools/', data)
+export const updateIpamPool = (id, data) => request.put(`/netops/ipam-pools/${id}/`, data)
+export const deleteIpamPool = (id, expectedRevision) => request.delete(
+  `/netops/ipam-pools/${id}/`,
+  { params: { expected_revision: expectedRevision } },
+)
+export const detectIpamConflicts = () => request.get('/netops/ipam-pools/conflicts/')
+export const listDhcpLeases = (params = {}) => request.get('/netops/ipam-leases/', { params })
+export const createDhcpLease = (data) => request.post('/netops/ipam-leases/', data)
+export const updateDhcpLease = (id, data) => request.put(`/netops/ipam-leases/${id}/`, data)
+export const deleteDhcpLease = (id, expectedRevision) => request.delete(
+  `/netops/ipam-leases/${id}/`,
+  { params: { expected_revision: expectedRevision } },
+)
 export const listIpamSubnets = (params = {}) => request.get('/netops/ipam-subnets/', { params })
 export const getIpamSubnet = (id) => request.get(`/netops/ipam-subnets/${id}/`)
 export const getIpamSubnetTree = () => request.get('/netops/ipam-subnets/tree/')

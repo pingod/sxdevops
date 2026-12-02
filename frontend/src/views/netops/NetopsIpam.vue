@@ -120,6 +120,242 @@
       </div>
     </div>
 
+    <div class="workbench-card release-content-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
+          <span class="toolbar-title">地址池与 DHCP 租约</span>
+          <span class="toolbar-desc">地址池归属前缀并限定可分配范围；DHCP 租约只登记到 external_dhcp 类型地址池。</span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-button :loading="loading.pools" @click="reloadPoolTab">
+            <el-icon><RefreshRight /></el-icon>
+            刷新
+          </el-button>
+          <el-button v-if="canManage" type="primary" @click="openPoolDialog()">新建地址池</el-button>
+        </div>
+      </div>
+
+      <el-tabs v-model="poolTab" @tab-change="onPoolTabChange">
+        <el-tab-pane label="地址池" name="pools">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-input v-model="poolFilters.q" clearable placeholder="搜索名称 / 描述 / 前缀" style="width: 240px" @keyup.enter="applyPoolFilters" />
+              <el-select v-model="poolFilters.status" clearable placeholder="状态" style="width: 130px">
+                <el-option label="启用" value="active" />
+                <el-option label="停用" value="inactive" />
+                <el-option label="保留" value="reserved" />
+                <el-option label="废弃" value="deprecated" />
+              </el-select>
+              <el-select v-model="poolFilters.prefix_id" clearable filterable placeholder="前缀" style="width: 200px">
+                <el-option v-for="item in poolPrefixes" :key="item.id" :label="`${item.prefix} · ${item.name || '未命名'}`" :value="item.id" />
+              </el-select>
+              <el-button type="primary" @click="applyPoolFilters">查询</el-button>
+            </div>
+          </div>
+          <el-table v-loading="loading.pools" :data="pools" row-key="id" stripe>
+            <el-table-column label="地址池" min-width="200">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.name }}</span>
+                  <span class="netops-device-sub">{{ row.description || '无描述' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="前缀 / 地址空间" min-width="190">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span>{{ row.prefix || row.prefix_id || '-' }}</span>
+                  <span class="netops-device-sub">{{ row.address_space_name || row.address_space_id || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="范围" min-width="200">
+              <template #default="{ row }">{{ row.start_ip || '-' }} — {{ row.end_ip || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="管理方式" width="130">
+              <template #default="{ row }">
+                <el-tag size="small" type="info">{{ managementLabel(row.management_mode) }}</el-tag>
+                <span v-if="row.policy_pending" class="netops-tag-warning">策略待确认</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="本地分配" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.allocation_allowed ? 'success' : 'warning'">{{ row.allocation_allowed ? '允许' : '禁止' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="利用率" width="160">
+              <template #default="{ row }">
+                <el-progress :percentage="Math.min(100, Number(row.utilization || 0))" :stroke-width="8" />
+                <span class="netops-device-sub">{{ row.used_ips || 0 }} / {{ row.total_ips || 0 }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">{{ poolStatusLabel(row.status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="130" fixed="right">
+              <template #default="{ row }">
+                <el-button v-if="canManage" link type="primary" size="small" @click="openPoolDialog(row)">编辑</el-button>
+                <el-button v-if="canManage" link type="danger" size="small" @click="removePool(row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无地址池" :image-size="70" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination v-model:current-page="poolFilters.page" v-model:page-size="poolFilters.page_size" :total="poolTotal" :page-sizes="[10, 20, 50, 100]" layout="total, sizes, prev, pager, next" @current-change="loadPools" @size-change="applyPoolFilters" />
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane label="DHCP 租约" name="leases">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-input v-model="leaseFilters.q" clearable placeholder="搜索地址 / MAC / 主机名" style="width: 240px" @keyup.enter="applyLeaseFilters" />
+              <el-select v-model="leaseFilters.state" clearable placeholder="状态" style="width: 130px">
+                <el-option v-for="item in leaseStates" :key="item" :label="leaseStateLabel(item)" :value="item" />
+              </el-select>
+              <el-button type="primary" @click="applyLeaseFilters">查询</el-button>
+            </div>
+            <div class="workbench-toolbar-right">
+              <el-button v-if="canManage" type="primary" @click="openLeaseDialog()">登记租约</el-button>
+            </div>
+          </div>
+          <el-table v-loading="loading.leases" :data="leases" row-key="id" stripe>
+            <el-table-column prop="address" label="租约地址" width="150" />
+            <el-table-column label="主机名 / MAC" min-width="200">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span>{{ row.hostname || '-' }}</span>
+                  <span class="netops-device-sub">{{ row.mac_address || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="地址池" min-width="180">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span>{{ row.pool_name || '-' }}</span>
+                  <span class="netops-device-sub">{{ row.pool_prefix || row.pool_id || '未关联' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="DHCP 服务器" min-width="150">
+              <template #default="{ row }">{{ row.dhcp_server || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="110">
+              <template #default="{ row }">
+                <el-tag size="small" :type="leaseTagType(row.effective_state || row.lease_state)">
+                  {{ leaseStateLabel(row.effective_state || row.lease_state) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="租期" min-width="210">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span>{{ row.lease_start || '-' }}</span>
+                  <span class="netops-device-sub">至 {{ row.lease_end || '未设置' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="130" fixed="right">
+              <template #default="{ row }">
+                <el-button v-if="canManage" link type="primary" size="small" @click="openLeaseDialog(row)">编辑</el-button>
+                <el-button v-if="canManage" link type="danger" size="small" @click="removeLease(row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无 DHCP 租约" :image-size="70" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination v-model:current-page="leaseFilters.page" v-model:page-size="leaseFilters.page_size" :total="leaseTotal" :page-sizes="[10, 20, 50, 100]" layout="total, sizes, prev, pager, next" @current-change="loadLeases" @size-change="applyLeaseFilters" />
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane label="地址冲突" name="conflicts">
+          <div class="netops-drawer-toolbar">
+            <span class="netops-device-sub">
+              重复地址 {{ conflicts.ip_conflicts.length }} 项 · 重复 MAC {{ conflicts.mac_conflicts.length }} 项
+              <template v-if="conflicts.scope_limited">（仅统计当前账号可见前缀）</template>
+            </span>
+            <div class="netops-drawer-toolbar-spacer" />
+            <el-button :loading="loading.conflicts" @click="loadConflicts">重新检测</el-button>
+          </div>
+          <el-table :data="conflicts.ip_conflicts" size="small" stripe max-height="280">
+            <el-table-column prop="address" label="重复 IP" width="160" />
+            <el-table-column prop="address_space_id" label="地址空间" min-width="150" />
+            <el-table-column prop="subnets" label="涉及前缀" min-width="240" />
+            <el-table-column prop="count" label="次数" width="80" />
+            <template #empty><el-empty description="未发现重复 IP" :image-size="60" /></template>
+          </el-table>
+          <el-table :data="conflicts.mac_conflicts" size="small" stripe max-height="280" style="margin-top: 12px">
+            <el-table-column prop="mac_address" label="重复 MAC" width="180" />
+            <el-table-column prop="address_space_id" label="地址空间" min-width="150" />
+            <el-table-column prop="addresses" label="涉及地址" min-width="220" />
+            <el-table-column prop="subnets" label="涉及前缀" min-width="200" />
+            <el-table-column prop="count" label="次数" width="80" />
+            <template #empty><el-empty description="未发现重复 MAC" :image-size="60" /></template>
+          </el-table>
+        </el-tab-pane>
+      </el-tabs>
+    </div>
+
+    <el-dialog v-model="poolDialog.visible" :title="poolDialog.id ? '编辑地址池' : '新建地址池'" width="620px">
+      <el-form label-width="110px">
+        <el-form-item label="名称"><el-input v-model="poolDialog.form.name" maxlength="120" /></el-form-item>
+        <el-form-item label="前缀">
+          <el-select v-model="poolDialog.form.prefix_id" filterable style="width: 100%">
+            <el-option v-for="item in poolPrefixes" :key="item.id" :label="`${item.prefix} · ${item.name || '未命名'}`" :value="item.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="起始地址"><el-input v-model="poolDialog.form.start_ip" placeholder="如 192.0.2.10" /></el-form-item>
+        <el-form-item label="结束地址"><el-input v-model="poolDialog.form.end_ip" placeholder="如 192.0.2.200" /></el-form-item>
+        <el-form-item label="管理方式">
+          <el-select v-model="poolDialog.form.management_mode" style="width: 100%" @change="onManagementModeChange">
+            <el-option v-for="item in managementModes" :key="item" :label="managementLabel(item)" :value="item" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="本地分配">
+          <el-switch v-model="poolDialog.form.allocation_allowed" :disabled="poolDialog.form.management_mode !== 'local_static'" />
+          <span class="netops-device-sub">仅 local_static 地址池允许本地分配</span>
+        </el-form-item>
+        <el-form-item label="状态">
+          <el-select v-model="poolDialog.form.status" style="width: 100%">
+            <el-option v-for="item in poolStatuses" :key="item" :label="poolStatusLabel(item)" :value="item" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="描述"><el-input v-model="poolDialog.form.description" type="textarea" :rows="2" maxlength="500" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="poolDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="poolDialog.saving" @click="savePool">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="leaseDialog.visible" :title="leaseDialog.id ? '编辑 DHCP 租约' : '登记 DHCP 租约'" width="620px">
+      <el-form label-width="110px">
+        <el-form-item label="租约地址"><el-input v-model="leaseDialog.form.address" placeholder="如 192.0.2.30" /></el-form-item>
+        <el-form-item label="MAC 地址"><el-input v-model="leaseDialog.form.mac_address" placeholder="aa:bb:cc:dd:ee:ff" /></el-form-item>
+        <el-form-item label="主机名"><el-input v-model="leaseDialog.form.hostname" maxlength="200" /></el-form-item>
+        <el-form-item label="地址池">
+          <el-select v-model="leaseDialog.form.pool_id" clearable filterable style="width: 100%">
+            <el-option v-for="item in dhcpPools" :key="item.id" :label="`${item.name} · ${item.prefix || ''}`" :value="item.id" />
+          </el-select>
+          <span class="netops-device-sub">只能选择 external_dhcp 类型且已启用的地址池</span>
+        </el-form-item>
+        <el-form-item label="DHCP 服务器"><el-input v-model="leaseDialog.form.dhcp_server" maxlength="200" /></el-form-item>
+        <el-form-item label="外部标识"><el-input v-model="leaseDialog.form.external_id" maxlength="200" placeholder="DHCP 系统内的租约 ID，可选" /></el-form-item>
+        <el-form-item label="状态">
+          <el-select v-model="leaseDialog.form.lease_state" style="width: 100%">
+            <el-option v-for="item in leaseStates" :key="item" :label="leaseStateLabel(item)" :value="item" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="开始时间"><el-input v-model="leaseDialog.form.lease_start" placeholder="ISO 时间，可选" /></el-form-item>
+        <el-form-item label="结束时间"><el-input v-model="leaseDialog.form.lease_end" placeholder="ISO 时间，可选" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="leaseDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="leaseDialog.saving" @click="saveLease">保存</el-button>
+      </template>
+    </el-dialog>
+
     <el-drawer v-model="subnetDrawer.visible" :title="`前缀地址 · ${subnetDrawer.subnet?.prefix || ''}`" size="65%">
       <div v-loading="subnetDrawer.loading">
         <el-descriptions v-if="subnetDrawer.subnet" :column="3" border size="small">
@@ -476,23 +712,32 @@ import {
   allocateSubnetAddress,
   applySubnetAddressSpace,
   applySubnetAddressSpaceBatch,
+  createDhcpLease,
   createIpamAddressSpace,
+  createIpamPool,
   createIpamSubnet,
   createSubnetAddress,
+  deleteDhcpLease,
+  deleteIpamPool,
   deleteIpamSubnet,
   deleteIpamAddress,
+  detectIpamConflicts,
   generateInterfacePrefixes,
   getSubnetGatewayCandidates,
   listCmdbSites,
   listCmdbVrfs,
+  listDhcpLeases,
   listInterfacePrefixCandidates,
   listIpamAddressSpaces,
+  listIpamPools,
   listIpamSubnets,
   listSubnetAddresses,
   previewInterfacePrefixImport,
   previewSubnetAddressSpace,
   previewSubnetAddressSpaceBatch,
   releaseIpamAddress,
+  updateDhcpLease,
+  updateIpamPool,
   updateIpamSubnet,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
@@ -502,7 +747,7 @@ const canManage = computed(() => authStore.hasPermission('netops.ipam.manage'))
 
 const networkTypes = ['business', 'management', 'storage', 'loopback', 'interconnect', 'unclassified']
 
-const loading = reactive({ subnets: false })
+const loading = reactive({ subnets: false, pools: false, leases: false, conflicts: false })
 const subnets = ref([])
 const subnetTotal = ref(0)
 const spaces = ref([])
@@ -559,6 +804,24 @@ const gatewayDialog = reactive({
   data: null,
 })
 
+const managementModes = ['local_static', 'reserved', 'external_dhcp', 'external_other']
+const poolStatuses = ['active', 'inactive', 'reserved', 'deprecated']
+const leaseStates = ['active', 'expired', 'released', 'revoked', 'inactive']
+const poolTab = ref('pools')
+const pools = ref([])
+const poolTotal = ref(0)
+const poolPrefixes = ref([])
+const leases = ref([])
+const leaseTotal = ref(0)
+const conflicts = reactive({ ip_conflicts: [], mac_conflicts: [], total_conflicts: 0, scope_limited: false })
+const poolFilters = reactive({ q: '', status: '', prefix_id: '', page: 1, page_size: 20 })
+const leaseFilters = reactive({ q: '', state: '', page: 1, page_size: 20 })
+const poolDialog = reactive({ visible: false, id: '', saving: false, form: {} })
+const leaseDialog = reactive({ visible: false, id: '', saving: false, form: {} })
+const dhcpPools = computed(() => pools.value.filter(
+  (row) => row.management_mode === 'external_dhcp' && row.status === 'active' && !row.policy_pending,
+))
+
 const pageRegisteredIps = computed(() => subnets.value.reduce((sum, row) => sum + Number(row.registered_ips || 0), 0))
 const pageUtilization = computed(() => {
   if (!subnets.value.length) return 0
@@ -594,6 +857,253 @@ function siteLabel(id) {
 function spaceLabel(id) {
   if (!id) return '未绑定'
   return spaces.value.find((item) => item.id === id)?.name || String(id)
+}
+
+function managementLabel(value) {
+  return {
+    local_static: '本地静态',
+    reserved: '保留',
+    external_dhcp: '外部 DHCP',
+    external_other: '外部其他',
+  }[value] || value || '-'
+}
+
+function poolStatusLabel(value) {
+  return {
+    active: '启用',
+    inactive: '停用',
+    reserved: '保留',
+    deprecated: '废弃',
+  }[value] || value || '-'
+}
+
+function leaseStateLabel(value) {
+  return {
+    active: '生效中',
+    expired: '已过期',
+    released: '已释放',
+    revoked: '已撤销',
+    inactive: '未启用',
+  }[value] || value || '-'
+}
+
+function leaseTagType(value) {
+  if (value === 'active') return 'success'
+  if (value === 'expired') return 'warning'
+  return 'info'
+}
+
+function onManagementModeChange(value) {
+  if (value !== 'local_static') poolDialog.form.allocation_allowed = false
+}
+
+async function loadPoolPrefixes() {
+  try {
+    const data = await listIpamSubnets({ page: 1, page_size: 200 })
+    poolPrefixes.value = (data?.items || []).filter((row) => !row.children_count)
+  } catch (error) {
+    poolPrefixes.value = []
+  }
+}
+
+async function loadPools() {
+  loading.pools = true
+  try {
+    const params = { ...poolFilters }
+    if (!params.status) delete params.status
+    if (!params.prefix_id) delete params.prefix_id
+    const data = await listIpamPools(params)
+    pools.value = data?.items || []
+    poolTotal.value = data?.total || 0
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载地址池失败'))
+  } finally {
+    loading.pools = false
+  }
+}
+
+function applyPoolFilters() {
+  poolFilters.page = 1
+  loadPools()
+}
+
+async function loadLeases() {
+  loading.leases = true
+  try {
+    const params = { ...leaseFilters }
+    if (!params.state) delete params.state
+    const data = await listDhcpLeases(params)
+    leases.value = data?.items || []
+    leaseTotal.value = data?.total || 0
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载 DHCP 租约失败'))
+  } finally {
+    loading.leases = false
+  }
+}
+
+function applyLeaseFilters() {
+  leaseFilters.page = 1
+  loadLeases()
+}
+
+async function loadConflicts() {
+  loading.conflicts = true
+  try {
+    const data = await detectIpamConflicts()
+    conflicts.ip_conflicts = data?.ip_conflicts || []
+    conflicts.mac_conflicts = data?.mac_conflicts || []
+    conflicts.total_conflicts = data?.total_conflicts || 0
+    conflicts.scope_limited = Boolean(data?.scope_limited)
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '检测地址冲突失败'))
+  } finally {
+    loading.conflicts = false
+  }
+}
+
+function onPoolTabChange(name) {
+  if (name === 'pools') loadPools()
+  if (name === 'leases') loadLeases()
+  if (name === 'conflicts') loadConflicts()
+}
+
+function reloadPoolTab() {
+  if (poolTab.value === 'leases') return loadLeases()
+  if (poolTab.value === 'conflicts') return loadConflicts()
+  return Promise.all([loadPools(), loadPoolPrefixes()])
+}
+
+function openPoolDialog(row = null) {
+  poolDialog.id = row?.id || ''
+  poolDialog.form = {
+    name: row?.name || '',
+    prefix_id: row?.prefix_id || '',
+    start_ip: row?.start_ip || '',
+    end_ip: row?.end_ip || '',
+    management_mode: row?.management_mode || 'local_static',
+    allocation_allowed: row ? Boolean(row.allocation_allowed) : true,
+    status: row?.status || 'active',
+    description: row?.description || '',
+    expected_revision: row?.revision || undefined,
+  }
+  poolDialog.visible = true
+  if (!poolPrefixes.value.length) loadPoolPrefixes()
+}
+
+async function savePool() {
+  const form = poolDialog.form
+  if (!form.name) return ElMessage.warning('请填写地址池名称')
+  if (!form.prefix_id) return ElMessage.warning('请选择前缀')
+  if (!form.start_ip || !form.end_ip) return ElMessage.warning('请填写起始与结束地址')
+  poolDialog.saving = true
+  try {
+    const payload = {
+      name: form.name,
+      prefix_id: form.prefix_id,
+      start_ip: form.start_ip,
+      end_ip: form.end_ip,
+      management_mode: form.management_mode,
+      allocation_allowed: Boolean(form.allocation_allowed),
+      status: form.status,
+      description: form.description,
+    }
+    if (poolDialog.id) {
+      payload.expected_revision = form.expected_revision
+      await updateIpamPool(poolDialog.id, payload)
+    } else {
+      await createIpamPool(payload)
+    }
+    ElMessage.success('地址池已保存')
+    poolDialog.visible = false
+    await loadPools()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '保存地址池失败'))
+  } finally {
+    poolDialog.saving = false
+  }
+}
+
+async function removePool(row) {
+  try {
+    await ElMessageBox.confirm(`确认删除地址池「${row.name}」？`, '删除地址池', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteIpamPool(row.id, row.revision)
+    ElMessage.success('地址池已删除')
+    await loadPools()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '删除地址池失败'))
+  }
+}
+
+function openLeaseDialog(row = null) {
+  leaseDialog.id = row?.id || ''
+  leaseDialog.form = {
+    address: row?.address || '',
+    mac_address: row?.mac_address || '',
+    hostname: row?.hostname || '',
+    pool_id: row?.pool_id || '',
+    dhcp_server: row?.dhcp_server || '',
+    external_id: '',
+    lease_state: row?.source_lease_state || row?.lease_state || 'active',
+    lease_start: row?.lease_start || '',
+    lease_end: row?.lease_end || '',
+    expected_revision: row?.revision || undefined,
+  }
+  leaseDialog.visible = true
+  if (!pools.value.length) loadPools()
+}
+
+async function saveLease() {
+  const form = leaseDialog.form
+  if (!form.address) return ElMessage.warning('请填写租约地址')
+  if (!form.mac_address) return ElMessage.warning('请填写 MAC 地址')
+  if (!form.pool_id) return ElMessage.warning('请选择地址池')
+  leaseDialog.saving = true
+  try {
+    const payload = {
+      address: form.address,
+      mac_address: form.mac_address,
+      hostname: form.hostname,
+      pool_id: form.pool_id,
+      dhcp_server: form.dhcp_server,
+      lease_state: form.lease_state,
+      lease_start: form.lease_start,
+      lease_end: form.lease_end,
+    }
+    if (form.external_id) payload.external_id = form.external_id
+    if (leaseDialog.id) {
+      payload.expected_revision = form.expected_revision
+      await updateDhcpLease(leaseDialog.id, payload)
+    } else {
+      await createDhcpLease(payload)
+    }
+    ElMessage.success('DHCP 租约已保存')
+    leaseDialog.visible = false
+    await loadLeases()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '保存 DHCP 租约失败'))
+  } finally {
+    leaseDialog.saving = false
+  }
+}
+
+async function removeLease(row) {
+  try {
+    await ElMessageBox.confirm(`确认删除租约「${row.address}」？`, '删除 DHCP 租约', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteDhcpLease(row.id, row.revision)
+    ElMessage.success('DHCP 租约已删除')
+    await loadLeases()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '删除 DHCP 租约失败'))
+  }
 }
 
 function isPendingPrefix(row) {
@@ -1038,7 +1548,7 @@ async function removeAddress(row) {
 }
 
 onMounted(async () => {
-  await Promise.all([loadOptions(), loadSubnets()])
+  await Promise.all([loadOptions(), loadSubnets(), loadPools(), loadPoolPrefixes()])
 })
 </script>
 

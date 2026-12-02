@@ -17,6 +17,7 @@ from netops.core.views import NetopsAPIView, NetopsConflict, NetopsServiceViewSe
 
 from . import cmdb_mapping_service
 from . import fhrp_ops
+from . import ipam_pool_lease_ops
 from . import locator_ops_service
 from . import mac_locate_ops
 from . import odf_ops
@@ -1604,6 +1605,231 @@ class VipViewSet(NetopsServiceViewSet):
             resource_type='ipam_vip',
             resource_id=pk,
             metadata={'revision': revision},
+        )
+        return Response(payload)
+
+
+class PoolViewSet(NetopsServiceViewSet):
+    """IPAM 地址池：按调用者可见前缀收敛的读写接口与地址冲突检测。"""
+
+    netops_module = 'ipam'
+    rbac_permissions = {
+        'list': 'netops.ipam.view',
+        'create': 'netops.ipam.manage',
+        'update': 'netops.ipam.manage',
+        'partial_update': 'netops.ipam.manage',
+        'destroy': 'netops.ipam.manage',
+        'conflicts': 'netops.ipam.view',
+    }
+
+    def _data(self, request):
+        return request.data if isinstance(request.data, dict) else {}
+
+    def _revision_from(self, request):
+        raw = _query(request, 'expected_revision')
+        if raw:
+            return raw
+        return self._data(request).get('expected_revision')
+
+    def list(self, request):
+        page, page_size = _paged(request, 20, ipam_pool_lease_ops.MAX_PAGE_SIZE)
+        with engine_connection() as conn:
+            payload = _run(
+                ipam_pool_lease_ops.list_pools,
+                conn,
+                self.netops_user(),
+                q=_query(request, 'q') or _query(request, 'search'),
+                status=_query(request, 'status'),
+                prefix_id=_query(request, 'prefix_id'),
+                page=page,
+                page_size=page_size,
+            )
+        return Response(payload)
+
+    def create(self, request):
+        with engine_connection() as conn:
+            payload = _run(
+                ipam_pool_lease_ops.create_pool,
+                conn,
+                self._data(request),
+                request.user.get_username(),
+                self.netops_user(),
+            )
+            conn.commit()
+        mirror_event(
+            request,
+            action='netops.ipam.pool.create',
+            title=f"创建地址池 {payload.get('name') or ''}",
+            summary=f"{payload.get('start_ip') or ''} - {payload.get('end_ip') or ''}",
+            resource_type='ipam_pool',
+            resource_id=str(payload.get('id') or ''),
+            resource_name=str(payload.get('name') or ''),
+            metadata={
+                'prefix_id': payload.get('prefix_id'),
+                'management_mode': payload.get('management_mode'),
+                'allocation_allowed': payload.get('allocation_allowed'),
+            },
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    def update(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = _run(
+                ipam_pool_lease_ops.update_pool,
+                conn,
+                pk,
+                self._data(request),
+                request.user.get_username(),
+                self.netops_user(),
+            )
+            conn.commit()
+        mirror_event(
+            request,
+            action='netops.ipam.pool.update',
+            title=f'更新地址池 {pk}',
+            resource_type='ipam_pool',
+            resource_id=pk,
+            metadata={'revision': self._data(request).get('expected_revision')},
+        )
+        return Response(payload)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    def destroy(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = _run(
+                ipam_pool_lease_ops.delete_pool,
+                conn,
+                pk,
+                self._revision_from(request),
+                request.user.get_username(),
+                self.netops_user(),
+            )
+            conn.commit()
+        mirror_event(
+            request,
+            action='netops.ipam.pool.delete',
+            title=f'删除地址池 {pk}',
+            resource_type='ipam_pool',
+            resource_id=pk,
+            metadata={'revision': self._revision_from(request)},
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['get'], url_path='conflicts')
+    def conflicts(self, request):
+        with engine_connection() as conn:
+            payload = _run(
+                ipam_pool_lease_ops.detect_conflicts,
+                conn,
+                self.netops_user(),
+            )
+        return Response(payload)
+
+
+class LeaseViewSet(NetopsServiceViewSet):
+    """DHCP 租约：按可见地址池收敛的读写接口。"""
+
+    netops_module = 'ipam'
+    rbac_permissions = {
+        'list': 'netops.ipam.view',
+        'create': 'netops.ipam.manage',
+        'update': 'netops.ipam.manage',
+        'partial_update': 'netops.ipam.manage',
+        'destroy': 'netops.ipam.manage',
+    }
+
+    def _data(self, request):
+        return request.data if isinstance(request.data, dict) else {}
+
+    def _revision_from(self, request):
+        raw = _query(request, 'expected_revision')
+        if raw:
+            return raw
+        return self._data(request).get('expected_revision')
+
+    def list(self, request):
+        page, page_size = _paged(request, 20, ipam_pool_lease_ops.MAX_PAGE_SIZE)
+        with engine_connection() as conn:
+            payload = _run(
+                ipam_pool_lease_ops.list_leases,
+                conn,
+                self.netops_user(),
+                q=_query(request, 'q') or _query(request, 'search'),
+                state=_query(request, 'state') or _query(request, 'lease_state'),
+                page=page,
+                page_size=page_size,
+            )
+        return Response(payload)
+
+    def create(self, request):
+        with engine_connection() as conn:
+            payload = _run(
+                ipam_pool_lease_ops.create_lease,
+                conn,
+                self._data(request),
+                request.user.get_username(),
+                self.netops_user(),
+            )
+            conn.commit()
+        mirror_event(
+            request,
+            action='netops.ipam.lease.create',
+            title=f"创建 DHCP 租约 {payload.get('address') or ''}",
+            summary=str(payload.get('mac_address') or ''),
+            resource_type='ipam_dhcp_lease',
+            resource_id=str(payload.get('id') or ''),
+            resource_name=str(payload.get('address') or ''),
+            metadata={
+                'pool_id': payload.get('pool_id'),
+                'lease_state': payload.get('effective_state') or payload.get('lease_state'),
+            },
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    def update(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = _run(
+                ipam_pool_lease_ops.update_lease,
+                conn,
+                pk,
+                self._data(request),
+                request.user.get_username(),
+                self.netops_user(),
+            )
+            conn.commit()
+        mirror_event(
+            request,
+            action='netops.ipam.lease.update',
+            title=f'更新 DHCP 租约 {pk}',
+            resource_type='ipam_dhcp_lease',
+            resource_id=pk,
+            metadata={'revision': self._data(request).get('expected_revision')},
+        )
+        return Response(payload)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    def destroy(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = _run(
+                ipam_pool_lease_ops.delete_lease,
+                conn,
+                pk,
+                self._revision_from(request),
+                request.user.get_username(),
+                self.netops_user(),
+            )
+            conn.commit()
+        mirror_event(
+            request,
+            action='netops.ipam.lease.delete',
+            title=f'删除 DHCP 租约 {pk}',
+            resource_type='ipam_dhcp_lease',
+            resource_id=pk,
+            metadata={'revision': self._revision_from(request)},
         )
         return Response(payload)
 
