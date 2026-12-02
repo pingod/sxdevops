@@ -1,6 +1,16 @@
 """知识库路由。"""
+from django.urls import path
 from rest_framework.routers import DefaultRouter
 
+from .ai_analysis_views import (
+    AIAuditView,
+    AIStatusView,
+    AIUsageView,
+    AlarmAnalysisView,
+    CommandAnalysisView,
+    ConfigAnalysisView,
+    DiffAnalysisView,
+)
 from .prompt_views import PromptViewSet
 from .views import (
     KnowledgeAssistantViewSet,
@@ -78,4 +88,13 @@ router.register(
 )
 router.register('ai/prompts', PromptViewSet, basename='netops-ai-prompt')
 
-urlpatterns = [*router.urls]
+urlpatterns = [
+    path('ai/analysis/command/', CommandAnalysisView.as_view(), name='netops-ai-analysis-command'),
+    path('ai/analysis/config/', ConfigAnalysisView.as_view(), name='netops-ai-analysis-config'),
+    path('ai/analysis/diff/', DiffAnalysisView.as_view(), name='netops-ai-analysis-diff'),
+    path('ai/analysis/alarm/', AlarmAnalysisView.as_view(), name='netops-ai-analysis-alarm'),
+    path('ai/usage/', AIUsageView.as_view(), name='netops-ai-usage'),
+    path('ai/audit/', AIAuditView.as_view(), name='netops-ai-audit'),
+    path('ai/status/', AIStatusView.as_view(), name='netops-ai-status'),
+    *router.urls,
+]

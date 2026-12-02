@@ -988,6 +988,15 @@ export const publishPrompt = (id, data) => request.post(`/netops/ai/prompts/${id
 export const getPromptAudit = (id, params = {}) => request.get(`/netops/ai/prompts/${id}/audit/`, { params })
 export const seedPrompts = () => request.post('/netops/ai/prompts/seed/')
 
+// ── AI 分析 / 用量 / 审计（默认关闭） ──
+export const analyzeCommand = (data) => request.post('/netops/ai/analysis/command/', data)
+export const analyzeConfig = (data) => request.post('/netops/ai/analysis/config/', data)
+export const analyzeDiff = (data) => request.post('/netops/ai/analysis/diff/', data)
+export const analyzeAlarm = (data) => request.post('/netops/ai/analysis/alarm/', data)
+export const getAIUsage = (params = {}) => request.get('/netops/ai/usage/', { params })
+export const getAIAudit = (params = {}) => request.get('/netops/ai/audit/', { params })
+export const getAIStatus = () => request.get('/netops/ai/status/')
+
 // ── Wave 9 变更工单 ──
 export const listChangeOrders = (params = {}) => request.get('/netops/change-orders/', { params })
 export const getChangeOrderSummary = () => request.get('/netops/change-orders/summary/')

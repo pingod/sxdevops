@@ -33,6 +33,15 @@
       每次保存都会追加一条版本记录；发布历史版本会以新版本号回滚内容，code 创建后不可修改。
     </div>
 
+    <div class="netops-hint-strip" :class="{ 'netops-hint-strip--warning': !aiStatus.ai_enabled }">
+      <span class="netops-hint-dot"></span>
+      <span v-if="!aiStatus.loaded">正在读取 AI 开关状态…</span>
+      <span v-else-if="aiStatus.ai_enabled">
+        AI 已开启（外部模型：{{ aiStatus.external_enabled ? '允许' : '禁止' }}）。分析结果仅在手动触发时产生，全部请求会写入出向审计。
+      </span>
+      <span v-else>{{ aiStatus.message || 'AI 默认关闭：不会调用任何模型，Prompt 仅用于内容维护。' }}</span>
+    </div>
+
     <div class="workbench-card release-content-card">
       <div class="section-toolbar">
         <div class="toolbar-head">
@@ -132,6 +141,153 @@
           @current-change="load"
         />
       </div>
+    </div>
+
+    <div class="workbench-card release-content-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
+          <span class="toolbar-title">AI 分析 / 用量 / 审计</span>
+          <span class="toolbar-desc">四类分析仅在 AI 开启且手动触发时运行；用量按天与场景聚合，审计读取出向决策与 AI 变更事件。</span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-select v-model="analysisKind" style="width: 140px">
+            <el-option v-for="item in analysisKinds" :key="item.value" :label="item.label" :value="item.value" />
+          </el-select>
+          <el-button :disabled="!aiStatus.ai_enabled" :loading="analyzing" @click="runAnalysis">运行分析</el-button>
+          <el-button :loading="usageLoading" @click="loadUsage">
+            <el-icon><RefreshRight /></el-icon>
+            刷新用量
+          </el-button>
+        </div>
+      </div>
+
+      <el-tabs v-model="aiTab" @tab-change="onAiTabChange">
+        <el-tab-pane label="分析" name="analysis">
+          <el-alert
+            v-if="!aiStatus.ai_enabled"
+            class="ai-disabled-alert"
+            type="warning"
+            :closable="false"
+            show-icon
+            :title="aiStatus.message || 'AI 默认关闭：不会调用任何模型。'"
+          />
+          <el-form label-width="110px" label-position="right">
+            <template v-if="analysisKind === 'command'">
+              <el-form-item label="命令" required>
+                <el-input v-model="analysisForm.command" placeholder="如 show ip route" />
+              </el-form-item>
+              <el-form-item label="命令输出" required>
+                <el-input v-model="analysisForm.output" type="textarea" :rows="6" placeholder="粘贴原始 CLI 输出" />
+              </el-form-item>
+            </template>
+            <template v-else-if="analysisKind === 'config'">
+              <el-form-item label="配置文本" required>
+                <el-input v-model="analysisForm.config_text" type="textarea" :rows="8" placeholder="粘贴设备配置" />
+              </el-form-item>
+            </template>
+            <template v-else-if="analysisKind === 'diff'">
+              <el-form-item label="Diff 文本" required>
+                <el-input v-model="analysisForm.diff_text" type="textarea" :rows="8" placeholder="粘贴配置 Diff" />
+              </el-form-item>
+            </template>
+            <template v-else>
+              <el-form-item label="告警标题" required>
+                <el-input v-model="analysisForm.alarm_title" />
+              </el-form-item>
+              <el-form-item label="级别" required>
+                <el-input v-model="analysisForm.severity" placeholder="如 major" style="width: 180px" />
+              </el-form-item>
+              <el-form-item label="原始内容">
+                <el-input v-model="analysisForm.raw_content" type="textarea" :rows="4" />
+              </el-form-item>
+              <el-form-item label="上下文 JSON">
+                <el-input v-model="analysisForm.context_data" type="textarea" :rows="4" placeholder="{}" />
+              </el-form-item>
+            </template>
+            <el-form-item label="设备 ID">
+              <el-input v-model="analysisForm.device_id" placeholder="可选" style="width: 240px" />
+            </el-form-item>
+          </el-form>
+          <div v-if="analysisResult" class="ai-result">
+            <div class="ai-result-head">
+              <span class="prompt-block-title">分析结果</span>
+              <el-tag size="small" effect="plain">{{ analysisResult.request_id || '-' }}</el-tag>
+            </div>
+            <pre class="prompt-pre">{{ analysisResultText }}</pre>
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane label="用量" name="usage">
+          <div class="ai-usage-toolbar">
+            <el-select v-model="usageDays" style="width: 130px" @change="loadUsage">
+              <el-option label="最近 7 天" :value="7" />
+              <el-option label="最近 30 天" :value="30" />
+              <el-option label="最近 90 天" :value="90" />
+            </el-select>
+            <span class="toolbar-desc">请求 {{ usage.totals.requests }} · 输入 {{ usage.totals.input_tokens }} · 输出 {{ usage.totals.output_tokens }} · 估算成本 {{ usage.totals.estimated_cost }}</span>
+          </div>
+          <el-table v-loading="usageLoading" :data="usage.by_date" size="small" stripe empty-text="暂无用量记录">
+            <el-table-column prop="date" label="日期" width="130" />
+            <el-table-column prop="requests" label="请求" width="90" />
+            <el-table-column prop="input_tokens" label="输入 Tokens" width="130" />
+            <el-table-column prop="output_tokens" label="输出 Tokens" width="130" />
+            <el-table-column prop="estimated_cost" label="估算成本" width="120" />
+            <el-table-column prop="success_count" label="成功" width="90" />
+            <el-table-column prop="error_count" label="失败" width="90" />
+          </el-table>
+          <div class="ai-scene-list">
+            <div v-for="item in usage.by_scene" :key="item.scene" class="ai-scene-item">
+              <span class="ai-scene-name">{{ item.scene || '未分类' }}</span>
+              <span class="ai-scene-meta">{{ item.requests }} 次 · {{ item.input_tokens + item.output_tokens }} Tokens · 成本 {{ item.estimated_cost }}</span>
+            </div>
+            <el-empty v-if="!usage.by_scene.length" description="暂无场景用量" :image-size="70" />
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane label="审计" name="audit">
+          <div class="ai-usage-toolbar">
+            <el-select v-model="auditFilters.source" style="width: 150px" @change="reloadAiAudit">
+              <el-option label="出向决策" value="outbound" />
+              <el-option label="AI 变更事件" value="events" />
+            </el-select>
+            <el-input v-model="auditFilters.scene" clearable placeholder="场景" style="width: 150px" @keyup.enter="reloadAiAudit" />
+            <el-input v-model="auditFilters.status" clearable placeholder="状态" style="width: 130px" @keyup.enter="reloadAiAudit" />
+            <el-button :loading="aiAuditLoading" @click="reloadAiAudit">查询</el-button>
+          </div>
+          <el-table v-loading="aiAuditLoading" :data="aiAudit.items" size="small" stripe empty-text="暂无审计记录">
+            <template v-if="auditFilters.source === 'outbound'">
+              <el-table-column prop="request_id" label="请求" min-width="170" show-overflow-tooltip />
+              <el-table-column prop="scene" label="场景" width="120" />
+              <el-table-column prop="decision" label="决策" width="100" />
+              <el-table-column prop="status" label="状态" width="100" />
+              <el-table-column prop="model_code" label="模型" width="150" show-overflow-tooltip />
+              <el-table-column label="时间" width="170">
+                <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+              </el-table-column>
+            </template>
+            <template v-else>
+              <el-table-column prop="event_type" label="事件" min-width="190" show-overflow-tooltip />
+              <el-table-column prop="target_type" label="对象" width="130" />
+              <el-table-column prop="actor_username" label="操作人" width="110" />
+              <el-table-column prop="status" label="状态" width="100" />
+              <el-table-column label="时间" width="170">
+                <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+              </el-table-column>
+            </template>
+          </el-table>
+          <div class="workbench-pagination">
+            <el-pagination
+              v-model:current-page="aiAudit.page"
+              v-model:page-size="aiAudit.page_size"
+              :total="aiAudit.total"
+              :page-sizes="[10, 20, 50, 100]"
+              layout="total, sizes, prev, pager, next"
+              @size-change="reloadAiAudit"
+              @current-change="loadAiAudit"
+            />
+          </div>
+        </el-tab-pane>
+      </el-tabs>
     </div>
 
     <el-dialog
@@ -277,11 +433,18 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Files, MagicStick, Plus, RefreshRight } from '@element-plus/icons-vue'
 import {
+  analyzeAlarm,
+  analyzeCommand,
+  analyzeConfig,
+  analyzeDiff,
   createPrompt,
+  getAIAudit,
+  getAIStatus,
+  getAIUsage,
   getPrompt,
   getPromptAudit,
   listPromptVersions,
@@ -315,6 +478,52 @@ const versions = ref([])
 const versionsLoading = ref(false)
 const auditRows = ref([])
 const auditLoading = ref(false)
+
+const analysisKinds = [
+  { value: 'command', label: '命令解释' },
+  { value: 'config', label: '配置解析' },
+  { value: 'diff', label: '配置 Diff' },
+  { value: 'alarm', label: '告警分析' },
+]
+const aiTab = ref('analysis')
+const aiStatus = reactive({
+  loaded: false,
+  ai_enabled: false,
+  external_enabled: false,
+  message: '',
+})
+const analysisKind = ref('command')
+const analysisForm = reactive(emptyAnalysisForm())
+const analysisResult = ref(null)
+const analyzing = ref(false)
+const usageDays = ref(7)
+const usageLoading = ref(false)
+const usage = reactive({
+  totals: { requests: 0, input_tokens: 0, output_tokens: 0, estimated_cost: 0 },
+  by_date: [],
+  by_scene: [],
+})
+const auditFilters = reactive({ source: 'outbound', scene: '', status: '' })
+const aiAudit = reactive({ items: [], total: 0, page: 1, page_size: 20 })
+const aiAuditLoading = ref(false)
+
+const analysisResultText = computed(() =>
+  analysisResult.value ? JSON.stringify(analysisResult.value, null, 2) : ''
+)
+
+function emptyAnalysisForm() {
+  return {
+    command: '',
+    output: '',
+    config_text: '',
+    diff_text: '',
+    alarm_title: '',
+    severity: '',
+    raw_content: '',
+    context_data: '{}',
+    device_id: '',
+  }
+}
 
 const enabledCount = computed(() => rows.value.filter((row) => row.enabled).length)
 const sceneCount = computed(() => new Set(rows.value.map((row) => row.scene).filter(Boolean)).size)
@@ -499,7 +708,104 @@ async function handlePublish(version) {
   }
 }
 
-onMounted(load)
+async function loadAIStatus() {
+  try {
+    const data = await getAIStatus()
+    aiStatus.ai_enabled = Boolean(data?.ai_enabled)
+    aiStatus.external_enabled = Boolean(data?.external_enabled)
+    aiStatus.message = data?.status?.message || ''
+  } catch (error) {
+    aiStatus.message = errorText(error, '读取 AI 开关状态失败')
+  } finally {
+    aiStatus.loaded = true
+  }
+}
+
+async function runAnalysis() {
+  if (!aiStatus.ai_enabled) {
+    ElMessage.warning(aiStatus.message || 'AI 默认关闭，暂不可运行分析')
+    return
+  }
+  const form = analysisForm
+  const senders = { command: analyzeCommand, config: analyzeConfig, diff: analyzeDiff, alarm: analyzeAlarm }
+  const payload = { device_id: form.device_id || '' }
+  if (analysisKind.value === 'command') {
+    payload.command = form.command
+    payload.output = form.output
+  } else if (analysisKind.value === 'config') {
+    payload.config_text = form.config_text
+  } else if (analysisKind.value === 'diff') {
+    payload.diff_text = form.diff_text
+  } else {
+    payload.alarm_title = form.alarm_title
+    payload.severity = form.severity
+    payload.raw_content = form.raw_content
+    payload.context_data = form.context_data
+  }
+  analyzing.value = true
+  try {
+    const data = await senders[analysisKind.value](payload)
+    analysisResult.value = data?.result || null
+    ElMessage.success('分析完成')
+  } catch (error) {
+    analysisResult.value = null
+    ElMessage.error(errorText(error, '分析失败'))
+  } finally {
+    analyzing.value = false
+  }
+}
+
+async function loadUsage() {
+  usageLoading.value = true
+  try {
+    const data = await getAIUsage({ days: usageDays.value })
+    usage.totals = data?.totals || usage.totals
+    usage.by_date = Array.isArray(data?.by_date) ? data.by_date : []
+    usage.by_scene = Array.isArray(data?.by_scene) ? data.by_scene : []
+  } catch (error) {
+    usage.by_date = []
+    usage.by_scene = []
+    ElMessage.error(errorText(error, '加载用量失败'))
+  } finally {
+    usageLoading.value = false
+  }
+}
+
+async function loadAiAudit() {
+  aiAuditLoading.value = true
+  try {
+    const data = await getAIAudit({
+      source: auditFilters.source,
+      scene: auditFilters.scene || '',
+      status: auditFilters.status || '',
+      page: aiAudit.page,
+      page_size: aiAudit.page_size,
+    })
+    aiAudit.items = Array.isArray(data?.items) ? data.items : []
+    aiAudit.total = data?.total || 0
+  } catch (error) {
+    aiAudit.items = []
+    aiAudit.total = 0
+    ElMessage.error(errorText(error, '加载 AI 审计失败'))
+  } finally {
+    aiAuditLoading.value = false
+  }
+}
+
+function reloadAiAudit() {
+  aiAudit.page = 1
+  loadAiAudit()
+}
+
+function onAiTabChange(name) {
+  if (name === 'usage') loadUsage()
+  if (name === 'audit') loadAiAudit()
+}
+
+onMounted(() => {
+  load()
+  loadAIStatus()
+})
 </script>
 
 <style scoped>
@@ -521,6 +827,66 @@ onMounted(load)
   height: 6px;
   border-radius: 50%;
   background: var(--el-color-primary);
+}
+
+.netops-hint-strip--warning {
+  background: var(--el-color-warning-light-9);
+  color: var(--el-color-warning-dark-2);
+}
+
+.netops-hint-strip--warning .netops-hint-dot {
+  background: var(--el-color-warning);
+}
+
+.ai-disabled-alert {
+  margin-bottom: 12px;
+}
+
+.ai-result {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ai-result-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ai-usage-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.ai-scene-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.ai-scene-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--el-fill-color-light);
+  font-size: 12px;
+}
+
+.ai-scene-name {
+  font-weight: 600;
+}
+
+.ai-scene-meta {
+  color: var(--el-text-color-secondary);
 }
 
 .netops-device-cell {
