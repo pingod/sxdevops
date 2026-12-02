@@ -4,6 +4,7 @@ from rest_framework.routers import DefaultRouter
 
 from .alert_config_views import AlertConfigViewSet, NotificationChannelViewSet
 from .incident_views import IncidentViewSet
+from .outbound_views import OutboundProbeViewSet
 from .telemetry_views import TelemetryViewSet
 from .views import (
     AlertViewSet,
@@ -47,6 +48,9 @@ router.register(
     basename='netops-wan-link-group',
 )
 router.register('wan-reports', WanReportViewSet, basename='netops-wan-report')
+router.register(
+    'outbound-probes', OutboundProbeViewSet, basename='netops-outbound-probe',
+)
 router.register('capacity', CapacityViewSet, basename='netops-capacity')
 router.register('telemetry', TelemetryViewSet, basename='netops-telemetry')
 router.register('alert-config', AlertConfigViewSet, basename='netops-alert-config')

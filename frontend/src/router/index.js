@@ -554,6 +554,12 @@ const routes = [
         meta: { title: 'WAN 链路', icon: 'Connection', permission: 'netops.wan.view' },
       },
       {
+        path: 'netops/outbound',
+        name: 'NetopsOutbound',
+        component: () => import('@/views/netops/NetopsOutbound.vue'),
+        meta: { title: '出向探测', icon: 'Promotion', permission: 'netops.monitoring.view' },
+      },
+      {
         path: 'netops/capacity',
         name: 'NetopsCapacity',
         component: () => import('@/views/netops/NetopsCapacity.vue'),
