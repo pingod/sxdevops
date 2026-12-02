@@ -21,6 +21,7 @@ from .views import (
     MibNodeSearchView,
     MibRepositoryView,
     MonitoringReportDataView,
+    OutboundMonitoringExportView,
     KnowledgeGraphSearchView,
     KnowledgeGraphView,
     MonitoringViewSet,
@@ -102,6 +103,11 @@ urlpatterns = [
         'monitoring/export/interfaces/',
         InterfaceMonitoringExportView.as_view(),
         name='netops-monitoring-export-interfaces',
+    ),
+    path(
+        'monitoring/export/outbound/',
+        OutboundMonitoringExportView.as_view(),
+        name='netops-monitoring-export-outbound',
     ),
     path(
         'knowledge-graph/',

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from . import export_ops
 
-REPORT_TYPES = ('devices', 'interfaces')
+REPORT_TYPES = ('devices', 'interfaces', 'outbound')
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 200
 
@@ -25,7 +25,21 @@ _INTERFACE_FIELDS = (
     'out_discards', 'total_errors', 'health_status', 'alert_level', 'advice',
     'sample_quality', 'sample_time',
 )
-_OPTION_KEYS = ('vendors', 'sites', 'roles')
+_OUTBOUND_FIELDS = (
+    'id', 'name', 'target_type', 'target', 'isp', 'is_active', 'active_str',
+    'latency_ms', 'packet_loss', 'health_grade', 'status', 'sample_quality',
+    'sample_time', 'error_type', 'recent_sample_count',
+)
+_OPTION_KEYS = {
+    'devices': ('vendors', 'sites', 'roles'),
+    'interfaces': ('vendors', 'sites', 'roles'),
+    'outbound': ('isps', 'target_types'),
+}
+_FIELDS = {
+    'devices': _DEVICE_FIELDS,
+    'interfaces': _INTERFACE_FIELDS,
+    'outbound': _OUTBOUND_FIELDS,
+}
 
 
 def _service():
@@ -72,13 +86,14 @@ def _pick(row, fields):
     return {key: row.get(key) for key in fields if key in row}
 
 
-def _options(data):
+def _options(data, report_type):
+    keys = _OPTION_KEYS[report_type]
     raw = data.get('options')
     if not isinstance(raw, dict):
-        return {key: [] for key in _OPTION_KEYS}
+        return {key: [] for key in keys}
     return {
         key: [str(value) for value in raw.get(key) or []]
-        for key in _OPTION_KEYS
+        for key in keys
     }
 
 
@@ -90,27 +105,27 @@ def _summary(data):
 def preview(report_type, params=None, conn=None):
     """返回报表 KPI、筛选选项与当前页明细。"""
     if report_type not in REPORT_TYPES:
-        raise ValueError('report_type 必须是 devices 或 interfaces。')
+        raise ValueError('report_type 必须是 devices、interfaces 或 outbound。')
     params = _params(params)
     page, page_size = _page_params(params)
     filters = export_ops.build_filters(report_type, params)
     service = _service()
-    fetcher = (
-        service.fetch_devices_report_data
-        if report_type == 'devices'
-        else service.fetch_interfaces_report_data
-    )
+    fetcher = {
+        'devices': service.fetch_devices_report_data,
+        'interfaces': service.fetch_interfaces_report_data,
+        'outbound': service.fetch_outbound_report_data,
+    }[report_type]
     data = fetcher(conn=conn, filters=filters) or {}
     items = data.get('items')
     if not isinstance(items, list):
         items = []
     total = len(items)
     start = (page - 1) * page_size
-    fields = _DEVICE_FIELDS if report_type == 'devices' else _INTERFACE_FIELDS
+    fields = _FIELDS[report_type]
     return {
         'report_type': report_type,
         'summary': _summary(data),
-        'options': _options(data),
+        'options': _options(data, report_type),
         'items': [_pick(item, fields) for item in items[start:start + page_size]],
         'total': total,
         'page': page,

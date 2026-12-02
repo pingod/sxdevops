@@ -10,32 +10,35 @@
       <el-radio-group v-model="reportType" size="small">
         <el-radio-button value="devices">设备资源</el-radio-button>
         <el-radio-button value="interfaces">接口流量</el-radio-button>
+        <el-radio-button value="outbound">出向探测</el-radio-button>
       </el-radio-group>
       <el-input
         v-model="keyword"
         clearable
         size="small"
-        placeholder="设备 / IP / 平台 / 接口"
+        :placeholder="keywordPlaceholder"
         style="width: 220px"
         @keyup.enter="reload"
         @clear="reload"
       />
-      <el-select v-model="vendor" clearable filterable size="small" placeholder="厂商" style="width: 130px" @change="reload">
-        <el-option v-for="item in options.vendors" :key="item" :label="item" :value="item" />
-      </el-select>
-      <el-select v-model="site" clearable filterable size="small" placeholder="站点" style="width: 130px" @change="reload">
-        <el-option v-for="item in options.sites" :key="item" :label="item" :value="item" />
-      </el-select>
-      <el-select v-model="role" clearable filterable size="small" placeholder="角色" style="width: 120px" @change="reload">
-        <el-option v-for="item in options.roles" :key="item" :label="item" :value="item" />
-      </el-select>
-      <el-select v-model="status" clearable size="small" placeholder="状态" style="width: 120px" @change="reload">
-        <el-option v-for="item in statusOptions" :key="item.value" :label="item.label" :value="item.value" />
-      </el-select>
+      <template v-if="reportType !== 'outbound'">
+        <el-select v-model="vendor" clearable filterable size="small" placeholder="厂商" style="width: 130px" @change="reload">
+          <el-option v-for="item in options.vendors || []" :key="item" :label="item" :value="item" />
+        </el-select>
+        <el-select v-model="site" clearable filterable size="small" placeholder="站点" style="width: 130px" @change="reload">
+          <el-option v-for="item in options.sites || []" :key="item" :label="item" :value="item" />
+        </el-select>
+        <el-select v-model="role" clearable filterable size="small" placeholder="角色" style="width: 120px" @change="reload">
+          <el-option v-for="item in options.roles || []" :key="item" :label="item" :value="item" />
+        </el-select>
+        <el-select v-model="status" clearable size="small" placeholder="状态" style="width: 120px" @change="reload">
+          <el-option v-for="item in statusOptions" :key="item.value" :label="item.label" :value="item.value" />
+        </el-select>
+      </template>
       <template v-if="reportType === 'devices'">
         <el-checkbox v-model="highLoadOnly" size="small" @change="reload">仅高负荷</el-checkbox>
       </template>
-      <template v-else>
+      <template v-else-if="reportType === 'interfaces'">
         <el-input-number
           v-model="minUtil"
           :min="0"
@@ -48,6 +51,14 @@
           @change="reload"
         />
         <el-checkbox v-model="hasErrors" size="small" @change="reload">仅有错包</el-checkbox>
+      </template>
+      <template v-else>
+        <el-select v-model="isp" clearable filterable size="small" placeholder="ISP / 分组" style="width: 150px" @change="reload">
+          <el-option v-for="item in options.isps || []" :key="item" :label="item" :value="item" />
+        </el-select>
+        <el-select v-model="targetType" clearable size="small" placeholder="探测类型" style="width: 120px" @change="reload">
+          <el-option v-for="item in options.target_types || []" :key="item" :label="item" :value="item" />
+        </el-select>
       </template>
       <el-button size="small" @click="reload">查询</el-button>
     </div>
@@ -87,7 +98,7 @@
           <template #default="{ row }">{{ formatTime(row.sample_time) }}</template>
         </el-table-column>
       </template>
-      <template v-else>
+      <template v-else-if="reportType === 'interfaces'">
         <el-table-column prop="hostname" label="设备" min-width="140" show-overflow-tooltip />
         <el-table-column prop="interface_name" label="接口" min-width="130" show-overflow-tooltip />
         <el-table-column prop="ip_address" label="管理 IP" width="120" />
@@ -118,6 +129,33 @@
           <template #default="{ row }">{{ formatTime(row.sample_time) }}</template>
         </el-table-column>
       </template>
+      <template v-else>
+        <el-table-column prop="name" label="探测目标" min-width="170" show-overflow-tooltip />
+        <el-table-column prop="target_type" label="类型" width="90" />
+        <el-table-column prop="target" label="地址" min-width="150" show-overflow-tooltip />
+        <el-table-column prop="isp" label="ISP / 分组" width="120" />
+        <el-table-column label="启用" width="80">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.is_active ? 'success' : 'info'">
+              {{ row.is_active ? '启用' : '禁用' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="延迟" width="100">
+          <template #default="{ row }">{{ formatLatency(row.latency_ms) }}</template>
+        </el-table-column>
+        <el-table-column label="丢包" width="90">
+          <template #default="{ row }">{{ formatPercent(row.packet_loss) }}</template>
+        </el-table-column>
+        <el-table-column label="健康" width="100">
+          <template #default="{ row }">
+            <el-tag size="small" :type="riskTagType(row.status)">{{ row.health_grade || row.status || '-' }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="采样时间" width="160">
+          <template #default="{ row }">{{ formatTime(row.sample_time) }}</template>
+        </el-table-column>
+      </template>
       <template #empty>
         <el-empty description="当前筛选条件下没有数据" :image-size="60" />
       </template>
@@ -127,7 +165,8 @@
       <span class="report-generated">
         <template v-if="data.generated_at">数据生成于 {{ data.generated_at }}</template>
         <template v-else>尚未加载报表数据</template>
-        · 指标来自 VictoriaMetrics，无样本时留空
+        · <template v-if="reportType === 'outbound'">探测结果来自最近采样，无结果时留空</template>
+        <template v-else>指标来自 VictoriaMetrics，无样本时留空</template>
       </span>
       <el-pagination
         :total="data.total"
@@ -172,6 +211,8 @@ const vendor = ref('')
 const site = ref('')
 const role = ref('')
 const status = ref('')
+const isp = ref('')
+const targetType = ref('')
 const highLoadOnly = ref(false)
 const minUtil = ref(null)
 const hasErrors = ref(false)
@@ -182,13 +223,19 @@ const exporting = ref('')
 
 const data = reactive({
   summary: {},
-  options: { vendors: [], sites: [], roles: [] },
+  options: {},
   items: [],
   total: 0,
   generated_at: '',
 })
 
-const options = computed(() => data.options || { vendors: [], sites: [], roles: [] })
+const options = computed(() => data.options || {})
+
+const keywordPlaceholder = computed(() => {
+  if (reportType.value === 'outbound') return '探测名称 / 地址 / ISP'
+  if (reportType.value === 'interfaces') return '设备 / IP / 接口'
+  return '设备 / IP / 平台'
+})
 
 const statusOptions = computed(() => (
   reportType.value === 'devices'
@@ -216,6 +263,16 @@ const summaryCards = computed(() => {
       { label: '平均内存', value: formatPercent(summary.avg_mem) },
     ]
   }
+  if (reportType.value === 'outbound') {
+    return [
+      { label: '探测目标', value: summary.total_probes ?? 0 },
+      { label: '启用', value: summary.active_probes ?? 0 },
+      { label: '平均延迟', value: formatLatency(summary.avg_latency_ms) },
+      { label: '平均丢包', value: formatPercent(summary.avg_packet_loss) },
+      { label: '无采样', value: summary.no_data_probes ?? 0 },
+      { label: '失败/过期', value: (summary.failed_probes ?? 0) + (summary.stale_probes ?? 0) },
+    ]
+  }
   return [
     { label: '接口总数', value: summary.total_interfaces ?? 0 },
     { label: 'UP', value: summary.up_interfaces ?? 0 },
@@ -235,6 +292,8 @@ watch(() => props.modelValue, (value) => {
 
 watch(reportType, () => {
   status.value = ''
+  isp.value = ''
+  targetType.value = ''
   highLoadOnly.value = false
   minUtil.value = null
   hasErrors.value = false
@@ -246,6 +305,13 @@ function formatPercent(value) {
   const number = Number(value)
   if (!Number.isFinite(number)) return '-'
   return `${number.toFixed(1)}%`
+}
+
+function formatLatency(value) {
+  if (value === null || value === undefined || value === '') return '-'
+  const number = Number(value)
+  if (!Number.isFinite(number)) return '-'
+  return `${number.toFixed(1)} ms`
 }
 
 function formatTime(value) {
@@ -268,6 +334,9 @@ function riskTagType(level) {
     NOTICE: 'info',
     WARNING: 'warning',
     CRITICAL: 'danger',
+    DEGRADED: 'danger',
+    STALE: 'warning',
+    DISABLED: 'info',
     NO_DATA: 'info',
   }[level] || 'info'
 }
@@ -280,6 +349,11 @@ function queryParams(includePaging = true) {
   }
   const text = keyword.value.trim()
   if (text) params.keyword = text
+  if (reportType.value === 'outbound') {
+    if (isp.value) params.isp = isp.value
+    if (targetType.value) params.target_type = targetType.value
+    return params
+  }
   if (vendor.value) params.vendor = vendor.value
   if (site.value) params.site = site.value
   if (role.value) params.role = role.value
@@ -298,7 +372,7 @@ async function load() {
   try {
     const result = await getMonitoringReportData(queryParams())
     data.summary = result?.summary || {}
-    data.options = result?.options || { vendors: [], sites: [], roles: [] }
+    data.options = result?.options || {}
     data.items = Array.isArray(result?.items) ? result.items : []
     data.total = Number(result?.total || 0)
     data.generated_at = result?.generated_at || ''

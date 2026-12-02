@@ -14,6 +14,7 @@ from netops.monitoring import views as monitoring_views
 from netops.monitoring.views import (
     DeviceMonitoringExportView,
     InterfaceMonitoringExportView,
+    OutboundMonitoringExportView,
 )
 
 
@@ -35,6 +36,12 @@ class _FakeService:
 
     def generate_interfaces_report(self, *, conn=None, format_type='xlsx', filters=None):
         self.calls.append(('interfaces', conn, format_type, filters))
+        if self.error:
+            raise self.error
+        return self.content, self.filename, self.media_type
+
+    def generate_outbound_report(self, *, conn=None, format_type='xlsx', filters=None):
+        self.calls.append(('outbound', conn, format_type, filters))
         if self.error:
             raise self.error
         return self.content, self.filename, self.media_type
@@ -146,9 +153,26 @@ class BuildFiltersTests(SimpleTestCase):
         with self.assertRaisesMessage(ValueError, 'vendor长度不能超过 64'):
             export_ops.build_filters('devices', {'vendor': 'v' * 65})
 
+    def test_outbound_filters_whitelist(self):
+        filters = export_ops.build_filters('outbound', {
+            'keyword': ' probe ',
+            'isp': 'ISP-A',
+            'target_type': 'http',
+            'vendor': 'ignored',
+        })
+        self.assertEqual(filters, {
+            'keyword': 'probe',
+            'isp': 'ISP-A',
+            'target_type': 'HTTP',
+        })
+
+    def test_outbound_rejects_unknown_target_type(self):
+        with self.assertRaisesMessage(ValueError, 'target_type 仅支持 ICMP、HTTP 或 TCP'):
+            export_ops.build_filters('outbound', {'target_type': 'DNS'})
+
     def test_rejects_unknown_report_type(self):
-        with self.assertRaisesMessage(ValueError, 'devices 或 interfaces'):
-            export_ops.build_filters('outbound', {})
+        with self.assertRaisesMessage(ValueError, 'devices、interfaces 或 outbound'):
+            export_ops.build_filters('unknown', {})
 
 
 class SafeFilenameTests(SimpleTestCase):
@@ -195,10 +219,17 @@ class ExportTests(SimpleTestCase):
         self.assertEqual(payload['media_type'], 'text/csv; charset=utf-8')
         self.assertEqual(payload['filename'], 'nexora_interfaces_20260101.csv')
 
+    def test_outbound_export_uses_outbound_generator(self):
+        fake = _FakeService(filename='nexora_outbound_20260101.xlsx')
+        payload = self._export(fake, 'outbound', {'isp': 'ISP-A'})
+        self.assertEqual(fake.calls[0][0], 'outbound')
+        self.assertEqual(fake.calls[0][3], {'isp': 'ISP-A'})
+        self.assertEqual(payload['filename'], 'nexora_outbound_20260101.xlsx')
+
     def test_rejects_unknown_report_type(self):
         with mock.patch.object(export_ops, '_service', return_value=_FakeService()):
-            with self.assertRaisesMessage(ValueError, 'devices 或 interfaces'):
-                export_ops.export('outbound', {})
+            with self.assertRaisesMessage(ValueError, 'devices、interfaces 或 outbound'):
+                export_ops.export('unknown', {})
 
     def test_empty_content_raises(self):
         fake = _FakeService(content=b'')
@@ -228,8 +259,20 @@ class MonitoringExportRouteTests(SimpleTestCase):
         match = resolve('/api/netops/monitoring/export/interfaces/')
         self.assertIs(match.func.cls, InterfaceMonitoringExportView)
 
+    def test_outbound_route_is_registered(self):
+        self.assertEqual(
+            reverse('netops-monitoring-export-outbound'),
+            '/api/netops/monitoring/export/outbound/',
+        )
+        match = resolve('/api/netops/monitoring/export/outbound/')
+        self.assertIs(match.func.cls, OutboundMonitoringExportView)
+
     def test_permissions(self):
-        for view in (DeviceMonitoringExportView, InterfaceMonitoringExportView):
+        for view in (
+            DeviceMonitoringExportView,
+            InterfaceMonitoringExportView,
+            OutboundMonitoringExportView,
+        ):
             self.assertEqual(view.required_permissions, ('netops.monitoring.view',))
             self.assertEqual(view.netops_module, 'monitoring')
 

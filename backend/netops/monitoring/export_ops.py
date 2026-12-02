@@ -1,9 +1,9 @@
-"""设备与接口监控报表导出。
+"""设备、接口与出向探测监控报表导出。
 
 报表生成复用引擎 ``monitoring_export_service``：它从网络 CMDB 读取设备与
-接口清单，再尽力合并 VictoriaMetrics 的实时资源/流量指标；取不到指标时
-仍输出清单（指标列留空），因此本模块不做在线采集，只负责参数校验、
-筛选白名单与响应元数据整理。
+接口清单，再尽力合并 VictoriaMetrics 的实时资源/流量指标；出向探测报表
+读取探测目标与最近结果。取不到指标时仍输出清单（指标列留空），因此本
+模块不做在线采集，只负责参数校验、筛选白名单与响应元数据整理。
 """
 from __future__ import annotations
 
@@ -12,12 +12,19 @@ MAX_TEXT = 64
 MAX_FILENAME = 160
 FORMATS = ('xlsx', 'csv')
 DEFAULT_FORMAT = 'xlsx'
-REPORT_TYPES = ('devices', 'interfaces')
+REPORT_TYPES = ('devices', 'interfaces', 'outbound')
+TARGET_TYPES = ('ICMP', 'HTTP', 'TCP')
 
 _DEVICE_FILTERS = ('keyword', 'vendor', 'site', 'role', 'status', 'high_load_only')
 _INTERFACE_FILTERS = (
     'keyword', 'vendor', 'site', 'role', 'status', 'min_util', 'has_errors',
 )
+_OUTBOUND_FILTERS = ('keyword', 'isp', 'target_type')
+_FILTERS = {
+    'devices': _DEVICE_FILTERS,
+    'interfaces': _INTERFACE_FILTERS,
+    'outbound': _OUTBOUND_FILTERS,
+}
 
 _BOOL_TRUE = ('true', '1', 'yes', 'on')
 _BOOL_FALSE = ('false', '0', 'no', 'off')
@@ -76,14 +83,20 @@ def _min_util(value):
     return number
 
 
+def _target_type(value):
+    text = _text(value, 'target_type', MAX_TEXT).upper()
+    if text and text not in TARGET_TYPES:
+        raise ValueError('target_type 仅支持 ICMP、HTTP 或 TCP。')
+    return text
+
+
 def build_filters(report_type, params=None):
     """按报表类型收集并校验筛选参数，未提供的筛选不传给引擎。"""
     if report_type not in REPORT_TYPES:
-        raise ValueError('report_type 仅支持 devices 或 interfaces。')
+        raise ValueError('report_type 仅支持 devices、interfaces 或 outbound。')
     params = _params(params)
     filters = {}
-    allowed = _DEVICE_FILTERS if report_type == 'devices' else _INTERFACE_FILTERS
-    for key in allowed:
+    for key in _FILTERS[report_type]:
         value = params.get(key)
         if key == 'keyword':
             text = _text(value, '关键词', MAX_KEYWORD)
@@ -97,6 +110,10 @@ def build_filters(report_type, params=None):
             number = _min_util(value)
             if number is not None:
                 filters[key] = number
+        elif key == 'target_type':
+            text = _target_type(value)
+            if text:
+                filters[key] = text
         else:
             text = _text(value, key)
             if text:
@@ -120,11 +137,11 @@ def export(report_type, params=None, conn=None):
     format_type = _format(_params(params).get('format'))
     filters = build_filters(report_type, params)
     service = _service()
-    generator = (
-        service.generate_devices_report
-        if report_type == 'devices'
-        else service.generate_interfaces_report
-    )
+    generator = {
+        'devices': service.generate_devices_report,
+        'interfaces': service.generate_interfaces_report,
+        'outbound': service.generate_outbound_report,
+    }[report_type]
     content, filename, media_type = generator(
         conn=conn, format_type=format_type, filters=filters,
     )

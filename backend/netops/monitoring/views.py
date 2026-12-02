@@ -251,6 +251,11 @@ class InterfaceMonitoringExportView(MonitoringExportView):
     export_title = '导出接口监控报表'
 
 
+class OutboundMonitoringExportView(MonitoringExportView):
+    report_type = 'outbound'
+    export_title = '导出出向探测报表'
+
+
 def _host_range_hours(request):
     try:
         value = int(request.query_params.get('range_hours') or 24)

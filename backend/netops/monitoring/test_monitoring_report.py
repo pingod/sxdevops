@@ -37,6 +37,27 @@ def _device(index):
     }
 
 
+def _outbound(index):
+    return {
+        'id': f'p{index}',
+        'name': f'Probe-{index}',
+        'target_type': 'ICMP',
+        'target': f'198.51.100.{index}',
+        'isp': 'ISP-A',
+        'is_active': True,
+        'active_str': '启用',
+        'latency_ms': 12.5,
+        'packet_loss': 0.5,
+        'health_grade': '采样成功',
+        'status': 'NORMAL',
+        'sample_quality': 'current',
+        'sample_time': '2026-12-02T00:00:00Z',
+        'error_type': None,
+        'recent_sample_count': 60,
+        'internal_secret': 'hidden',
+    }
+
+
 def _interface(index):
     return {
         'id': f'i{index}',
@@ -105,6 +126,20 @@ class _FakeService:
             'generated_at': '2026-12-02 00:00:00 UTC',
         }
 
+    def fetch_outbound_report_data(self, *, conn=None, filters=None):
+        self.calls.append(('outbound', conn, filters))
+        return {
+            'report_type': 'outbound',
+            'summary': {'total_probes': len(self.items)},
+            'options': {
+                'isps': ['ISP-A'] if self.items else [],
+                'target_types': ['ICMP', 'HTTP', 'TCP'],
+            },
+            'items': self.items,
+            'total': len(self.items),
+            'generated_at': '2026-12-02 00:00:00 UTC',
+        }
+
 
 def _preview(fake, report_type='devices', params=None):
     with mock.patch.object(report_ops, '_service', return_value=fake):
@@ -137,8 +172,30 @@ class PageParamTests(SimpleTestCase):
 class PreviewTests(SimpleTestCase):
     def test_rejects_unknown_report_type(self):
         with mock.patch.object(report_ops, '_service', return_value=_FakeService()):
-            with self.assertRaisesMessage(ValueError, 'devices 或 interfaces'):
-                report_ops.preview('outbound', {})
+            with self.assertRaisesMessage(ValueError, 'devices、interfaces 或 outbound'):
+                report_ops.preview('unknown', {})
+
+    def test_outbound_preview_fields_and_options(self):
+        fake = _FakeService([_outbound(1), _outbound(2)])
+        payload = _preview(fake, 'outbound', {
+            'keyword': 'Probe', 'isp': 'ISP-A', 'target_type': 'icmp',
+        })
+        self.assertEqual(fake.calls[0][0], 'outbound')
+        self.assertEqual(fake.calls[0][2], {
+            'keyword': 'Probe', 'isp': 'ISP-A', 'target_type': 'ICMP',
+        })
+        self.assertEqual(payload['report_type'], 'outbound')
+        self.assertEqual(payload['options'], {
+            'isps': ['ISP-A'], 'target_types': ['ICMP', 'HTTP', 'TCP'],
+        })
+        self.assertEqual(payload['items'][0]['name'], 'Probe-1')
+        self.assertNotIn('internal_secret', payload['items'][0])
+        self.assertEqual(payload['items'][0]['latency_ms'], 12.5)
+
+    def test_outbound_empty_options(self):
+        payload = _preview(_FakeService([]), 'outbound')
+        self.assertEqual(payload['total'], 0)
+        self.assertEqual(payload['options'], {'isps': [], 'target_types': ['ICMP', 'HTTP', 'TCP']})
 
     def test_devices_pagination_and_field_whitelist(self):
         items = [_device(index) for index in range(1, 61)]
@@ -235,11 +292,11 @@ class ReportDataViewTests(SimpleTestCase):
     def test_unknown_report_type_raises(self):
         with mock.patch.object(
             monitoring_views.report_ops, 'preview',
-            side_effect=ValueError('report_type 必须是 devices 或 interfaces。'),
+            side_effect=ValueError('report_type 必须是 devices、interfaces 或 outbound。'),
         ), mock.patch.object(monitoring_views, 'engine_connection') as connection:
             connection.return_value.__enter__.return_value = object()
-            with self.assertRaisesMessage(ValidationError, 'devices 或 interfaces'):
-                MonitoringReportDataView().get(_request({'report_type': 'outbound'}))
+            with self.assertRaisesMessage(ValidationError, 'devices、interfaces 或 outbound'):
+                MonitoringReportDataView().get(_request({'report_type': 'unknown'}))
 
     def test_get_returns_payload(self):
         payload = {

@@ -51,6 +51,8 @@
                 <el-dropdown-item command="devices:csv">设备资源报表（CSV）</el-dropdown-item>
                 <el-dropdown-item command="interfaces:xlsx">接口流量报表（Excel）</el-dropdown-item>
                 <el-dropdown-item command="interfaces:csv">接口流量报表（CSV）</el-dropdown-item>
+                <el-dropdown-item command="outbound:xlsx">出向探测报表（Excel）</el-dropdown-item>
+                <el-dropdown-item command="outbound:csv">出向探测报表（CSV）</el-dropdown-item>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
