@@ -1034,7 +1034,30 @@ class WanLinkViewSet(NetopsServiceViewSet):
         'probe_binding': 'netops.wan.view',
         'alert_events': 'netops.wan.view',
         'alert_workflow': 'netops.wan.view',
+        'options': 'netops.wan.view',
+        'cockpit': 'netops.wan.view',
     }
+
+    @action(detail=False, methods=['get'])
+    def options(self, request):
+        params = request.query_params
+
+        def _call():
+            from netops.engine.services.wan_link_service import list_wan_link_options
+
+            return list_wan_link_options(
+                site_id=str(params.get('site_id') or ''),
+                device_id=str(params.get('device_id') or ''),
+                tenant_id='',
+            )
+
+        return Response(_run(_call))
+
+    @action(detail=False, methods=['get'])
+    def cockpit(self, request):
+        from netops.engine.services import wan_p2_service
+
+        return Response(_run(wan_p2_service.get_wan_cockpit, tenant_id=''))
 
     def list(self, request):
         page, page_size = _page_params(request)
@@ -1327,6 +1350,63 @@ class WanLinkViewSet(NetopsServiceViewSet):
             resource_id=event_id,
             resource_name=str(result.get('title') or ''),
             metadata={'status': result.get('status')},
+        )
+        return Response(result)
+
+
+class WanCorrelationViewSet(NetopsServiceViewSet):
+    """WAN 根因关联事件：列表、详情与重算。"""
+
+    netops_module = 'monitoring'
+    required_permissions = ('netops.wan.view',)
+    rbac_permissions = {
+        'list': 'netops.wan.view',
+        'retrieve': 'netops.wan.view',
+        'recompute': 'netops.wan.view',
+    }
+
+    def list(self, request):
+        page, page_size = _page_params(request)
+        params = request.query_params
+        from netops.engine.services import wan_p2_service
+
+        payload = _run(
+            wan_p2_service.list_wan_correlation_events,
+            page=page,
+            page_size=page_size,
+            status=str(params.get('status') or ''),
+            code=str(params.get('code') or ''),
+            severity=str(params.get('severity') or ''),
+            site_id=str(params.get('site_id') or ''),
+            provider=str(params.get('provider') or ''),
+            keyword=str(params.get('keyword') or ''),
+            start_at=str(params.get('start_at') or ''),
+            end_at=str(params.get('end_at') or ''),
+            tenant_id='',
+        )
+        return Response(payload)
+
+    def retrieve(self, request, pk=None):
+        from netops.engine.services import wan_p2_service
+
+        payload = _run(wan_p2_service.get_wan_correlation_event, pk, tenant_id='')
+        if payload is None:
+            raise NotFound('WAN 关联事件不存在')
+        return Response(payload)
+
+    @action(detail=False, methods=['post'])
+    def recompute(self, request):
+        _require_permission(request, 'netops.wan.manage', '没有重算 WAN 关联事件的权限。')
+        from netops.engine.services import wan_p2_service
+
+        result = _run(wan_p2_service.recompute_wan_correlations)
+        mirror_event(
+            request,
+            action='netops.wan.correlation.recompute',
+            title='重算 WAN 关联事件',
+            summary=str(result.get('evaluated') if isinstance(result, dict) else ''),
+            resource_type='netops.wan.correlation',
+            metadata={'result': result if isinstance(result, dict) else None},
         )
         return Response(result)
 

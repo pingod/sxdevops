@@ -26,7 +26,7 @@ class MonitoringRouteTests(SimpleTestCase):
         prefixes = {prefix for prefix, _viewset, _basename in router.registry}
         self.assertEqual(prefixes, {
             'monitoring', 'alerts', 'incidents', 'topology', 'wan-links', 'capacity',
-            'telemetry', 'alert-config', 'notification-channels',
+            'telemetry', 'alert-config', 'notification-channels', 'wan-correlations',
         })
 
 

@@ -26,6 +26,7 @@ from .views import (
     KnowledgeGraphView,
     MonitoringViewSet,
     TopologyViewSet,
+    WanCorrelationViewSet,
     WanLinkViewSet,
 )
 
@@ -35,6 +36,10 @@ router.register('alerts', AlertViewSet, basename='netops-alert')
 router.register('incidents', IncidentViewSet, basename='netops-incident')
 router.register('topology', TopologyViewSet, basename='netops-topology')
 router.register('wan-links', WanLinkViewSet, basename='netops-wan-link')
+router.register(
+    'wan-correlations', WanCorrelationViewSet,
+    basename='netops-wan-correlation',
+)
 router.register('capacity', CapacityViewSet, basename='netops-capacity')
 router.register('telemetry', TelemetryViewSet, basename='netops-telemetry')
 router.register('alert-config', AlertConfigViewSet, basename='netops-alert-config')

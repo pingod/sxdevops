@@ -26,6 +26,10 @@
         <div class="stat-value">{{ summary.max_util_pct == null ? '-' : Number(summary.max_util_pct).toFixed(1) + '%' }}</div>
         <div class="stat-label">最高利用率</div>
       </div>
+      <div class="audit-card audit-card--inline">
+        <div class="stat-value">{{ (cockpit.active_events || []).length }}</div>
+        <div class="stat-label">关联事件</div>
+      </div>
     </div>
 
     <div class="workbench-card release-content-card">
@@ -335,6 +339,87 @@
             </template>
           </el-table>
         </el-tab-pane>
+
+        <el-tab-pane label="关联分析" name="correlations">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-select v-model="correlationFilters.status" clearable placeholder="事件状态" style="width: 130px">
+                <el-option label="未关闭" value="open" />
+                <el-option label="已确认" value="acknowledged" />
+                <el-option label="已恢复" value="resolved" />
+              </el-select>
+              <el-select v-model="correlationFilters.severity" clearable placeholder="级别" style="width: 120px">
+                <el-option label="严重" value="critical" />
+                <el-option label="重要" value="major" />
+                <el-option label="警告" value="warning" />
+                <el-option label="提示" value="info" />
+              </el-select>
+              <el-input
+                v-model="correlationFilters.keyword"
+                clearable
+                placeholder="搜索事件 / 链路"
+                style="width: 200px"
+                @keyup.enter="applyCorrelationFilters"
+              />
+              <el-button type="primary" @click="applyCorrelationFilters">查询</el-button>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button
+                v-if="canManage"
+                :loading="correlationRecomputing"
+                @click="recomputeCorrelations"
+              >
+                重新计算
+              </el-button>
+            </div>
+          </div>
+
+          <el-table v-loading="correlationsLoading" :data="correlationItems" stripe @row-click="openCorrelation">
+            <el-table-column label="级别" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="severityTagType(row.severity)">{{ severityLabel(row.severity) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="事件" min-width="260">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.title || row.root_cause_code || '-' }}</span>
+                  <span class="netops-device-sub">{{ row.summary || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="root_cause_code" label="根因码" width="150" />
+            <el-table-column label="链路" min-width="150">
+              <template #default="{ row }">{{ row.link_name || row.site_name || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="置信度" width="90">
+              <template #default="{ row }">{{ row.confidence == null ? '-' : Number(row.confidence).toFixed(2) }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="correlationStatusTag(row.status)">{{ correlationStatusLabel(row.status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="开始" width="170">
+              <template #default="{ row }">{{ formatTime(row.starts_at) }}</template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无 WAN 关联事件" :image-size="80" />
+            </template>
+          </el-table>
+
+          <div class="netops-pagination">
+            <el-pagination
+              v-model:current-page="correlationPage"
+              v-model:page-size="correlationPageSize"
+              :total="correlationTotal"
+              :page-sizes="[10, 20, 50, 100]"
+              layout="total, sizes, prev, pager, next"
+              @current-change="loadCorrelations"
+              @size-change="applyCorrelationFilters"
+            />
+          </div>
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -383,6 +468,40 @@
             </el-table-column>
             <template #empty>
               <el-empty description="暂无告警事件" :image-size="60" />
+            </template>
+          </el-table>
+        </template>
+      </div>
+    </el-drawer>
+
+    <el-drawer v-model="correlationVisible" :title="`关联事件 · ${activeCorrelation?.title || ''}`" size="52%">
+      <div v-loading="correlationDetailLoading">
+        <template v-if="activeCorrelation">
+          <el-descriptions :column="2" border size="small">
+            <el-descriptions-item label="根因码">{{ activeCorrelation.root_cause_code || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="级别">{{ severityLabel(activeCorrelation.severity) }}</el-descriptions-item>
+            <el-descriptions-item label="状态">{{ correlationStatusLabel(activeCorrelation.status) }}</el-descriptions-item>
+            <el-descriptions-item label="置信度">
+              {{ activeCorrelation.confidence == null ? '-' : Number(activeCorrelation.confidence).toFixed(2) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="规则版本">{{ activeCorrelation.rule_version || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="最近发生">{{ formatTime(activeCorrelation.last_seen_at) }}</el-descriptions-item>
+            <el-descriptions-item label="摘要" :span="2">{{ activeCorrelation.summary || '-' }}</el-descriptions-item>
+          </el-descriptions>
+
+          <h4 class="netops-drawer-title">证据</h4>
+          <el-table :data="activeCorrelation.evidence || []" size="small" stripe max-height="320">
+            <el-table-column prop="source_type" label="来源" width="160" />
+            <el-table-column prop="source_id" label="对象" width="150" />
+            <el-table-column prop="metric" label="指标" width="150" />
+            <el-table-column label="数值" width="110">
+              <template #default="{ row }">{{ row.metric_value == null ? '-' : row.metric_value }}</template>
+            </el-table-column>
+            <el-table-column label="观测时间" width="170">
+              <template #default="{ row }">{{ formatTime(row.observed_at) }}</template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无证据" :image-size="60" />
             </template>
           </el-table>
         </template>
@@ -488,13 +607,17 @@ import echarts from '@/lib/echarts'
 import {
   deleteWanMaintenanceWindow,
   deleteWanProbeBinding,
+  getWanCockpit,
+  getWanCorrelation,
   getWanLinkHistory,
   listWanAlertEvents,
   listWanCapacityRecommendations,
+  listWanCorrelations,
   listWanLinks,
   listWanMaintenanceWindows,
   listWanProbeBindings,
   listWanProbeTargets,
+  recomputeWanCorrelations,
   refreshWanCapacityRecommendations,
   saveWanMaintenanceWindow,
   saveWanProbeBinding,
@@ -557,6 +680,19 @@ const windowForm = reactive({
   timezone: 'Asia/Shanghai',
   reason: '',
 })
+
+const cockpit = ref({})
+
+const correlationItems = ref([])
+const correlationsLoading = ref(false)
+const correlationTotal = ref(0)
+const correlationPage = ref(1)
+const correlationPageSize = ref(20)
+const correlationFilters = ref({ status: '', severity: '', keyword: '' })
+const correlationRecomputing = ref(false)
+const correlationVisible = ref(false)
+const correlationDetailLoading = ref(false)
+const activeCorrelation = ref(null)
 
 const detailVisible = ref(false)
 const detailLoading = ref(false)
@@ -1062,12 +1198,89 @@ async function removeBinding(row) {
   }
 }
 
+function correlationStatusTag(status) {
+  return {
+    open: 'danger',
+    acknowledged: 'warning',
+    resolved: 'success',
+  }[status] || 'info'
+}
+
+function correlationStatusLabel(status) {
+  return {
+    open: '未关闭',
+    acknowledged: '已确认',
+    resolved: '已恢复',
+  }[status] || status || '-'
+}
+
+async function loadCockpit() {
+  try {
+    cockpit.value = (await getWanCockpit()) || {}
+  } catch {
+    cockpit.value = {}
+  }
+}
+
+async function loadCorrelations() {
+  correlationsLoading.value = true
+  try {
+    const params = {
+      page: correlationPage.value,
+      page_size: correlationPageSize.value,
+    }
+    if (correlationFilters.value.status) params.status = correlationFilters.value.status
+    if (correlationFilters.value.severity) params.severity = correlationFilters.value.severity
+    if (correlationFilters.value.keyword) params.keyword = correlationFilters.value.keyword.trim()
+    const data = await listWanCorrelations(params)
+    correlationItems.value = data?.items || []
+    correlationTotal.value = data?.total || 0
+  } catch (error) {
+    ElMessage.error(errorText(error, '加载 WAN 关联事件失败'))
+  } finally {
+    correlationsLoading.value = false
+  }
+}
+
+function applyCorrelationFilters() {
+  correlationPage.value = 1
+  loadCorrelations()
+}
+
+async function recomputeCorrelations() {
+  correlationRecomputing.value = true
+  try {
+    const result = await recomputeWanCorrelations()
+    ElMessage.success(`关联分析已重算，评估 ${result?.evaluated ?? 0} 条链路`)
+    await Promise.all([loadCorrelations(), loadCockpit()])
+  } catch (error) {
+    ElMessage.error(errorText(error, '重算 WAN 关联事件失败'))
+  } finally {
+    correlationRecomputing.value = false
+  }
+}
+
+async function openCorrelation(row) {
+  correlationVisible.value = true
+  activeCorrelation.value = row
+  correlationDetailLoading.value = true
+  try {
+    const data = await getWanCorrelation(row.id)
+    if (data) activeCorrelation.value = data
+  } catch (error) {
+    ElMessage.error(errorText(error, '加载关联事件详情失败'))
+  } finally {
+    correlationDetailLoading.value = false
+  }
+}
+
 function refreshActive() {
   if (activeTab.value === 'links') load()
   else if (activeTab.value === 'windows') loadWindows()
   else if (activeTab.value === 'capacity') loadCapacity()
   else if (activeTab.value === 'alerts') loadAlerts()
   else if (activeTab.value === 'bindings') loadBindings()
+  else if (activeTab.value === 'correlations') loadCorrelations()
 }
 
 watch(activeTab, (tab) => {
@@ -1075,10 +1288,12 @@ watch(activeTab, (tab) => {
   if (tab === 'capacity') loadCapacity()
   if (tab === 'alerts') loadAlerts()
   if (tab === 'bindings') loadBindings()
+  if (tab === 'correlations') loadCorrelations()
 })
 
 onMounted(() => {
   load()
+  loadCockpit()
   window.addEventListener('resize', handleResize)
 })
 

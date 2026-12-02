@@ -300,6 +300,11 @@ export const updateWanProbeBinding = (id, data) => request.put(`/netops/wan-link
 export const deleteWanProbeBinding = (id) => request.delete(`/netops/wan-links/probe-bindings/${id}/`)
 export const listWanAlertEvents = (params = {}) => request.get('/netops/wan-links/alerts/', { params })
 export const updateWanAlertWorkflow = (id, data) => request.post(`/netops/wan-links/alerts/${id}/workflow/`, data)
+export const getWanLinkOptions = (params = {}) => request.get('/netops/wan-links/options/', { params })
+export const getWanCockpit = () => request.get('/netops/wan-links/cockpit/')
+export const listWanCorrelations = (params = {}) => request.get('/netops/wan-correlations/', { params })
+export const getWanCorrelation = (id) => request.get(`/netops/wan-correlations/${id}/`)
+export const recomputeWanCorrelations = () => request.post('/netops/wan-correlations/recompute/')
 
 export const getCapacityOverview = () => request.get('/netops/capacity/')
 export const getCapacityForecast = () => request.get('/netops/capacity/forecast/')
