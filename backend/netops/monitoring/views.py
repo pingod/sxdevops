@@ -15,6 +15,7 @@ from netops.core.db import engine_connection
 from netops.core.views import NetopsAPIView, NetopsServiceViewSet, translate_engine_exception
 
 from . import (
+    alert_analysis,
     alert_service,
     capacity_service,
     collection_diagnostics_ops,
@@ -530,6 +531,12 @@ class AlertViewSet(NetopsServiceViewSet):
         'resolve': 'netops.alert.operate',
         'batch_acknowledge': 'netops.alert.operate',
         'batch_assign': 'netops.alert.operate',
+        'correlations': 'netops.alert.view',
+        'deliveries': 'netops.alert.view',
+        'storms': 'netops.alert.view',
+        'analyze_batch': 'netops.alert.view',
+        'health_evaluate': 'netops.alert.view',
+        'dry_run': 'netops.alert.view',
     }
 
     def list(self, request):
@@ -673,6 +680,59 @@ class AlertViewSet(NetopsServiceViewSet):
                 'skipped_count': payload['skipped_count'],
             },
         )
+        return Response(payload)
+
+
+    @action(detail=True, methods=['get'])
+    def correlations(self, request, pk=None):
+        limit = request.query_params.get('limit')
+        with engine_connection() as conn:
+            alert = _run(alert_service.get_alert, conn, pk)
+            items = _run(alert_analysis.list_correlations, conn, pk, limit)
+        return Response({
+            'alert_id': pk,
+            'alert_title': alert.get('title') or '',
+            'items': items,
+            'total': len(items),
+        })
+
+    @action(detail=True, methods=['get'])
+    def deliveries(self, request, pk=None):
+        limit = request.query_params.get('limit')
+        with engine_connection() as conn:
+            _run(alert_service.get_alert, conn, pk)
+            items, summary = _run(alert_analysis.list_deliveries, conn, pk, limit)
+        return Response({
+            'alert_id': pk,
+            'items': items,
+            'summary': summary,
+            'total': len(items),
+        })
+
+    @action(detail=False, methods=['get'])
+    def storms(self, request):
+        with engine_connection() as conn:
+            items = _run(
+                alert_analysis.list_storms,
+                conn,
+                request.query_params.get('status'),
+                request.query_params.get('limit'),
+            )
+        return Response({'items': items, 'total': len(items)})
+
+    @action(detail=False, methods=['post'], url_path='analyze-batch')
+    def analyze_batch(self, request):
+        payload = _run(alert_analysis.analyze_batch, request.data or {})
+        return Response(payload)
+
+    @action(detail=False, methods=['post'], url_path='health-evaluate')
+    def health_evaluate(self, request):
+        payload = _run(alert_analysis.evaluate_health, request.data or {})
+        return Response(payload)
+
+    @action(detail=False, methods=['post'], url_path='dry-run')
+    def dry_run(self, request):
+        payload = _run(alert_analysis.dry_run, request.data or {})
         return Response(payload)
 
 

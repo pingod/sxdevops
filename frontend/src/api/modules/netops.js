@@ -231,6 +231,12 @@ export const assignAlert = (id, data = {}) => request.post(`/netops/alerts/${id}
 export const resolveAlert = (id, data = {}) => request.post(`/netops/alerts/${id}/resolve/`, data)
 export const batchAcknowledgeAlerts = (data = {}) => request.post('/netops/alerts/batch-acknowledge/', data)
 export const batchAssignAlerts = (data = {}) => request.post('/netops/alerts/batch-assign/', data)
+export const getAlertCorrelations = (id, params = {}) => request.get(`/netops/alerts/${id}/correlations/`, { params })
+export const getAlertDeliveries = (id, params = {}) => request.get(`/netops/alerts/${id}/deliveries/`, { params })
+export const listAlertStorms = (params = {}) => request.get('/netops/alerts/storms/', { params })
+export const analyzeAlertBatch = (data = {}) => request.post('/netops/alerts/analyze-batch/', data)
+export const evaluateAlertHealth = (data = {}) => request.post('/netops/alerts/health-evaluate/', data)
+export const dryRunAlertLifecycle = (data = {}) => request.post('/netops/alerts/dry-run/', data)
 
 export const listIncidents = (params = {}) => request.get('/netops/incidents/', { params })
 export const getIncident = (id) => request.get(`/netops/incidents/${id}/`)

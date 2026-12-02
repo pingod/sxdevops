@@ -29,6 +29,8 @@
     </div>
 
     <div class="workbench-card release-content-card">
+      <el-tabs v-model="activeTab" class="netops-alert-tabs" @tab-change="onTabChange">
+        <el-tab-pane label="告警列表" name="list">
       <div class="section-toolbar">
         <div class="toolbar-head">
           <span class="toolbar-title">告警列表</span>
@@ -163,6 +165,127 @@
           @size-change="applyFilters"
         />
       </div>
+        </el-tab-pane>
+
+        <el-tab-pane label="关联分析" name="analysis">
+          <div class="section-toolbar">
+            <div class="toolbar-head">
+              <span class="toolbar-title">关联分析与风暴</span>
+              <span class="toolbar-desc">只读计算：按关联键聚类、依赖抑制、风暴判定与 RCA 候选，不修改告警状态。</span>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button :loading="analysisLoading" @click="loadAnalysis">
+                <el-icon><RefreshRight /></el-icon>
+                刷新
+              </el-button>
+            </div>
+          </div>
+
+          <div v-if="analysisError" class="analysis-error">{{ analysisError }}</div>
+
+          <div class="analysis-grid" v-loading="analysisLoading">
+            <div class="analysis-card">
+              <div class="analysis-card-head">
+                <span>风暴判定</span>
+                <el-tag size="small" :type="analysis.storm?.is_storm ? 'danger' : 'success'">
+                  {{ analysis.storm?.is_storm ? '检测到风暴' : '未触发' }}
+                </el-tag>
+              </div>
+              <div class="analysis-metrics">
+                <div><b>{{ analysis.storm?.alert_count ?? 0 }}</b><span>告警数</span></div>
+                <div><b>{{ analysis.storm?.site_count ?? 0 }}</b><span>站点数</span></div>
+                <div><b>{{ analysis.storm?.type_count ?? 0 }}</b><span>类型数</span></div>
+              </div>
+              <div class="analysis-sub">
+                <span v-if="analysis.storm?.top_sites?.length">
+                  高发站点：{{ analysis.storm.top_sites.map((item) => `${item.site_id}(${item.count})`).join('、') }}
+                </span>
+                <span v-else>当前时间窗内无聚合告警</span>
+              </div>
+            </div>
+
+            <div class="analysis-card">
+              <div class="analysis-card-head">
+                <span>依赖抑制</span>
+                <el-tag size="small" type="info">{{ suppressedAlerts.length }} 条</el-tag>
+              </div>
+              <el-empty v-if="!suppressedAlerts.length" description="无被抑制告警" :image-size="60" />
+              <ul v-else class="analysis-list">
+                <li v-for="item in suppressedAlerts" :key="item.id">
+                  <span class="analysis-list-title">{{ item.title || item.id }}</span>
+                  <span class="analysis-list-sub">
+                    上游 {{ item.root_alert_id }} · {{ item.suppression_type_label }}
+                  </span>
+                </li>
+              </ul>
+            </div>
+          </div>
+
+          <h4 class="netops-drawer-title">关联关系</h4>
+          <el-table :data="analysis.correlations || []" stripe size="small">
+            <el-table-column prop="alert_id" label="告警" min-width="160" />
+            <el-table-column prop="root_alert_id" label="根告警" min-width="160" />
+            <el-table-column label="类型" width="130">
+              <template #default="{ row }">
+                <el-tag size="small" type="primary">{{ row.correlation_label }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="置信度" width="100">
+              <template #default="{ row }">{{ (row.confidence * 100).toFixed(0) }}%</template>
+            </el-table-column>
+            <el-table-column label="证据" min-width="240">
+              <template #default="{ row }">{{ (row.evidence || []).join(' / ') }}</template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="当前时间窗内没有关联告警" :image-size="70" />
+            </template>
+          </el-table>
+
+          <h4 class="netops-drawer-title">RCA 候选</h4>
+          <el-table :data="analysis.rca_candidates || []" stripe size="small">
+            <el-table-column prop="alert_id" label="告警" min-width="180" />
+            <el-table-column label="置信度" width="110">
+              <template #default="{ row }">{{ (row.confidence * 100).toFixed(1) }}%</template>
+            </el-table-column>
+            <el-table-column label="证据" min-width="240">
+              <template #default="{ row }">{{ (row.evidence || []).join(' / ') }}</template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="没有 RCA 候选" :image-size="70" />
+            </template>
+          </el-table>
+
+          <h4 class="netops-drawer-title">告警风暴快照</h4>
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-select v-model="stormStatus" style="width: 140px" @change="loadStorms">
+                <el-option label="进行中" value="open" />
+                <el-option label="已收敛" value="closed" />
+                <el-option label="全部" value="all" />
+              </el-select>
+            </div>
+          </div>
+          <el-table v-loading="stormsLoading" :data="storms" stripe size="small">
+            <el-table-column prop="fingerprint" label="指纹" min-width="200" />
+            <el-table-column prop="alert_count" label="告警数" width="90" />
+            <el-table-column prop="site_count" label="站点" width="80" />
+            <el-table-column prop="type_count" label="类型" width="80" />
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.status === 'open' ? 'danger' : 'success'">
+                  {{ row.status_label }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="窗口开始" width="170">
+              <template #default="{ row }">{{ formatTime(row.window_start) }}</template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无风暴快照" :image-size="70" />
+            </template>
+          </el-table>
+        </el-tab-pane>
+      </el-tabs>
     </div>
 
     <el-dialog v-model="batchAckVisible" title="批量确认告警" width="440px">
@@ -265,6 +388,56 @@
             </el-timeline-item>
           </el-timeline>
           <el-empty v-if="!activity.length" description="暂无处理记录" :image-size="70" />
+
+          <h4 class="netops-drawer-title">关联关系</h4>
+          <el-table :data="detailCorrelations" size="small" stripe>
+            <el-table-column prop="root_alert_id" label="根告警" min-width="160" />
+            <el-table-column label="类型" width="130">
+              <template #default="{ row }">
+                <el-tag size="small" type="primary">{{ row.correlation_label }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="置信度" width="100">
+              <template #default="{ row }">{{ (row.confidence * 100).toFixed(0) }}%</template>
+            </el-table-column>
+            <el-table-column label="证据" min-width="220">
+              <template #default="{ row }">{{ (row.evidence || []).join(' / ') || '-' }}</template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无关联记录" :image-size="60" />
+            </template>
+          </el-table>
+
+          <h4 class="netops-drawer-title">通知投递</h4>
+          <div v-if="Object.keys(detailDeliverySummary).length" class="analysis-sub">
+            渠道概览：{{ Object.entries(detailDeliverySummary)
+              .map(([channel, info]) => `${channel} ${info.status_label}`)
+              .join('；') }}
+          </div>
+          <el-table :data="detailDeliveries" size="small" stripe>
+            <el-table-column prop="channel" label="渠道" width="110" />
+            <el-table-column prop="event_kind" label="事件" width="110" />
+            <el-table-column prop="attempt_no" label="次数" width="80" />
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.status === 'succeeded' ? 'success' : 'danger'">
+                  {{ row.status_label }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="接收人" width="90">
+              <template #default="{ row }">{{ row.recipient_count ?? 0 }}</template>
+            </el-table-column>
+            <el-table-column label="错误" min-width="180">
+              <template #default="{ row }">{{ row.error_summary || row.error_code || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="时间" width="170">
+              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无投递记录" :image-size="60" />
+            </template>
+          </el-table>
         </template>
       </div>
     </el-drawer>
@@ -277,10 +450,14 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { BellFilled, RefreshRight } from '@element-plus/icons-vue'
 import {
   acknowledgeAlert,
+  analyzeAlertBatch,
   batchAcknowledgeAlerts,
   batchAssignAlerts,
   getAlert,
+  getAlertCorrelations,
+  getAlertDeliveries,
   getAlertSummary,
+  listAlertStorms,
   listAlerts,
   resolveAlert,
 } from '@/api/modules/netops'
@@ -310,6 +487,98 @@ const batchAssignVisible = ref(false)
 const batchSubmitting = ref(false)
 const batchAckForm = ref({ status: 'acknowledged', note: '' })
 const batchAssignForm = ref({ assignee: '', note: '' })
+
+const activeTab = ref('list')
+const analysisLoading = ref(false)
+const analysisError = ref('')
+const analysis = ref({ alerts: [], correlations: [], rca_candidates: [], storm: null })
+const storms = ref([])
+const stormsLoading = ref(false)
+const stormStatus = ref('open')
+const detailCorrelations = ref([])
+const detailDeliveries = ref([])
+const detailDeliverySummary = ref({})
+
+const suppressedAlerts = computed(
+  () => (analysis.value.alerts || []).filter((item) => item.is_suppressed),
+)
+
+function analysisPayload() {
+  return {
+    alerts: items.value.map((row) => ({
+      id: row.id,
+      device_id: row.device_id || '',
+      site_id: row.site_id || '',
+      type: row.type || '',
+      title: row.title || '',
+      severity: row.severity || '',
+      source: row.source || '',
+      created_at: row.created_at || '',
+      correlation_key: row.correlation_key || row.site_id || row.device_id || '',
+    })),
+  }
+}
+
+async function loadAnalysis() {
+  if (!items.value.length) {
+    analysis.value = { alerts: [], correlations: [], rca_candidates: [], storm: null }
+    analysisError.value = '当前页没有告警，先调整筛选条件。'
+    return
+  }
+  analysisLoading.value = true
+  analysisError.value = ''
+  try {
+    const data = await analyzeAlertBatch(analysisPayload())
+    analysis.value = {
+      alerts: data?.alerts || [],
+      correlations: data?.correlations || [],
+      rca_candidates: data?.rca_candidates || [],
+      storm: data?.storm || null,
+    }
+  } catch (error) {
+    analysisError.value = error?.response?.data?.detail || '关联分析失败'
+  } finally {
+    analysisLoading.value = false
+  }
+}
+
+async function loadStorms() {
+  stormsLoading.value = true
+  try {
+    const data = await listAlertStorms({ status: stormStatus.value, limit: 50 })
+    storms.value = data?.items || []
+  } catch (error) {
+    storms.value = []
+    ElMessage.error(error?.response?.data?.detail || '读取风暴快照失败')
+  } finally {
+    stormsLoading.value = false
+  }
+}
+
+function onTabChange(name) {
+  if (name === 'analysis') {
+    loadAnalysis()
+    loadStorms()
+  }
+}
+
+async function loadAlertAnalysis(alertId) {
+  detailCorrelations.value = []
+  detailDeliveries.value = []
+  detailDeliverySummary.value = {}
+  if (!alertId) return
+  const [correlations, deliveries] = await Promise.allSettled([
+    getAlertCorrelations(alertId),
+    getAlertDeliveries(alertId),
+  ])
+  if (correlations.status === 'fulfilled') {
+    detailCorrelations.value = correlations.value?.items || []
+  }
+  if (deliveries.status === 'fulfilled') {
+    detailDeliveries.value = deliveries.value?.items || []
+    detailDeliverySummary.value = deliveries.value?.summary || {}
+  }
+}
 
 function severityTagType(severity) {
   return {
@@ -487,6 +756,7 @@ async function openAlert(row) {
   } finally {
     detailLoading.value = false
   }
+  loadAlertAnalysis(row.id)
 }
 
 async function acknowledge(row) {
@@ -572,5 +842,90 @@ onMounted(async () => {
   color: var(--el-text-color-secondary);
   font-size: 12px;
   line-height: 1.6;
+}
+
+.analysis-error {
+  margin: 12px 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--el-color-danger-light-9);
+  color: var(--el-color-danger);
+  font-size: 13px;
+}
+
+.analysis-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+  margin: 12px 0 4px;
+}
+
+.analysis-card {
+  padding: 14px 16px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 10px;
+  background: var(--el-fill-color-blank);
+}
+
+.analysis-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+
+.analysis-metrics {
+  display: flex;
+  gap: 24px;
+  margin-bottom: 8px;
+}
+
+.analysis-metrics > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.analysis-metrics b {
+  font-size: 20px;
+  line-height: 1.2;
+}
+
+.analysis-metrics span {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.analysis-sub {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.analysis-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.analysis-list-title {
+  display: block;
+  font-size: 13px;
+}
+
+.analysis-list-sub {
+  display: block;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.netops-alert-tabs :deep(.el-tabs__header) {
+  margin-bottom: 12px;
 }
 </style>
