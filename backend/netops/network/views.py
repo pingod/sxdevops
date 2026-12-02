@@ -28,6 +28,7 @@ from . import rack_quality_ops
 from . import rack_type_ops
 from . import site_io
 from . import vip_ops
+from . import vlan_discovery_ops
 from . import vlan_binding_ops
 from . import reconciliation_ops_service
 from . import routing_neighbor_ops
@@ -659,6 +660,8 @@ class VlanViewSet(NetopsServiceViewSet):
         'update': 'netops.cmdb.manage',
         'partial_update': 'netops.cmdb.manage',
         'destroy': 'netops.cmdb.manage',
+        'evidence': 'netops.cmdb.view',
+        'reconcile': 'netops.cmdb.manage',
     }
 
     def list(self, request):
@@ -723,6 +726,48 @@ class VlanViewSet(NetopsServiceViewSet):
             resource_type='vlan', resource_id=pk,
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=['get'])
+    def evidence(self, request, pk=None):
+        page, page_size = _paged(request)
+        with engine_connection() as conn:
+            payload = _run(
+                vlan_discovery_ops.vlan_evidence, conn, self.netops_user(), pk,
+                page=page, page_size=page_size,
+            )
+        return Response(payload)
+
+    @action(detail=False, methods=['post'])
+    def reconcile(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        with engine_connection() as conn:
+            payload = _run(
+                vlan_discovery_ops.reconcile, conn, self.netops_user(),
+                site_id=data.get('site_id') or '',
+            )
+            conn.commit()
+        mirror_event(
+            request,
+            action='netops.cmdb.vlan.reconcile',
+            title='重算 VLAN 目录',
+            summary=(
+                f"观测 {payload.get('observed') or 0} · "
+                f"新建 {payload.get('created') or 0} · "
+                f"更新 {payload.get('updated') or 0} · "
+                f"删除 {payload.get('deleted') or 0}"
+            ),
+            resource_type='vlan',
+            resource_id=payload.get('site_id') or 'all',
+            metadata={
+                'site_id': payload.get('site_id') or '',
+                'observed': payload.get('observed'),
+                'created': payload.get('created'),
+                'updated': payload.get('updated'),
+                'deleted': payload.get('deleted'),
+                'linked_prefixes': payload.get('linked_prefixes'),
+            },
+        )
+        return Response(payload)
 
 
 class VlanBusinessBindingViewSet(NetopsServiceViewSet):

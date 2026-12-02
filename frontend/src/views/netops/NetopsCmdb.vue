@@ -232,6 +232,7 @@
               <el-button type="primary" @click="loadVlans">查询</el-button>
             </div>
             <div class="workbench-card-actions">
+              <el-button v-if="canManage" :loading="vlanReconcile.loading" @click="runVlanReconcile">重算目录</el-button>
               <el-button v-if="canManage" type="primary" @click="openVlanDialog()">新建 VLAN</el-button>
             </div>
           </div>
@@ -247,8 +248,9 @@
               </template>
             </el-table-column>
             <el-table-column prop="discovery_source" label="来源" width="120" />
-            <el-table-column label="操作" width="150" fixed="right">
+            <el-table-column label="操作" width="200" fixed="right">
               <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="openVlanEvidence(row)">来源证据</el-button>
                 <el-button v-if="canManage" link type="primary" size="small" @click="openVlanDialog(row)">编辑</el-button>
                 <el-button v-if="canManage" link type="danger" size="small" @click="removeVlan(row)">删除</el-button>
               </template>
@@ -884,6 +886,47 @@
       </div>
     </el-dialog>
 
+    <el-drawer v-model="vlanEvidence.visible" :title="vlanEvidenceTitle" size="640px">
+      <div v-loading="vlanEvidence.loading" class="vlan-evidence">
+        <div class="vlan-evidence-head">
+          <el-tag :type="vlanEvidence.live ? 'success' : 'info'" effect="plain">
+            {{ vlanEvidence.live ? '仍有实时来源' : '已无实时来源' }}
+          </el-tag>
+          <span class="vlan-evidence-sub">
+            设备 {{ vlanEvidence.deviceCount }} 台 · 证据 {{ vlanEvidence.total }} 条
+          </span>
+        </div>
+        <div class="vlan-evidence-sources">
+          <el-tag v-for="item in vlanEvidence.sources" :key="item.source" effect="plain" size="small">
+            {{ item.label }} {{ item.count }}
+          </el-tag>
+          <span v-if="!vlanEvidence.sources.length" class="vlan-evidence-sub">暂无观测来源</span>
+        </div>
+        <el-table :data="vlanEvidence.items" stripe size="small">
+          <el-table-column prop="hostname" label="设备" min-width="150">
+            <template #default="{ row }">{{ row.hostname || row.device_id }}</template>
+          </el-table-column>
+          <el-table-column label="证据来源" width="150">
+            <template #default="{ row }">{{ evidenceSourceLabel(row.source) }}</template>
+          </el-table-column>
+          <el-table-column prop="interface_name" label="接口 / VLAN 名称" min-width="160" />
+          <el-table-column prop="observed_at" label="最近观测" width="170" />
+          <template #empty><el-empty description="暂无观测证据" :image-size="70" /></template>
+        </el-table>
+        <div class="netops-pagination">
+          <el-pagination
+            v-model:current-page="vlanEvidence.page"
+            v-model:page-size="vlanEvidence.pageSize"
+            :total="vlanEvidence.total"
+            :page-sizes="[20, 50, 100]"
+            layout="total, sizes, prev, pager, next"
+            @current-change="loadVlanEvidence"
+            @size-change="reloadVlanEvidence"
+          />
+        </div>
+      </div>
+    </el-drawer>
+
     <el-dialog v-model="vlanDialog.visible" :title="vlanDialog.id ? '编辑 VLAN' : '新建 VLAN'" width="520px">
       <el-form label-width="90px">
         <el-form-item label="VLAN ID"><el-input-number v-model="vlanDialog.form.vlan_id" :min="1" :max="4094" /></el-form-item>
@@ -1107,6 +1150,7 @@ import {
   exportCmdbSites,
   getCmdbRackLayout,
   getCmdbRacksHall,
+  getCmdbVlanEvidence,
   getRackDevicePorts,
   importCmdbSites,
   listCmdbDeviceTypes,
@@ -1117,6 +1161,7 @@ import {
   listCmdbVrfs,
   listRackQualityIssues,
   listVlanBusinessBindings,
+  reconcileCmdbVlans,
   resolveRackQualityIssue,
   updateCmdbDeviceType,
   updateCmdbRack,
@@ -1210,6 +1255,11 @@ const siteImportSummary = computed(() => {
 const rackDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const rackBatchDialog = reactive({ visible: false, saving: false, dryRun: false, rows: [] })
 const vlanDialog = reactive({ visible: false, id: '', saving: false, form: {} })
+const vlanEvidence = reactive({
+  visible: false, loading: false, vlan: null, live: false, total: 0, deviceCount: 0,
+  sources: [], items: [], page: 1, pageSize: 20,
+})
+const vlanReconcile = reactive({ loading: false })
 const bindingDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const vrfDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const deviceTypeDialog = reactive({ visible: false, id: '', saving: false, form: {} })
@@ -2350,6 +2400,87 @@ async function removeVlan(row) {
   }
 }
 
+const vlanEvidenceTitle = computed(() => {
+  const vlan = vlanEvidence.vlan
+  if (!vlan) return 'VLAN 来源证据'
+  const site = vlan.site_name || vlan.site_id
+  return `VLAN ${vlan.vlan_id}${vlan.name ? ` · ${vlan.name}` : ''}${site ? ` · ${site}` : ''} 来源证据`
+})
+
+const EVIDENCE_SOURCE_LABELS = {
+  interface_access: '接口 access/native VLAN',
+  interface_trunk: '接口 allowed VLAN',
+  interface_svi: 'SVI 接口名',
+  arp_table: 'ARP 表',
+  mac_table: 'MAC 地址表',
+  cli_vlan: 'CLI VLAN 快照',
+}
+
+function evidenceSourceLabel(source) {
+  return EVIDENCE_SOURCE_LABELS[source] || source || '-'
+}
+
+function openVlanEvidence(row) {
+  vlanEvidence.visible = true
+  vlanEvidence.vlan = row
+  vlanEvidence.page = 1
+  loadVlanEvidence()
+}
+
+async function loadVlanEvidence() {
+  if (!vlanEvidence.vlan?.id) return
+  vlanEvidence.loading = true
+  try {
+    const data = await getCmdbVlanEvidence(vlanEvidence.vlan.id, {
+      page: vlanEvidence.page,
+      page_size: vlanEvidence.pageSize,
+    })
+    vlanEvidence.vlan = data?.vlan || vlanEvidence.vlan
+    vlanEvidence.live = Boolean(data?.live)
+    vlanEvidence.total = data?.total || 0
+    vlanEvidence.deviceCount = data?.device_count || 0
+    vlanEvidence.sources = data?.source_counts || []
+    vlanEvidence.items = data?.items || []
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载 VLAN 来源证据失败'))
+  } finally {
+    vlanEvidence.loading = false
+  }
+}
+
+function reloadVlanEvidence() {
+  vlanEvidence.page = 1
+  loadVlanEvidence()
+}
+
+async function runVlanReconcile() {
+  const siteId = vlanFilters.site_id || ''
+  try {
+    await ElMessageBox.confirm(
+      siteId
+        ? '将按所选站点重算 VLAN 目录，清理已无实时来源的自动 VLAN，确认继续？'
+        : '将按全部可见站点重算 VLAN 目录，清理已无实时来源的自动 VLAN，确认继续？',
+      '重算 VLAN 目录',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  vlanReconcile.loading = true
+  try {
+    const result = await reconcileCmdbVlans(siteId ? { site_id: siteId } : {})
+    ElMessage.success(
+      `重算完成：观测 ${result?.observed || 0}，新建 ${result?.created || 0}，`
+      + `更新 ${result?.updated || 0}，删除 ${result?.deleted || 0}，关联前缀 ${result?.linked_prefixes || 0}`,
+    )
+    await Promise.all([loadVlans(), loadStats()])
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '重算 VLAN 目录失败'))
+  } finally {
+    vlanReconcile.loading = false
+  }
+}
+
 async function loadBindings() {
   loading.bindings = true
   try {
@@ -2492,6 +2623,29 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.vlan-evidence {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.vlan-evidence-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.vlan-evidence-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.vlan-evidence-sub {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
 .netops-device-cell {
   display: flex;
   flex-direction: column;
