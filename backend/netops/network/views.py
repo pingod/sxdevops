@@ -18,6 +18,7 @@ from netops.core.views import NetopsAPIView, NetopsConflict, NetopsServiceViewSe
 from . import cmdb_mapping_service
 from . import endpoint_history_ops
 from . import fhrp_ops
+from . import ipam_native_ops
 from . import ipam_pool_lease_ops
 from . import locator_ops_service
 from . import mac_locate_ops
@@ -2302,6 +2303,223 @@ class AddressViewSet(NetopsServiceViewSet):
         mirror_event(
             request, action='netops.ipam.address.delete', title='删除 IP 地址',
             resource_type='ip_address', resource_id=pk,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class VlanGroupViewSet(NetopsServiceViewSet):
+    """IPAM VLAN 分组目录。"""
+
+    netops_module = 'ipam'
+    rbac_permissions = {
+        'list': 'netops.ipam.view',
+        'create': 'netops.ipam.manage',
+        'destroy': 'netops.ipam.manage',
+        'assign': 'netops.ipam.manage',
+    }
+
+    def list(self, request):
+        page, page_size = _paged(request)
+        payload = _run(
+            ipam_native_ops.list_vlan_groups,
+            scope_id=_query(request, 'scope_id'),
+            page=page, page_size=page_size,
+        )
+        return Response(payload)
+
+    def create(self, request):
+        payload = _run(ipam_native_ops.create_vlan_group, request.data)
+        mirror_event(
+            request, action='netops.ipam.vlan_group.create', title='创建 VLAN 分组',
+            summary=str(payload.get('name') or ''),
+            resource_type='ipam_vlan_group', resource_id=str(payload.get('id') or ''),
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    def destroy(self, request, pk=None):
+        payload = _run(ipam_native_ops.delete_vlan_group, pk)
+        mirror_event(
+            request, action='netops.ipam.vlan_group.delete', title='删除 VLAN 分组',
+            resource_type='ipam_vlan_group', resource_id=pk,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=False, methods=['post'])
+    def assign(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        payload = _run(
+            ipam_native_ops.assign_vlan_group,
+            data.get('vlan_id'), data.get('vlan_group_id'),
+        )
+        mirror_event(
+            request, action='netops.ipam.vlan_group.assign', title='VLAN 归入分组',
+            summary=f"VLAN {payload.get('vlan_id')}",
+            resource_type='vlan', resource_id=str(payload.get('id') or ''),
+            metadata={'vlan_group_id': payload.get('vlan_group_id')},
+        )
+        return Response(payload)
+
+
+class RouteTargetViewSet(NetopsServiceViewSet):
+    """IPAM 路由目标目录与 VRF 绑定。"""
+
+    netops_module = 'ipam'
+    rbac_permissions = {
+        'list': 'netops.ipam.view',
+        'create': 'netops.ipam.manage',
+        'destroy': 'netops.ipam.manage',
+        'vrf_targets': 'netops.ipam.view',
+    }
+
+    def list(self, request):
+        page, page_size = _paged(request)
+        payload = _run(ipam_native_ops.list_route_targets, page=page, page_size=page_size)
+        return Response(payload)
+
+    def create(self, request):
+        payload = _run(ipam_native_ops.create_route_target, request.data)
+        mirror_event(
+            request, action='netops.ipam.route_target.create', title='创建路由目标',
+            summary=str(payload.get('name') or ''),
+            resource_type='ipam_route_target', resource_id=str(payload.get('id') or ''),
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    def destroy(self, request, pk=None):
+        _run(ipam_native_ops.delete_route_target, pk)
+        mirror_event(
+            request, action='netops.ipam.route_target.delete', title='删除路由目标',
+            resource_type='ipam_route_target', resource_id=pk,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=False, methods=['get', 'put'], url_path='vrf-targets')
+    def vrf_targets(self, request):
+        if request.method == 'PUT':
+            data = request.data if isinstance(request.data, dict) else {}
+            payload = _run(
+                ipam_native_ops.set_vrf_route_targets,
+                data.get('vrf_id') or request.query_params.get('vrf_id'),
+                data,
+            )
+            mirror_event(
+                request, action='netops.ipam.vrf_route_targets.update',
+                title='更新 VRF 路由目标',
+                summary=str(payload.get('vrf_name') or payload.get('vrf_id') or ''),
+                resource_type='vrf', resource_id=str(payload.get('vrf_id') or ''),
+                metadata={
+                    'import_count': len(payload.get('import_targets') or []),
+                    'export_count': len(payload.get('export_targets') or []),
+                },
+            )
+            return Response(payload)
+        payload = _run(
+            ipam_native_ops.get_vrf_route_targets, _query(request, 'vrf_id'),
+        )
+        return Response(payload)
+
+
+class RirViewSet(NetopsServiceViewSet):
+    """IPAM RIR 目录。"""
+
+    netops_module = 'ipam'
+    rbac_permissions = {
+        'list': 'netops.ipam.view',
+        'create': 'netops.ipam.manage',
+        'destroy': 'netops.ipam.manage',
+    }
+
+    def list(self, request):
+        page, page_size = _paged(request)
+        payload = _run(ipam_native_ops.list_rirs, page=page, page_size=page_size)
+        return Response(payload)
+
+    def create(self, request):
+        payload = _run(ipam_native_ops.create_rir, request.data)
+        mirror_event(
+            request, action='netops.ipam.rir.create', title='创建 RIR',
+            summary=str(payload.get('name') or ''),
+            resource_type='ipam_rir', resource_id=str(payload.get('id') or ''),
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    def destroy(self, request, pk=None):
+        _run(ipam_native_ops.delete_rir, pk)
+        mirror_event(
+            request, action='netops.ipam.rir.delete', title='删除 RIR',
+            resource_type='ipam_rir', resource_id=pk,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class AggregateViewSet(NetopsServiceViewSet):
+    """IPAM 聚合目录。"""
+
+    netops_module = 'ipam'
+    rbac_permissions = {
+        'list': 'netops.ipam.view',
+        'create': 'netops.ipam.manage',
+        'destroy': 'netops.ipam.manage',
+    }
+
+    def list(self, request):
+        page, page_size = _paged(request)
+        payload = _run(
+            ipam_native_ops.list_aggregates,
+            rir_id=_query(request, 'rir_id'), page=page, page_size=page_size,
+        )
+        return Response(payload)
+
+    def create(self, request):
+        payload = _run(ipam_native_ops.create_aggregate, request.data)
+        mirror_event(
+            request, action='netops.ipam.aggregate.create', title='创建聚合',
+            summary=str(payload.get('prefix') or ''),
+            resource_type='ipam_aggregate', resource_id=str(payload.get('id') or ''),
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    def destroy(self, request, pk=None):
+        _run(ipam_native_ops.delete_aggregate, pk)
+        mirror_event(
+            request, action='netops.ipam.aggregate.delete', title='删除聚合',
+            resource_type='ipam_aggregate', resource_id=pk,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class AsnViewSet(NetopsServiceViewSet):
+    """IPAM ASN 目录。"""
+
+    netops_module = 'ipam'
+    rbac_permissions = {
+        'list': 'netops.ipam.view',
+        'create': 'netops.ipam.manage',
+        'destroy': 'netops.ipam.manage',
+    }
+
+    def list(self, request):
+        page, page_size = _paged(request)
+        payload = _run(
+            ipam_native_ops.list_asns,
+            rir_id=_query(request, 'rir_id'), page=page, page_size=page_size,
+        )
+        return Response(payload)
+
+    def create(self, request):
+        payload = _run(ipam_native_ops.create_asn, request.data)
+        mirror_event(
+            request, action='netops.ipam.asn.create', title='创建 ASN',
+            summary=f"AS {payload.get('asn')}",
+            resource_type='ipam_asn', resource_id=str(payload.get('id') or ''),
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    def destroy(self, request, pk=None):
+        _run(ipam_native_ops.delete_asn, pk)
+        mirror_event(
+            request, action='netops.ipam.asn.delete', title='删除 ASN',
+            resource_type='ipam_asn', resource_id=pk,
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
 

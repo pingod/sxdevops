@@ -309,6 +309,226 @@
       </el-tabs>
     </div>
 
+    <div class="workbench-card release-content-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
+          <span class="toolbar-title">IPAM 目录</span>
+          <span class="toolbar-desc">VLAN 分组限定 VID 范围与站点；路由目标按 ASN:nn 绑定 VRF 导入/导出；RIR、聚合与 ASN 维护地址归属与自治域。</span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-button :loading="loading.native" @click="reloadNative"><el-icon><RefreshRight /></el-icon>刷新</el-button>
+        </div>
+      </div>
+
+      <el-tabs v-model="nativeTab" @tab-change="onNativeTabChange">
+        <el-tab-pane label="VLAN 分组" name="vlan-groups">
+          <div class="netops-drawer-toolbar">
+            <span class="netops-device-sub">共 {{ nativeData.vlanGroups.total }} 个分组</span>
+            <div class="netops-drawer-toolbar-spacer" />
+            <el-button v-if="canManage" type="primary" size="small" @click="openVlanGroupDialog">新建分组</el-button>
+          </div>
+          <el-table :data="nativeData.vlanGroups.items" size="small" stripe max-height="320">
+            <el-table-column prop="name" label="名称" min-width="160" />
+            <el-table-column label="范围" width="180">
+              <template #default="{ row }">{{ row.scope_type === 'site' ? `站点 ${row.scope_id}` : '全局' }}</template>
+            </el-table-column>
+            <el-table-column label="VID 范围" width="130">
+              <template #default="{ row }">{{ row.min_vid }} - {{ row.max_vid }}</template>
+            </el-table-column>
+            <el-table-column prop="vlan_count" label="VLAN 数" width="90" />
+            <el-table-column prop="description" label="描述" min-width="180" show-overflow-tooltip />
+            <el-table-column v-if="canManage" label="操作" width="90" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="danger" size="small" @click="removeVlanGroup(row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无 VLAN 分组" :image-size="60" /></template>
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane label="路由目标" name="route-targets">
+          <div class="netops-drawer-toolbar">
+            <span class="netops-device-sub">共 {{ nativeData.routeTargets.total }} 个路由目标</span>
+            <div class="netops-drawer-toolbar-spacer" />
+            <el-button v-if="canManage" type="primary" size="small" @click="openRouteTargetDialog">新建路由目标</el-button>
+          </div>
+          <el-table :data="nativeData.routeTargets.items" size="small" stripe max-height="260">
+            <el-table-column prop="name" label="路由目标" width="180" />
+            <el-table-column prop="description" label="描述" min-width="200" show-overflow-tooltip />
+            <el-table-column v-if="canManage" label="操作" width="90" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="danger" size="small" @click="removeRouteTarget(row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无路由目标" :image-size="60" /></template>
+          </el-table>
+
+          <div class="netops-drawer-toolbar" style="margin-top: 16px">
+            <span class="netops-device-sub">VRF 路由目标绑定</span>
+            <div class="netops-drawer-toolbar-spacer" />
+            <el-select v-model="vrfTargetForm.vrf_id" filterable clearable placeholder="选择 VRF" style="width: 220px" @change="loadVrfTargets">
+              <el-option v-for="item in vrfs" :key="item.id" :label="item.vrf_name || item.id" :value="item.id" />
+            </el-select>
+            <el-button v-if="canManage" :disabled="!vrfTargetForm.vrf_id" :loading="vrfTargetForm.saving" @click="saveVrfTargets">保存绑定</el-button>
+          </div>
+          <div v-if="vrfTargetForm.vrf_id" class="netops-vrf-targets">
+            <div class="netops-vrf-targets-col">
+              <div class="netops-device-sub">导入目标</div>
+              <el-select v-model="vrfTargetForm.import_target_ids" multiple filterable placeholder="选择路由目标" style="width: 100%" :disabled="!canManage">
+                <el-option v-for="item in nativeData.routeTargets.items" :key="item.id" :label="item.name" :value="item.id" />
+              </el-select>
+            </div>
+            <div class="netops-vrf-targets-col">
+              <div class="netops-device-sub">导出目标</div>
+              <el-select v-model="vrfTargetForm.export_target_ids" multiple filterable placeholder="选择路由目标" style="width: 100%" :disabled="!canManage">
+                <el-option v-for="item in nativeData.routeTargets.items" :key="item.id" :label="item.name" :value="item.id" />
+              </el-select>
+            </div>
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane label="RIR / 聚合 / ASN" name="registry">
+          <div class="netops-drawer-toolbar">
+            <span class="netops-device-sub">RIR {{ nativeData.rirs.total }} · 聚合 {{ nativeData.aggregates.total }} · ASN {{ nativeData.asns.total }}</span>
+            <div class="netops-drawer-toolbar-spacer" />
+            <template v-if="canManage">
+              <el-button size="small" @click="openRirDialog">新建 RIR</el-button>
+              <el-button size="small" @click="openAggregateDialog">新建聚合</el-button>
+              <el-button size="small" @click="openAsnDialog">新建 ASN</el-button>
+            </template>
+          </div>
+          <el-table :data="nativeData.rirs.items" size="small" stripe max-height="220">
+            <el-table-column prop="name" label="RIR" min-width="160" />
+            <el-table-column label="类型" width="110">
+              <template #default="{ row }">{{ row.is_private ? '私有' : '公有' }}</template>
+            </el-table-column>
+            <el-table-column prop="aggregate_count" label="聚合数" width="90" />
+            <el-table-column prop="asn_count" label="ASN 数" width="90" />
+            <el-table-column v-if="canManage" label="操作" width="90" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="danger" size="small" @click="removeRir(row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无 RIR" :image-size="60" /></template>
+          </el-table>
+          <el-table :data="nativeData.aggregates.items" size="small" stripe max-height="220" style="margin-top: 12px">
+            <el-table-column prop="prefix" label="聚合前缀" width="200" />
+            <el-table-column prop="rir_name" label="RIR" min-width="140" />
+            <el-table-column prop="child_prefix_count" label="子前缀" width="90" />
+            <el-table-column prop="description" label="描述" min-width="180" show-overflow-tooltip />
+            <el-table-column v-if="canManage" label="操作" width="90" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="danger" size="small" @click="removeAggregate(row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无聚合" :image-size="60" /></template>
+          </el-table>
+          <el-table :data="nativeData.asns.items" size="small" stripe max-height="220" style="margin-top: 12px">
+            <el-table-column prop="asn" label="ASN" width="140" />
+            <el-table-column prop="rir_name" label="RIR" min-width="140" />
+            <el-table-column label="站点" min-width="140">
+              <template #default="{ row }">{{ row.site_name || row.site_id || '-' }}</template>
+            </el-table-column>
+            <el-table-column prop="description" label="描述" min-width="180" show-overflow-tooltip />
+            <el-table-column v-if="canManage" label="操作" width="90" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="danger" size="small" @click="removeAsn(row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无 ASN" :image-size="60" /></template>
+          </el-table>
+        </el-tab-pane>
+      </el-tabs>
+    </div>
+
+    <el-dialog v-model="nativeDialogs.vlanGroup.visible" title="新建 VLAN 分组" width="520px">
+      <el-form label-width="100px">
+        <el-form-item label="名称"><el-input v-model="nativeDialogs.vlanGroup.form.name" maxlength="120" /></el-form-item>
+        <el-form-item label="范围">
+          <el-select v-model="nativeDialogs.vlanGroup.form.scope_type" style="width: 100%">
+            <el-option label="全局" value="" />
+            <el-option label="站点" value="site" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="nativeDialogs.vlanGroup.form.scope_type === 'site'" label="站点">
+          <el-select v-model="nativeDialogs.vlanGroup.form.scope_id" filterable style="width: 100%">
+            <el-option v-for="item in sites" :key="item.id" :label="item.site_name" :value="item.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="VID 范围">
+          <el-input-number v-model="nativeDialogs.vlanGroup.form.min_vid" :min="1" :max="4094" />
+          <span style="margin: 0 8px">-</span>
+          <el-input-number v-model="nativeDialogs.vlanGroup.form.max_vid" :min="1" :max="4094" />
+        </el-form-item>
+        <el-form-item label="描述"><el-input v-model="nativeDialogs.vlanGroup.form.description" type="textarea" :rows="2" maxlength="500" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="nativeDialogs.vlanGroup.visible = false">取消</el-button>
+        <el-button type="primary" :loading="nativeDialogs.vlanGroup.saving" @click="saveVlanGroup">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="nativeDialogs.routeTarget.visible" title="新建路由目标" width="480px">
+      <el-form label-width="100px">
+        <el-form-item label="路由目标"><el-input v-model="nativeDialogs.routeTarget.form.name" placeholder="如 65001:100" /></el-form-item>
+        <el-form-item label="描述"><el-input v-model="nativeDialogs.routeTarget.form.description" type="textarea" :rows="2" maxlength="500" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="nativeDialogs.routeTarget.visible = false">取消</el-button>
+        <el-button type="primary" :loading="nativeDialogs.routeTarget.saving" @click="saveRouteTarget">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="nativeDialogs.rir.visible" title="新建 RIR" width="480px">
+      <el-form label-width="100px">
+        <el-form-item label="名称"><el-input v-model="nativeDialogs.rir.form.name" maxlength="120" /></el-form-item>
+        <el-form-item label="私有地址"><el-switch v-model="nativeDialogs.rir.form.is_private" /></el-form-item>
+        <el-form-item label="描述"><el-input v-model="nativeDialogs.rir.form.description" type="textarea" :rows="2" maxlength="500" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="nativeDialogs.rir.visible = false">取消</el-button>
+        <el-button type="primary" :loading="nativeDialogs.rir.saving" @click="saveRir">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="nativeDialogs.aggregate.visible" title="新建聚合" width="500px">
+      <el-form label-width="100px">
+        <el-form-item label="前缀"><el-input v-model="nativeDialogs.aggregate.form.prefix" placeholder="如 192.0.2.0/24" /></el-form-item>
+        <el-form-item label="RIR">
+          <el-select v-model="nativeDialogs.aggregate.form.rir_id" filterable style="width: 100%">
+            <el-option v-for="item in nativeData.rirs.items" :key="item.id" :label="item.name" :value="item.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="登记日期"><el-input v-model="nativeDialogs.aggregate.form.date_added" placeholder="YYYY-MM-DD" maxlength="32" /></el-form-item>
+        <el-form-item label="描述"><el-input v-model="nativeDialogs.aggregate.form.description" type="textarea" :rows="2" maxlength="500" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="nativeDialogs.aggregate.visible = false">取消</el-button>
+        <el-button type="primary" :loading="nativeDialogs.aggregate.saving" @click="saveAggregate">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="nativeDialogs.asn.visible" title="新建 ASN" width="500px">
+      <el-form label-width="100px">
+        <el-form-item label="ASN"><el-input-number v-model="nativeDialogs.asn.form.asn" :min="1" :max="4294967295" /></el-form-item>
+        <el-form-item label="RIR">
+          <el-select v-model="nativeDialogs.asn.form.rir_id" filterable style="width: 100%">
+            <el-option v-for="item in nativeData.rirs.items" :key="item.id" :label="item.name" :value="item.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="站点">
+          <el-select v-model="nativeDialogs.asn.form.site_id" filterable clearable style="width: 100%">
+            <el-option v-for="item in sites" :key="item.id" :label="item.site_name" :value="item.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="描述"><el-input v-model="nativeDialogs.asn.form.description" type="textarea" :rows="2" maxlength="500" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="nativeDialogs.asn.visible = false">取消</el-button>
+        <el-button type="primary" :loading="nativeDialogs.asn.saving" @click="saveAsn">保存</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="poolDialog.visible" :title="poolDialog.id ? '编辑地址池' : '新建地址池'" width="620px">
       <el-form label-width="110px">
         <el-form-item label="名称"><el-input v-model="poolDialog.form.name" maxlength="120" /></el-form-item>
@@ -750,7 +970,18 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { LocationInformation, RefreshRight } from '@element-plus/icons-vue'
 import {
   allocateSubnetAddress,
+  assignIpamVlanGroup,
   batchSetIpamNetworkType,
+  createIpamAggregate,
+  createIpamAsn,
+  createIpamRir,
+  createIpamRouteTarget,
+  createIpamVlanGroup,
+  deleteIpamAggregate,
+  deleteIpamAsn,
+  deleteIpamRir,
+  deleteIpamRouteTarget,
+  deleteIpamVlanGroup,
   getIpamClassificationSummary,
   applySubnetAddressSpace,
   applySubnetAddressSpaceBatch,
@@ -766,18 +997,25 @@ import {
   detectIpamConflicts,
   generateInterfacePrefixes,
   getSubnetGatewayCandidates,
+  getVrfRouteTargets,
   listCmdbSites,
   listCmdbVrfs,
   listDhcpLeases,
   listInterfacePrefixCandidates,
   listIpamAddressSpaces,
+  listIpamAggregates,
+  listIpamAsns,
   listIpamPools,
+  listIpamRirs,
+  listIpamRouteTargets,
   listIpamSubnets,
+  listIpamVlanGroups,
   listSubnetAddresses,
   previewInterfacePrefixImport,
   previewSubnetAddressSpace,
   previewSubnetAddressSpaceBatch,
   releaseIpamAddress,
+  setVrfRouteTargets,
   updateDhcpLease,
   updateIpamPool,
   updateIpamSubnet,
@@ -817,7 +1055,7 @@ const classificationOptions = [
   { value: 'stale', label: '已失效' },
 ]
 
-const loading = reactive({ subnets: false, pools: false, leases: false, conflicts: false })
+const loading = reactive({ subnets: false, pools: false, leases: false, conflicts: false, native: false })
 const subnets = ref([])
 const subnetTotal = ref(0)
 const spaces = ref([])
@@ -914,6 +1152,321 @@ const leaseDialog = reactive({ visible: false, id: '', saving: false, form: {} }
 const dhcpPools = computed(() => pools.value.filter(
   (row) => row.management_mode === 'external_dhcp' && row.status === 'active' && !row.policy_pending,
 ))
+
+const nativeTab = ref('vlan-groups')
+const nativeLoaded = reactive({ vlanGroups: false, routeTargets: false, rirs: false, aggregates: false, asns: false })
+const nativeData = reactive({
+  vlanGroups: { items: [], total: 0 },
+  routeTargets: { items: [], total: 0 },
+  rirs: { items: [], total: 0 },
+  aggregates: { items: [], total: 0 },
+  asns: { items: [], total: 0 },
+})
+const vrfTargetForm = reactive({
+  vrf_id: '',
+  import_target_ids: [],
+  export_target_ids: [],
+  saving: false,
+})
+const nativeDialogs = reactive({
+  vlanGroup: { visible: false, saving: false, form: {} },
+  routeTarget: { visible: false, saving: false, form: {} },
+  rir: { visible: false, saving: false, form: {} },
+  aggregate: { visible: false, saving: false, form: {} },
+  asn: { visible: false, saving: false, form: {} },
+})
+
+function emptyVlanGroupForm() {
+  return { name: '', scope_type: '', scope_id: '', min_vid: 1, max_vid: 4094, description: '' }
+}
+
+async function loadVlanGroups() {
+  loading.native = true
+  try {
+    nativeData.vlanGroups = await listIpamVlanGroups({ page: 1, page_size: 200 })
+    nativeLoaded.vlanGroups = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载 VLAN 分组失败'))
+  } finally {
+    loading.native = false
+  }
+}
+
+async function loadRouteTargets() {
+  loading.native = true
+  try {
+    nativeData.routeTargets = await listIpamRouteTargets({ page: 1, page_size: 200 })
+    nativeLoaded.routeTargets = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载路由目标失败'))
+  } finally {
+    loading.native = false
+  }
+}
+
+async function loadRirs() {
+  loading.native = true
+  try {
+    nativeData.rirs = await listIpamRirs({ page: 1, page_size: 200 })
+    nativeLoaded.rirs = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载 RIR 失败'))
+  } finally {
+    loading.native = false
+  }
+}
+
+async function loadAggregates() {
+  loading.native = true
+  try {
+    nativeData.aggregates = await listIpamAggregates({ page: 1, page_size: 200 })
+    nativeLoaded.aggregates = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载聚合失败'))
+  } finally {
+    loading.native = false
+  }
+}
+
+async function loadAsns() {
+  loading.native = true
+  try {
+    nativeData.asns = await listIpamAsns({ page: 1, page_size: 200 })
+    nativeLoaded.asns = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载 ASN 失败'))
+  } finally {
+    loading.native = false
+  }
+}
+
+function loadNativeTab(name = nativeTab.value) {
+  if (name === 'vlan-groups') return loadVlanGroups()
+  if (name === 'route-targets') return loadRouteTargets()
+  if (name === 'registry') return Promise.all([loadRirs(), loadAggregates(), loadAsns()])
+  return Promise.resolve()
+}
+
+function reloadNative() {
+  nativeLoaded.vlanGroups = false
+  nativeLoaded.routeTargets = false
+  nativeLoaded.rirs = false
+  nativeLoaded.aggregates = false
+  nativeLoaded.asns = false
+  return loadNativeTab()
+}
+
+function onNativeTabChange(name) {
+  if (name === 'vlan-groups' && !nativeLoaded.vlanGroups) return loadVlanGroups()
+  if (name === 'route-targets' && !nativeLoaded.routeTargets) return loadRouteTargets()
+  if (name === 'registry' && !nativeLoaded.rirs) return Promise.all([loadRirs(), loadAggregates(), loadAsns()])
+  return Promise.resolve()
+}
+
+function openVlanGroupDialog() {
+  nativeDialogs.vlanGroup.form = emptyVlanGroupForm()
+  nativeDialogs.vlanGroup.visible = true
+}
+
+async function saveVlanGroup() {
+  nativeDialogs.vlanGroup.saving = true
+  try {
+    await createIpamVlanGroup({ ...nativeDialogs.vlanGroup.form })
+    ElMessage.success('VLAN 分组已创建')
+    nativeDialogs.vlanGroup.visible = false
+    await loadVlanGroups()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '创建 VLAN 分组失败'))
+  } finally {
+    nativeDialogs.vlanGroup.saving = false
+  }
+}
+
+async function removeVlanGroup(row) {
+  try {
+    await ElMessageBox.confirm(`确认删除 VLAN 分组 ${row.name}？`, '删除分组', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteIpamVlanGroup(row.id)
+    ElMessage.success('VLAN 分组已删除')
+    await loadVlanGroups()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '删除 VLAN 分组失败'))
+  }
+}
+
+function openRouteTargetDialog() {
+  nativeDialogs.routeTarget.form = { name: '', description: '' }
+  nativeDialogs.routeTarget.visible = true
+}
+
+async function saveRouteTarget() {
+  nativeDialogs.routeTarget.saving = true
+  try {
+    await createIpamRouteTarget({ ...nativeDialogs.routeTarget.form })
+    ElMessage.success('路由目标已创建')
+    nativeDialogs.routeTarget.visible = false
+    await loadRouteTargets()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '创建路由目标失败'))
+  } finally {
+    nativeDialogs.routeTarget.saving = false
+  }
+}
+
+async function removeRouteTarget(row) {
+  try {
+    await ElMessageBox.confirm(`确认删除路由目标 ${row.name}？`, '删除路由目标', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteIpamRouteTarget(row.id)
+    ElMessage.success('路由目标已删除')
+    await Promise.all([loadRouteTargets(), vrfTargetForm.vrf_id ? loadVrfTargets() : Promise.resolve()])
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '删除路由目标失败'))
+  }
+}
+
+async function loadVrfTargets() {
+  if (!vrfTargetForm.vrf_id) {
+    vrfTargetForm.import_target_ids = []
+    vrfTargetForm.export_target_ids = []
+    return
+  }
+  try {
+    const data = await getVrfRouteTargets({ vrf_id: vrfTargetForm.vrf_id })
+    vrfTargetForm.import_target_ids = (data?.import_targets || []).map((item) => item.id)
+    vrfTargetForm.export_target_ids = (data?.export_targets || []).map((item) => item.id)
+  } catch (error) {
+    vrfTargetForm.import_target_ids = []
+    vrfTargetForm.export_target_ids = []
+    ElMessage.error(errorMessage(error, '加载 VRF 路由目标失败'))
+  }
+}
+
+async function saveVrfTargets() {
+  if (!vrfTargetForm.vrf_id) return
+  vrfTargetForm.saving = true
+  try {
+    await setVrfRouteTargets({
+      vrf_id: vrfTargetForm.vrf_id,
+      import_target_ids: [...vrfTargetForm.import_target_ids],
+      export_target_ids: [...vrfTargetForm.export_target_ids],
+    })
+    ElMessage.success('VRF 路由目标已保存')
+    await loadVrfTargets()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '保存 VRF 路由目标失败'))
+  } finally {
+    vrfTargetForm.saving = false
+  }
+}
+
+function openRirDialog() {
+  nativeDialogs.rir.form = { name: '', is_private: true, description: '' }
+  nativeDialogs.rir.visible = true
+}
+
+async function saveRir() {
+  nativeDialogs.rir.saving = true
+  try {
+    await createIpamRir({ ...nativeDialogs.rir.form })
+    ElMessage.success('RIR 已创建')
+    nativeDialogs.rir.visible = false
+    await loadRirs()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '创建 RIR 失败'))
+  } finally {
+    nativeDialogs.rir.saving = false
+  }
+}
+
+async function removeRir(row) {
+  try {
+    await ElMessageBox.confirm(`确认删除 RIR ${row.name}？`, '删除 RIR', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteIpamRir(row.id)
+    ElMessage.success('RIR 已删除')
+    await Promise.all([loadRirs(), loadAggregates(), loadAsns()])
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '删除 RIR 失败'))
+  }
+}
+
+function openAggregateDialog() {
+  nativeDialogs.aggregate.form = { prefix: '', rir_id: '', date_added: '', description: '' }
+  nativeDialogs.aggregate.visible = true
+}
+
+async function saveAggregate() {
+  nativeDialogs.aggregate.saving = true
+  try {
+    await createIpamAggregate({ ...nativeDialogs.aggregate.form })
+    ElMessage.success('聚合已创建')
+    nativeDialogs.aggregate.visible = false
+    await Promise.all([loadAggregates(), loadRirs()])
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '创建聚合失败'))
+  } finally {
+    nativeDialogs.aggregate.saving = false
+  }
+}
+
+async function removeAggregate(row) {
+  try {
+    await ElMessageBox.confirm(`确认删除聚合 ${row.prefix}？`, '删除聚合', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteIpamAggregate(row.id)
+    ElMessage.success('聚合已删除')
+    await Promise.all([loadAggregates(), loadRirs()])
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '删除聚合失败'))
+  }
+}
+
+function openAsnDialog() {
+  nativeDialogs.asn.form = { asn: null, rir_id: '', site_id: '', description: '' }
+  nativeDialogs.asn.visible = true
+}
+
+async function saveAsn() {
+  nativeDialogs.asn.saving = true
+  try {
+    await createIpamAsn({ ...nativeDialogs.asn.form })
+    ElMessage.success('ASN 已创建')
+    nativeDialogs.asn.visible = false
+    await Promise.all([loadAsns(), loadRirs()])
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '创建 ASN 失败'))
+  } finally {
+    nativeDialogs.asn.saving = false
+  }
+}
+
+async function removeAsn(row) {
+  try {
+    await ElMessageBox.confirm(`确认删除 ASN ${row.asn}？`, '删除 ASN', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteIpamAsn(row.id)
+    ElMessage.success('ASN 已删除')
+    await Promise.all([loadAsns(), loadRirs()])
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '删除 ASN 失败'))
+  }
+}
 
 const pageRegisteredIps = computed(() => subnets.value.reduce((sum, row) => sum + Number(row.registered_ips || 0), 0))
 const pageUtilization = computed(() => {
@@ -1687,7 +2240,10 @@ async function removeAddress(row) {
 }
 
 onMounted(async () => {
-  await Promise.all([loadOptions(), loadSubnets(), loadClassification(), loadPools(), loadPoolPrefixes()])
+  await Promise.all([
+    loadOptions(), loadSubnets(), loadClassification(), loadPools(), loadPoolPrefixes(),
+    loadVlanGroups(),
+  ])
 })
 </script>
 
@@ -1759,5 +2315,18 @@ onMounted(async () => {
 
 .netops-space-table {
   margin-top: 12px;
+}
+
+.netops-vrf-targets {
+  display: flex;
+  gap: 16px;
+  margin-top: 12px;
+}
+
+.netops-vrf-targets-col {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 </style>

@@ -5,6 +5,8 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     AddressSpaceViewSet,
     AddressViewSet,
+    AggregateViewSet,
+    AsnViewSet,
     CmdbMappingViewSet,
     DevicePanoramaView,
     DeviceTypeViewSet,
@@ -20,10 +22,13 @@ from .views import (
     RackTypeViewSet,
     RackViewSet,
     ReconciliationViewSet,
+    RirViewSet,
+    RouteTargetViewSet,
     SiteViewSet,
     SubnetViewSet,
     VipViewSet,
     VlanBusinessBindingViewSet,
+    VlanGroupViewSet,
     VlanViewSet,
     VrfViewSet,
 )
@@ -53,6 +58,11 @@ router.register(
 router.register('ipam-vips', VipViewSet, basename='netops-ipam-vip')
 router.register('ipam-pools', PoolViewSet, basename='netops-ipam-pool')
 router.register('ipam-leases', LeaseViewSet, basename='netops-ipam-lease')
+router.register('ipam-vlan-groups', VlanGroupViewSet, basename='netops-ipam-vlan-group')
+router.register('ipam-route-targets', RouteTargetViewSet, basename='netops-ipam-route-target')
+router.register('ipam-rirs', RirViewSet, basename='netops-ipam-rir')
+router.register('ipam-aggregates', AggregateViewSet, basename='netops-ipam-aggregate')
+router.register('ipam-asns', AsnViewSet, basename='netops-ipam-asn')
 router.register('ipam-subnets', SubnetViewSet, basename='netops-ipam-subnet')
 router.register('ipam-addresses', AddressViewSet, basename='netops-ipam-address')
 router.register(
