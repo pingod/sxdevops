@@ -15,6 +15,7 @@ from netops.core.views import NetopsAPIView, NetopsServiceViewSet, translate_eng
 from . import (
     alert_service,
     capacity_service,
+    collection_diagnostics_ops,
     collection_health,
     health_samples,
     host_resources,
@@ -196,6 +197,40 @@ class HealthSampleView(NetopsAPIView):
             },
         )
         return Response(payload, status=status.HTTP_201_CREATED)
+
+
+class CollectionDiagnosticsView(NetopsAPIView):
+    """按设备诊断采集链路：DNS、管理端口 TCP 与 SNMP 探测。"""
+
+    netops_module = 'monitoring'
+    required_permissions = ('netops.monitoring.manage',)
+
+    def post(self, request):
+        payload = _run(collection_diagnostics_ops.diagnose, request.data)
+        failed = payload.get('failed_checks') or []
+        mirror_event(
+            request,
+            action='netops.monitoring.collection_diagnostics',
+            title=f"采集诊断 {payload.get('hostname') or payload.get('ip_address') or payload.get('device_id')}",
+            summary=(
+                f"检查 {len(payload.get('checks') or {})} 项，"
+                f"失败 {len(failed)} 项"
+            ),
+            result='failure' if failed else 'success',
+            severity='warning' if failed else 'info',
+            resource_type='netops.device',
+            resource_id=str(payload.get('device_id') or ''),
+            resource_name=str(payload.get('hostname') or ''),
+            metadata={
+                'status': payload.get('status'),
+                'failed_checks': failed,
+                'checks': {
+                    key: item.get('status')
+                    for key, item in (payload.get('checks') or {}).items()
+                },
+            },
+        )
+        return Response(payload)
 
 
 class KnowledgeGraphView(NetopsAPIView):

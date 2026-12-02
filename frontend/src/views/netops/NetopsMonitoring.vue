@@ -321,6 +321,15 @@
           <span class="netops-device-sub">
             {{ detail.device?.ip_address || '-' }} · {{ detail.device?.platform || '-' }} · {{ detail.device?.site || '-' }}
           </span>
+          <el-button
+            v-if="canManage"
+            link
+            type="primary"
+            size="small"
+            @click="openDiagnostics(detail.device)"
+          >
+            采集诊断
+          </el-button>
         </div>
 
         <el-alert
@@ -369,6 +378,8 @@
         </el-table>
       </div>
     </el-drawer>
+
+    <NetopsCollectionDiagnosticsDialog v-model="diagVisible" :device="diagDevice" />
   </div>
 </template>
 
@@ -385,6 +396,7 @@ import {
   recordHealthSample,
   recordHostResource,
 } from '@/api/modules/netops'
+import NetopsCollectionDiagnosticsDialog from '@/components/netops/NetopsCollectionDiagnosticsDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
@@ -403,6 +415,8 @@ const availabilityFilter = ref('')
 
 const detailVisible = ref(false)
 const detailLoading = ref(false)
+const diagVisible = ref(false)
+const diagDevice = ref({})
 const detail = ref({ device: null, interfaces: [], trend: { series: [] } })
 
 const healthSamples = ref({ latest_ts: null, samples_24h: 0, sample_interval_seconds: null })
@@ -558,6 +572,12 @@ function formatAge(seconds) {
   if (value < 3600) return `${Math.round(value / 60)} 分钟前`
   if (value < 86400) return `${(value / 3600).toFixed(1)} 小时前`
   return `${(value / 86400).toFixed(1)} 天前`
+}
+
+function openDiagnostics(device) {
+  if (!device?.id) return
+  diagDevice.value = device
+  diagVisible.value = true
 }
 
 async function loadCollectionHealth() {

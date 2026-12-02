@@ -8,6 +8,7 @@ from .telemetry_views import TelemetryViewSet
 from .views import (
     AlertViewSet,
     CapacityViewSet,
+    CollectionDiagnosticsView,
     CollectionHealthView,
     HealthSampleView,
     HostResourceRecordView,
@@ -54,6 +55,11 @@ urlpatterns = [
         'monitoring/health-samples/',
         HealthSampleView.as_view(),
         name='netops-monitoring-health-samples',
+    ),
+    path(
+        'monitoring/collection-diagnostics/',
+        CollectionDiagnosticsView.as_view(),
+        name='netops-monitoring-collection-diagnostics',
     ),
     path(
         'knowledge-graph/',

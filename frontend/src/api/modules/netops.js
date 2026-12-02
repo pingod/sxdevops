@@ -185,6 +185,11 @@ export const getHostResources = (params = {}) => request.get('/netops/monitoring
 export const recordHostResource = () => request.post('/netops/monitoring/host-resources/record/')
 export const getHealthSampleCoverage = () => request.get('/netops/monitoring/health-samples/')
 export const recordHealthSample = () => request.post('/netops/monitoring/health-samples/')
+export const runCollectionDiagnostics = (data) => request.post(
+  '/netops/monitoring/collection-diagnostics/',
+  data,
+  { timeout: 30000 },
+)
 
 export const listAlerts = (params = {}) => request.get('/netops/alerts/', { params })
 export const getAlertSummary = () => request.get('/netops/alerts/summary/')
