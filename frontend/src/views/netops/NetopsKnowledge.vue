@@ -278,8 +278,9 @@
             <el-table-column label="更新时间" min-width="160">
               <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="250" fixed="right">
+            <el-table-column label="操作" width="300" fixed="right">
               <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="openSourceDetail(row)">详情</el-button>
                 <el-button link type="primary" size="small" @click="sourceAction(row, 'validate')">校验</el-button>
                 <el-button v-if="canManage && row.status !== 'active'" link type="primary" size="small" @click="sourceAction(row, 'enable')">启用</el-button>
                 <el-button v-if="canManage && row.status === 'active'" link type="warning" size="small" @click="sourceAction(row, 'disable')">停用</el-button>
@@ -935,6 +936,141 @@
       </template>
     </el-dialog>
 
+    <el-drawer v-model="sourceDetail.visible" title="知识来源详情" size="68%">
+      <div v-loading="sourceDetail.loading">
+        <template v-if="sourceDetail.source">
+          <el-descriptions :column="2" border size="small">
+            <el-descriptions-item label="来源" :span="2">{{ sourceDetail.source.name || sourceDetail.source.canonical_url }}</el-descriptions-item>
+            <el-descriptions-item label="URL" :span="2">{{ sourceDetail.source.canonical_url || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="类型">{{ registryTypeLabel(sourceDetail.source.source_type) }}</el-descriptions-item>
+            <el-descriptions-item label="子类型">{{ sourceDetail.source.source_kind || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="状态">
+              <el-tag size="small" :type="statusTagType(sourceDetail.source.status)">{{ statusLabel(sourceDetail.source.status) }}</el-tag>
+            </el-descriptions-item>
+            <el-descriptions-item label="校验">
+              <el-tag size="small" :type="sourceDetail.source.validation_status === 'valid' ? 'success' : sourceDetail.source.validation_status === 'invalid' ? 'danger' : 'info'">
+                {{ sourceDetail.source.validation_status === 'valid' ? '通过' : sourceDetail.source.validation_status === 'invalid' ? '未通过' : '待校验' }}
+              </el-tag>
+            </el-descriptions-item>
+          </el-descriptions>
+
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar" style="margin-top: 16px">
+            <div class="workbench-toolbar-left">
+              <span class="netops-device-sub">刷新健康度</span>
+              <el-tag v-if="sourceDetail.status" size="small" :type="freshnessTagType(sourceDetail.status.freshness_status)">
+                {{ freshnessLabel(sourceDetail.status.freshness_status) }}
+              </el-tag>
+              <span class="netops-device-sub" v-if="sourceDetail.status">
+                最近检查 {{ formatTime(sourceDetail.status.last_checked_at) }} · 结果 {{ sourceDetail.status.last_outcome || '-' }} · 观测 {{ sourceDetail.status.observation_count || 0 }} 条
+              </span>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button :loading="sourceDetail.loading" @click="reloadSourceDetail">刷新</el-button>
+            </div>
+          </div>
+          <el-alert
+            v-if="sourceDetail.status && sourceDetail.status.last_error_code"
+            type="warning"
+            :closable="false"
+            show-icon
+            style="margin-bottom: 12px"
+            :title="`最近一次抓取错误：${sourceDetail.status.last_error_code}`"
+          />
+
+          <el-tabs v-model="sourceDetail.tab">
+            <el-tab-pane :label="`版本（${sourceDetail.versions.total}）`" name="versions">
+              <el-table v-loading="sourceDetail.loading" :data="sourceDetail.versions.items" stripe empty-text="暂无抓取版本">
+                <el-table-column label="版本" width="70">
+                  <template #default="{ row }">v{{ row.version_no || '-' }}</template>
+                </el-table-column>
+                <el-table-column label="抓取时间" min-width="165">
+                  <template #default="{ row }">{{ formatTime(row.fetched_at) }}</template>
+                </el-table-column>
+                <el-table-column label="状态" width="100">
+                  <template #default="{ row }">
+                    <el-tag size="small" :type="row.status === 'verified' ? 'success' : 'info'">{{ row.status || '-' }}</el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="解析器" min-width="120">
+                  <template #default="{ row }">
+                    <span>{{ row.parser_name || '-' }}</span>
+                    <span class="netops-device-sub">{{ row.parser_version || '' }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="HTTP" width="80">
+                  <template #default="{ row }">{{ row.http_status || '-' }}</template>
+                </el-table-column>
+                <el-table-column label="字节" width="100">
+                  <template #default="{ row }">{{ formatBytes(row.byte_size) }}</template>
+                </el-table-column>
+                <el-table-column label="内容哈希" min-width="180">
+                  <template #default="{ row }"><span class="netops-device-sub">{{ shortHash(row.content_hash) }}</span></template>
+                </el-table-column>
+                <el-table-column label="错误码" width="120">
+                  <template #default="{ row }">{{ row.error_code || '-' }}</template>
+                </el-table-column>
+              </el-table>
+              <el-pagination
+                v-if="sourceDetail.versions.total > sourceDetail.versions.pageSize"
+                layout="prev, pager, next"
+                :current-page="sourceDetail.versions.page"
+                :page-size="sourceDetail.versions.pageSize"
+                :total="sourceDetail.versions.total"
+                style="margin-top: 12px"
+                @current-change="(page) => changeSourceDetailPage('versions', page)"
+              />
+            </el-tab-pane>
+
+            <el-tab-pane :label="`刷新观测（${sourceDetail.observations.total}）`" name="observations">
+              <el-table v-loading="sourceDetail.loading" :data="sourceDetail.observations.items" stripe empty-text="暂无刷新观测">
+                <el-table-column label="检查时间" min-width="165">
+                  <template #default="{ row }">{{ formatTime(row.checked_at) }}</template>
+                </el-table-column>
+                <el-table-column label="结果" width="110">
+                  <template #default="{ row }">
+                    <el-tag size="small" :type="row.outcome === 'failed' ? 'danger' : row.outcome === 'changed' ? 'warning' : 'success'">
+                      {{ observationOutcomeLabel(row.outcome) }}
+                    </el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="检测类型" min-width="130">
+                  <template #default="{ row }">{{ detectionLabel(row.detection_type) }}</template>
+                </el-table-column>
+                <el-table-column label="方法" width="80">
+                  <template #default="{ row }">{{ row.request_method || '-' }}</template>
+                </el-table-column>
+                <el-table-column label="HTTP" width="80">
+                  <template #default="{ row }">{{ row.http_status || '-' }}</template>
+                </el-table-column>
+                <el-table-column label="字节" width="100">
+                  <template #default="{ row }">{{ formatBytes(row.byte_size) }}</template>
+                </el-table-column>
+                <el-table-column label="内容哈希" min-width="180">
+                  <template #default="{ row }"><span class="netops-device-sub">{{ shortHash(row.content_hash) }}</span></template>
+                </el-table-column>
+                <el-table-column label="错误码" width="120">
+                  <template #default="{ row }">{{ row.error_code || '-' }}</template>
+                </el-table-column>
+                <el-table-column label="替换地址" min-width="180">
+                  <template #default="{ row }">{{ row.replacement_url || '-' }}</template>
+                </el-table-column>
+              </el-table>
+              <el-pagination
+                v-if="sourceDetail.observations.total > sourceDetail.observations.pageSize"
+                layout="prev, pager, next"
+                :current-page="sourceDetail.observations.page"
+                :page-size="sourceDetail.observations.pageSize"
+                :total="sourceDetail.observations.total"
+                style="margin-top: 12px"
+                @current-change="(page) => changeSourceDetailPage('observations', page)"
+              />
+            </el-tab-pane>
+          </el-tabs>
+        </template>
+        <el-empty v-else-if="!sourceDetail.loading" description="来源不存在或已被删除" />
+      </div>
+    </el-drawer>
+
     <el-dialog v-model="sourceDialog.visible" title="新建知识来源" width="560px">
       <el-form label-width="110px">
         <el-form-item label="名称" required>
@@ -1321,6 +1457,9 @@ import {
   listKnowledgeDirectories,
   listKnowledgeDocuments,
   listKnowledgeSources,
+  listKnowledgeSourceVersions,
+  listKnowledgeSourceRefreshObservations,
+  getKnowledgeSourceRefreshStatus,
   performKnowledgeDocumentAction,
   reindexKnowledgeDocument,
   renameKnowledgeDirectory,
@@ -1400,6 +1539,15 @@ const bases = reactive({ items: [] })
 const sources = reactive({ items: [] })
 const sourceStatus = ref('all')
 const sourceSearch = ref('')
+const sourceDetail = reactive({
+  visible: false,
+  loading: false,
+  tab: 'versions',
+  source: null,
+  status: null,
+  versions: { items: [], total: 0, page: 1, pageSize: 10 },
+  observations: { items: [], total: 0, page: 1, pageSize: 10 },
+})
 const catalog = reactive({ items: [], total: 0, collectionKind: '' })
 const catalogSearch = ref('')
 const catalogStatus = ref('all')
@@ -1569,6 +1717,44 @@ function registryTypeLabel(value) {
     api: 'API 来源',
   }
   return map[String(value || '')] || value || '-'
+}
+function freshnessLabel(value) {
+  const map = { healthy: '正常', attention: '需关注', failed: '抓取失败', never_checked: '未检查' }
+  return map[String(value || '').toLowerCase()] || value || '-'
+}
+function freshnessTagType(value) {
+  const key = String(value || '').toLowerCase()
+  if (key === 'healthy') return 'success'
+  if (key === 'attention') return 'warning'
+  if (key === 'failed') return 'danger'
+  return 'info'
+}
+function observationOutcomeLabel(value) {
+  const map = {
+    not_modified: '未变更', unchanged: '未变更', changed: '已变更',
+    failed: '失败', removed: '已移除', replacement: '已替换',
+    version_updated: '版本更新',
+  }
+  return map[String(value || '').toLowerCase()] || value || '-'
+}
+function detectionLabel(value) {
+  const map = {
+    none: '无', etag: 'ETag', last_modified: 'Last-Modified', content_hash: '内容哈希',
+    version_signal: '版本信号', removed: '来源移除', replacement: '地址替换',
+    version_updated: '版本更新', unchanged: '未变更',
+  }
+  return map[String(value || '').toLowerCase()] || value || '-'
+}
+function formatBytes(value) {
+  const size = Number(value)
+  if (!Number.isFinite(size) || size <= 0) return '-'
+  if (size < 1024) return `${size} B`
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
+  return `${(size / 1024 / 1024).toFixed(1)} MB`
+}
+function shortHash(value) {
+  const text = String(value || '')
+  return text.length > 16 ? `${text.slice(0, 12)}…${text.slice(-4)}` : text || '-'
 }
 function trustLabel(value) {
   const map = { trusted: '可信', internal: '内部', untrusted: '未验证' }
@@ -1897,6 +2083,74 @@ async function sourceAction(row, action) {
     await loadSources()
   } catch (error) {
     // 错误提示由请求层统一处理
+  }
+}
+
+function openSourceDetail(row) {
+  Object.assign(sourceDetail, {
+    visible: true,
+    tab: 'versions',
+    source: row,
+    status: null,
+    versions: { items: [], total: 0, page: 1, pageSize: 10 },
+    observations: { items: [], total: 0, page: 1, pageSize: 10 },
+  })
+  reloadSourceDetail()
+}
+
+async function reloadSourceDetail() {
+  if (!sourceDetail.source?.id) return
+  sourceDetail.loading = true
+  try {
+    const [status, versions, observations] = await Promise.all([
+      getKnowledgeSourceRefreshStatus(sourceDetail.source.id),
+      listKnowledgeSourceVersions(sourceDetail.source.id, {
+        page: sourceDetail.versions.page,
+        page_size: sourceDetail.versions.pageSize,
+      }),
+      listKnowledgeSourceRefreshObservations(sourceDetail.source.id, {
+        limit: 50,
+        page: sourceDetail.observations.page,
+        page_size: sourceDetail.observations.pageSize,
+      }),
+    ])
+    sourceDetail.status = status || null
+    sourceDetail.versions.items = Array.isArray(versions?.items) ? versions.items : []
+    sourceDetail.versions.total = Number(versions?.total || 0)
+    sourceDetail.observations.items = Array.isArray(observations?.items) ? observations.items : []
+    sourceDetail.observations.total = Number(observations?.total || 0)
+  } catch (error) {
+    sourceDetail.status = null
+    sourceDetail.versions.items = []
+    sourceDetail.observations.items = []
+  } finally {
+    sourceDetail.loading = false
+  }
+}
+
+async function changeSourceDetailPage(kind, page) {
+  if (!sourceDetail.source?.id) return
+  const target = sourceDetail[kind]
+  target.page = page
+  sourceDetail.loading = true
+  try {
+    if (kind === 'versions') {
+      const data = await listKnowledgeSourceVersions(sourceDetail.source.id, {
+        page, page_size: target.pageSize,
+      })
+      target.items = Array.isArray(data?.items) ? data.items : []
+      target.total = Number(data?.total || 0)
+    } else {
+      const data = await listKnowledgeSourceRefreshObservations(sourceDetail.source.id, {
+        limit: 50, page, page_size: target.pageSize,
+      })
+      target.items = Array.isArray(data?.items) ? data.items : []
+      target.total = Number(data?.total || 0)
+    }
+  } catch (error) {
+    target.items = []
+  } finally {
+    sourceDetail.loading = false
   }
 }
 

@@ -132,6 +132,9 @@ class KnowledgeSourceViewSet(NetopsServiceViewSet):
         'validate': 'netops.knowledge.manage',
         'enable': 'netops.knowledge.manage',
         'disable': 'netops.knowledge.manage',
+        'versions': 'netops.knowledge.view',
+        'refresh_observations': 'netops.knowledge.view',
+        'refresh_status': 'netops.knowledge.view',
     }
 
     def list(self, request):
@@ -224,6 +227,27 @@ class KnowledgeSourceViewSet(NetopsServiceViewSet):
             resource_id=pk,
         )
         return Response(payload)
+
+    @action(detail=True, methods=['get'], url_path='versions')
+    def versions(self, request, pk=None):
+        payload = _run(
+            sources.list_versions, pk, request.query_params, self.netops_user()
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['get'], url_path='refresh-observations')
+    def refresh_observations(self, request, pk=None):
+        payload = _run(
+            sources.list_refresh_observations,
+            pk,
+            request.query_params,
+            self.netops_user(),
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['get'], url_path='refresh-status')
+    def refresh_status(self, request, pk=None):
+        return Response(_run(sources.refresh_status, pk, self.netops_user()))
 
 
 class KnowledgeCatalogViewSet(NetopsServiceViewSet):

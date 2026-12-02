@@ -123,6 +123,18 @@ class KnowledgeRouteTests(SimpleTestCase):
             '/api/netops/knowledge/sources/s-1/validate/',
         )
         self.assertEqual(
+            reverse('netops-knowledge-source-versions', args=['s-1']),
+            '/api/netops/knowledge/sources/s-1/versions/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-source-refresh-observations', args=['s-1']),
+            '/api/netops/knowledge/sources/s-1/refresh-observations/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-source-refresh-status', args=['s-1']),
+            '/api/netops/knowledge/sources/s-1/refresh-status/',
+        )
+        self.assertEqual(
             reverse('netops-knowledge-catalog-aliases'),
             '/api/netops/knowledge/catalog/aliases/',
         )
