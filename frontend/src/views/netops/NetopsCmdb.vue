@@ -442,6 +442,7 @@
               <el-button type="primary" @click="loadVlans">查询</el-button>
             </div>
             <div class="workbench-card-actions">
+              <el-button :loading="vlanExport.loading" @click="exportVlanInventory">导出清单</el-button>
               <el-button v-if="canManage" :loading="vlanReconcile.loading" @click="runVlanReconcile">重算目录</el-button>
               <el-button v-if="canManage" type="primary" @click="openVlanDialog()">新建 VLAN</el-button>
             </div>
@@ -458,8 +459,9 @@
               </template>
             </el-table-column>
             <el-table-column prop="discovery_source" label="来源" width="120" />
-            <el-table-column label="操作" width="200" fixed="right">
+            <el-table-column label="操作" width="290" fixed="right">
               <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="openVlanDetails(row)">端口与终端</el-button>
                 <el-button link type="primary" size="small" @click="openVlanEvidence(row)">来源证据</el-button>
                 <el-button v-if="canManage" link type="primary" size="small" @click="openVlanDialog(row)">编辑</el-button>
                 <el-button v-if="canManage" link type="danger" size="small" @click="removeVlan(row)">删除</el-button>
@@ -1137,6 +1139,66 @@
       </div>
     </el-drawer>
 
+    <el-drawer v-model="vlanDetail.visible" :title="vlanDetailTitle" size="760px">
+      <div v-loading="vlanDetail.loading" class="vlan-evidence">
+        <div class="vlan-evidence-head">
+          <el-tag v-if="vlanDetail.data.observed_only" type="warning" effect="plain">仅观测</el-tag>
+          <el-tag type="info" effect="plain">端口 {{ vlanDetail.data.meta.port_count }}</el-tag>
+          <el-tag v-if="vlanDetail.data.meta.undocumented_port_count" type="warning" effect="plain">
+            无描述端口 {{ vlanDetail.data.meta.undocumented_port_count }}
+          </el-tag>
+          <el-tag type="info" effect="plain">ARP {{ vlanDetail.data.meta.arp_count }}</el-tag>
+          <el-tag type="info" effect="plain">MAC {{ vlanDetail.data.meta.mac_count }}</el-tag>
+          <span class="vlan-evidence-sub">{{ vlanDetailGeneratedAt }}</span>
+        </div>
+        <div class="vlan-evidence-sources">
+          <el-tag v-if="vlanDetail.data.meta.interface_collected_at" effect="plain" size="small">
+            接口采集 {{ vlanDetail.data.meta.interface_collected_at }}
+          </el-tag>
+          <el-tag v-if="vlanDetail.data.meta.arp_collected_at" effect="plain" size="small">
+            ARP 采集 {{ vlanDetail.data.meta.arp_collected_at }}
+          </el-tag>
+          <el-tag v-if="vlanDetail.data.meta.mac_collected_at" effect="plain" size="small">
+            MAC 采集 {{ vlanDetail.data.meta.mac_collected_at }}
+          </el-tag>
+          <el-tag v-if="vlanDetail.data.meta.endpoint_last_seen_at" effect="plain" size="small">
+            终端最近观测 {{ vlanDetail.data.meta.endpoint_last_seen_at }}
+          </el-tag>
+        </div>
+        <div class="netops-drawer-title">接入端口</div>
+        <el-table :data="vlanDetail.data.port_detail_rows" stripe size="small">
+          <el-table-column label="设备" min-width="150">
+            <template #default="{ row }">
+              <div class="netops-device-cell">
+                <span class="netops-device-name">{{ row.device_hostname || row.device_id || '-' }}</span>
+                <span class="netops-device-sub">{{ row.device_ip || '-' }}</span>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column prop="interface_name" label="接口" width="130" />
+          <el-table-column prop="description" label="描述" min-width="140" />
+          <el-table-column prop="port_mode" label="端口模式" width="100" />
+          <el-table-column prop="tagging" label="打标" width="90" />
+          <el-table-column label="来源" width="140">
+            <template #default="{ row }">{{ evidenceSourceLabel(row.source) }}</template>
+          </el-table-column>
+          <template #empty><el-empty description="暂无接入端口" :image-size="70" /></template>
+        </el-table>
+        <div class="netops-drawer-title">ARP / MAC 终端</div>
+        <el-table :data="vlanDetail.data.endpoint_details" stripe size="small">
+          <el-table-column prop="source" label="来源" width="80" />
+          <el-table-column prop="ip_address" label="地址" width="140" />
+          <el-table-column prop="mac_address" label="MAC" width="160" />
+          <el-table-column prop="interface_name" label="接口" width="120" />
+          <el-table-column label="设备" min-width="130">
+            <template #default="{ row }">{{ row.device_hostname || row.device_ip || '-' }}</template>
+          </el-table-column>
+          <el-table-column prop="last_updated" label="最近更新" width="170" />
+          <template #empty><el-empty description="暂无终端明细" :image-size="70" /></template>
+        </el-table>
+      </div>
+    </el-drawer>
+
     <el-dialog v-model="vlanDialog.visible" :title="vlanDialog.id ? '编辑 VLAN' : '新建 VLAN'" width="520px">
       <el-form label-width="90px">
         <el-form-item label="VLAN ID"><el-input-number v-model="vlanDialog.form.vlan_id" :min="1" :max="4094" /></el-form-item>
@@ -1395,9 +1457,11 @@ import {
   deleteVlanBusinessBinding,
   downloadCmdbSiteImportTemplate,
   exportCmdbSites,
+  exportCmdbVlans,
   getCmdbFieldAuthority,
   getCmdbRackLayout,
   getCmdbRacksHall,
+  getCmdbVlanDetails,
   getCmdbVlanEvidence,
   getRackDevicePorts,
   importCmdbSites,
@@ -1560,6 +1624,19 @@ const vlanEvidence = reactive({
   visible: false, loading: false, vlan: null, live: false, total: 0, deviceCount: 0,
   sources: [], items: [], page: 1, pageSize: 20,
 })
+const emptyVlanDetail = () => ({
+  observed_only: false,
+  port_detail_rows: [],
+  endpoint_details: [],
+  meta: {
+    port_count: 0, undocumented_port_count: 0, arp_count: 0, mac_count: 0,
+    endpoint_last_seen_at: '', interface_collected_at: '',
+    arp_collected_at: '', mac_collected_at: '',
+  },
+  generated_at: '',
+})
+const vlanDetail = reactive({ visible: false, loading: false, vlan: null, data: emptyVlanDetail() })
+const vlanExport = reactive({ loading: false })
 const vlanReconcile = reactive({ loading: false })
 const bindingDialog = reactive({ visible: false, id: '', saving: false, form: {} })
 const vrfDialog = reactive({ visible: false, id: '', saving: false, form: {} })
@@ -2850,6 +2927,54 @@ const vlanEvidenceTitle = computed(() => {
   return `VLAN ${vlan.vlan_id}${vlan.name ? ` · ${vlan.name}` : ''}${site ? ` · ${site}` : ''} 来源证据`
 })
 
+const vlanDetailTitle = computed(() => {
+  const vlan = vlanDetail.vlan
+  if (!vlan) return 'VLAN 端口与终端'
+  const site = vlan.site_name || vlan.site_id
+  return `VLAN ${vlan.vlan_id}${vlan.name ? ` · ${vlan.name}` : ''}${site ? ` · ${site}` : ''} 端口与终端`
+})
+
+const vlanDetailGeneratedAt = computed(() => {
+  const value = vlanDetail.data.generated_at
+  return value ? `生成于 ${value.replace('T', ' ').replace('+00:00', ' UTC')}` : ''
+})
+
+function openVlanDetails(row) {
+  vlanDetail.visible = true
+  vlanDetail.vlan = row
+  vlanDetail.data = emptyVlanDetail()
+  loadVlanDetail()
+}
+
+async function loadVlanDetail() {
+  if (!vlanDetail.vlan?.id) return
+  vlanDetail.loading = true
+  try {
+    const params = {}
+    if (vlanFilters.site_id) params.site_id = vlanFilters.site_id
+    const data = await getCmdbVlanDetails(vlanDetail.vlan.id, params)
+    vlanDetail.data = { ...emptyVlanDetail(), ...(data || {}) }
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载 VLAN 端口与终端明细失败'))
+  } finally {
+    vlanDetail.loading = false
+  }
+}
+
+async function exportVlanInventory() {
+  vlanExport.loading = true
+  try {
+    const params = {}
+    if (vlanFilters.site_id) params.site_id = vlanFilters.site_id
+    const blob = await exportCmdbVlans(params)
+    downloadBlob(blob, 'vlan_inventory.csv')
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '导出 VLAN 清单失败'))
+  } finally {
+    vlanExport.loading = false
+  }
+}
+
 const EVIDENCE_SOURCE_LABELS = {
   interface_access: '接口 access/native VLAN',
   interface_trunk: '接口 allowed VLAN',
@@ -2857,6 +2982,9 @@ const EVIDENCE_SOURCE_LABELS = {
   arp_table: 'ARP 表',
   mac_table: 'MAC 地址表',
   cli_vlan: 'CLI VLAN 快照',
+  shared_interface: '共享接口',
+  arp: 'ARP 表',
+  mac: 'MAC 地址表',
 }
 
 function evidenceSourceLabel(source) {

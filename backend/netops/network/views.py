@@ -33,6 +33,7 @@ from . import rack_quality_ops
 from . import rack_type_ops
 from . import site_io
 from . import vip_ops
+from . import vlan_detail_ops
 from . import vlan_discovery_ops
 from . import vlan_binding_ops
 from . import reconciliation_ops_service
@@ -704,6 +705,8 @@ class VlanViewSet(NetopsServiceViewSet):
         'partial_update': 'netops.cmdb.manage',
         'destroy': 'netops.cmdb.manage',
         'evidence': 'netops.cmdb.view',
+        'details': 'netops.cmdb.view',
+        'export': 'netops.cmdb.view',
         'reconcile': 'netops.cmdb.manage',
     }
 
@@ -811,6 +814,32 @@ class VlanViewSet(NetopsServiceViewSet):
             },
         )
         return Response(payload)
+
+    @action(detail=True, methods=['get'])
+    def details(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = _run(
+                vlan_detail_ops.load_details, conn, self.netops_user(), pk,
+                site_id=_query(request, 'site_id'),
+                device_id=_query(request, 'device_id'),
+            )
+        return Response(payload)
+
+    @action(detail=False, methods=['get'])
+    def export(self, request):
+        with engine_connection() as conn:
+            rows, generated_at = _run(
+                vlan_detail_ops.export_rows, conn, self.netops_user(),
+                site_id=_query(request, 'site_id'),
+            )
+        content = '\ufeff' + vlan_detail_ops.render_csv(rows)
+        response = HttpResponse(
+            content.encode('utf-8'), content_type='text/csv; charset=utf-8',
+        )
+        response['Content-Disposition'] = 'attachment; filename="vlan_inventory.csv"'
+        response['X-Total-Count'] = str(len(rows))
+        response['X-Generated-At'] = generated_at
+        return response
 
 
 class VlanBusinessBindingViewSet(NetopsServiceViewSet):

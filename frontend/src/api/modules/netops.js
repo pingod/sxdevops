@@ -505,6 +505,8 @@ export const createCmdbVlan = (data) => request.post('/netops/cmdb-vlans/', data
 export const updateCmdbVlan = (id, data) => request.put(`/netops/cmdb-vlans/${id}/`, data)
 export const deleteCmdbVlan = (id) => request.delete(`/netops/cmdb-vlans/${id}/`)
 export const getCmdbVlanEvidence = (id, params = {}) => request.get(`/netops/cmdb-vlans/${id}/evidence/`, { params })
+export const getCmdbVlanDetails = (id, params = {}) => request.get(`/netops/cmdb-vlans/${id}/details/`, { params })
+export const exportCmdbVlans = (params = {}) => request.get('/netops/cmdb-vlans/export/', { params, responseType: 'blob' })
 export const reconcileCmdbVlans = (data = {}) => request.post('/netops/cmdb-vlans/reconcile/', data)
 export const listVlanBusinessBindings = (params = {}) => request.get('/netops/cmdb-vlan-business-bindings/', { params })
 export const createVlanBusinessBinding = (data) => request.post('/netops/cmdb-vlan-business-bindings/', data)
