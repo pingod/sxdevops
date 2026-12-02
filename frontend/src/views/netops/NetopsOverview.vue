@@ -36,6 +36,48 @@
     <div class="workbench-card release-content-card">
       <div class="section-toolbar">
         <div class="toolbar-head">
+          <span class="toolbar-title">库存总量</span>
+          <span class="toolbar-desc">设备与接口计数、接口运行状态与 CRC 错误累计，只统计台账数量，不返回明细。</span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-button :loading="inventoryLoading" @click="loadInventory">刷新库存</el-button>
+        </div>
+      </div>
+
+      <div class="inventory-summary-grid">
+        <div class="inventory-summary-item">
+          <span class="inventory-summary-label">设备总数</span>
+          <span class="inventory-summary-value">{{ inventory.devices_count || 0 }}</span>
+        </div>
+        <div class="inventory-summary-item">
+          <span class="inventory-summary-label">接口总数</span>
+          <span class="inventory-summary-value">{{ inventory.interfaces_count || 0 }}</span>
+        </div>
+        <div class="inventory-summary-item inventory-summary-item--success">
+          <span class="inventory-summary-label">运行中接口</span>
+          <span class="inventory-summary-value">{{ inventory.interfaces_up_count || 0 }}</span>
+        </div>
+        <div class="inventory-summary-item">
+          <span class="inventory-summary-label">非运行接口</span>
+          <span class="inventory-summary-value">{{ inventory.interfaces_down_count || 0 }}</span>
+        </div>
+        <div
+          class="inventory-summary-item"
+          :class="{ 'inventory-summary-item--danger': (inventory.total_crc_errors || 0) > 0 }"
+        >
+          <span class="inventory-summary-label">CRC 错误累计</span>
+          <span class="inventory-summary-value">{{ inventory.total_crc_errors || 0 }}</span>
+        </div>
+      </div>
+
+      <div v-if="inventoryError" class="netops-error">
+        库存概览加载失败：{{ inventoryError }}
+      </div>
+    </div>
+
+    <div class="workbench-card release-content-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
           <span class="toolbar-title">吸收进度</span>
           <span class="toolbar-desc">后台作业与调度进程随镜像启动，模块开关由 NETOPS_MODULES 控制。</span>
         </div>
@@ -67,10 +109,31 @@
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { getNetopsStatus } from '@/api/modules/netops'
+import { getInventorySummary, getNetopsStatus } from '@/api/modules/netops'
 
 const loading = ref(false)
 const status = ref({ modules: [], database: {} })
+
+const inventoryLoading = ref(false)
+const inventory = ref({})
+const inventoryError = ref('')
+
+function errorText(error, fallback) {
+  return error?.response?.data?.detail || error?.message || fallback
+}
+
+async function loadInventory() {
+  inventoryLoading.value = true
+  inventoryError.value = ''
+  try {
+    inventory.value = (await getInventorySummary()) || {}
+  } catch (error) {
+    inventory.value = {}
+    inventoryError.value = errorText(error, '库存接口不可用')
+  } finally {
+    inventoryLoading.value = false
+  }
+}
 
 const modules = computed(() => status.value.modules || [])
 const databaseReady = computed(() => Boolean(status.value.database?.ready))
@@ -129,7 +192,10 @@ async function load() {
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  loadInventory()
+})
 </script>
 
 <style scoped>
@@ -172,5 +238,55 @@ onMounted(load)
   margin-top: 12px;
   font-size: 13px;
   color: var(--el-color-danger);
+}
+
+.inventory-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+  padding: 16px;
+}
+
+.inventory-summary-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--el-border-color-lighter);
+  background: var(--el-fill-color-blank);
+}
+
+.inventory-summary-item--success {
+  border-color: var(--el-color-success-light-5);
+  background: var(--el-color-success-light-9);
+}
+
+.inventory-summary-item--danger {
+  border-color: var(--el-color-danger-light-5);
+  background: var(--el-color-danger-light-9);
+}
+
+.inventory-summary-label {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.inventory-summary-value {
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+@media (max-width: 1200px) {
+  .inventory-summary-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 768px) {
+  .inventory-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 </style>

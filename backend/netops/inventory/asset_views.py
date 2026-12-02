@@ -12,7 +12,7 @@ from rest_framework.response import Response
 from netops.core.db import engine_connection
 from netops.core.views import NetopsAPIView, translate_engine_exception
 
-from . import asset_ops, asset_summary
+from . import asset_ops, asset_summary, inventory_summary
 
 PERMISSION = 'netops.device.view'
 
@@ -81,6 +81,18 @@ class AssetSummaryView(NetopsAPIView):
             raise ValidationError(str(exc)) from exc
         with engine_connection() as conn:
             payload = _run(asset_summary.build_summary, conn, soon_days)
+        return Response(payload)
+
+
+class InventorySummaryView(NetopsAPIView):
+    """库存总量概览：设备数、接口数与 CRC 错误累计，只返回计数。"""
+
+    netops_module = 'inventory'
+    required_permissions = (PERMISSION,)
+
+    def get(self, request):
+        with engine_connection() as conn:
+            payload = _run(inventory_summary.build_summary, conn)
         return Response(payload)
 
 

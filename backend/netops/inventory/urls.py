@@ -4,6 +4,7 @@ from rest_framework.routers import DefaultRouter
 
 from .asset_views import (
     AssetSummaryView,
+    InventorySummaryView,
     ServerAssetDetailView,
     ServerAssetListView,
     ServerAssetOptionsView,
@@ -30,6 +31,11 @@ urlpatterns = [
         'assets/summary/',
         AssetSummaryView.as_view(),
         name='netops-asset-summary',
+    ),
+    path(
+        'inventory/summary/',
+        InventorySummaryView.as_view(),
+        name='netops-inventory-summary',
     ),
     path(
         'assets/servers/',
