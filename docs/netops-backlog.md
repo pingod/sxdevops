@@ -18,7 +18,7 @@
 
 ## R6 · 故障影响面与只读处置建议
 
-- [ ] **故障影响面 / 处置建议** — 待完成。
+- [x] **故障影响面 / 处置建议** — 已完成（提交 52392f3）：`impact`/`playbooks` 只读接口与抽屉区块落地；7 + 98 个 monitoring 用例、check 与前端构建通过。
   范围：`IncidentViewSet` 增加 `impact`（GET，`sync` 可选）与 `playbooks`（GET）两个 action，包装 `monitoring_incident_service.get_incident_impact`/`recommend_incident_playbooks`；详情抽屉增加「影响面」「处置建议」区块。
   验收：两个 action 复用 `netops.incident.view`，事件不存在返回 404；处置建议响应固定 `policy.automatic_execution=false` 且不提供执行按钮；测试 mock 引擎函数，不访问数据库。
 
