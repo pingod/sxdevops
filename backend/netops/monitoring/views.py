@@ -1660,6 +1660,170 @@ class WanCorrelationViewSet(NetopsServiceViewSet):
         return Response(result)
 
 
+class WanLinkGroupViewSet(NetopsServiceViewSet):
+    """WAN 链路分组：主备/负载均衡成员编排。引擎不提供删除。"""
+
+    netops_module = 'monitoring'
+    required_permissions = ('netops.wan.view',)
+    rbac_permissions = {
+        'list': 'netops.wan.view',
+        'retrieve': 'netops.wan.view',
+        'create': 'netops.wan.view',
+        'update': 'netops.wan.view',
+        'partial_update': 'netops.wan.view',
+    }
+
+    def _groups(self):
+        from netops.engine.services import wan_p1_service
+
+        return _run(wan_p1_service.list_wan_link_groups, tenant_id='')
+
+    def list(self, request):
+        items = self._groups()
+        return Response({'items': items, 'total': len(items)})
+
+    def retrieve(self, request, pk=None):
+        for item in self._groups():
+            if str(item.get('id')) == str(pk):
+                return Response(item)
+        raise NotFound('WAN 链路分组不存在')
+
+    def create(self, request):
+        return self._save_group(request, None, status.HTTP_201_CREATED)
+
+    def update(self, request, pk=None):
+        return self._save_group(request, pk)
+
+    def partial_update(self, request, pk=None):
+        return self._save_group(request, pk)
+
+    def _save_group(self, request, group_id, success_status=status.HTTP_200_OK):
+        _require_permission(request, 'netops.wan.manage', '没有管理 WAN 链路分组的权限。')
+        from netops.engine.services import wan_p1_service
+
+        payload = dict(request.data) if isinstance(request.data, dict) else {}
+        if group_id:
+            current = next(
+                (item for item in self._groups() if str(item.get('id')) == str(group_id)),
+                None,
+            )
+            if current is None:
+                raise NotFound('WAN 链路分组不存在')
+            merged = {
+                'group_name': current.get('group_name'),
+                'mode': current.get('mode'),
+                'site_id': current.get('site_id'),
+                'provider': current.get('provider'),
+                'enabled': current.get('enabled'),
+                'members': [
+                    {
+                        'link_id': member.get('link_id'),
+                        'role': member.get('role'),
+                        'priority': member.get('priority'),
+                        'weight': member.get('weight'),
+                    }
+                    for member in (current.get('members') or [])
+                ],
+            }
+            merged.update(payload)
+            payload = merged
+        result = _run(
+            wan_p1_service.upsert_wan_link_group,
+            payload, _wan_actor(request), group_id,
+        )
+        mirror_event(
+            request,
+            action='netops.wan.group.save',
+            title=f"保存 WAN 链路分组 {result.get('group_name') or ''}",
+            resource_type='netops.wan.link_group',
+            resource_id=str(result.get('id') or ''),
+            resource_name=str(result.get('group_name') or ''),
+            metadata={'mode': result.get('mode')},
+        )
+        return Response(result, status=success_status)
+
+
+class WanReportViewSet(NetopsServiceViewSet):
+    """WAN 报表：生成、列表、详情与导出标记。"""
+
+    netops_module = 'monitoring'
+    required_permissions = ('netops.wan.view',)
+    rbac_permissions = {
+        'list': 'netops.wan.view',
+        'retrieve': 'netops.wan.view',
+        'create': 'netops.wan.view',
+        'exported': 'netops.wan.view',
+    }
+
+    def list(self, request):
+        from netops.engine.services import wan_p1_service
+
+        try:
+            limit = int(request.query_params.get('limit') or 20)
+        except (TypeError, ValueError):
+            raise ValidationError('limit 必须是整数')
+        items = _run(
+            wan_p1_service.list_wan_reports,
+            report_type=str(request.query_params.get('report_type') or ''),
+            limit=limit,
+            tenant_id='',
+        )
+        return Response({'items': items, 'total': len(items)})
+
+    def retrieve(self, request, pk=None):
+        from netops.engine.services import wan_p1_service
+
+        payload = _run(wan_p1_service.get_wan_report, pk, tenant_id='')
+        if payload is None:
+            raise NotFound('WAN 报表不存在')
+        return Response(payload)
+
+    def create(self, request):
+        _require_permission(request, 'netops.wan.manage', '没有生成 WAN 报表的权限。')
+        from netops.engine.services import wan_p1_service
+
+        payload = request.data if isinstance(request.data, dict) else {}
+        result = _run(
+            wan_p1_service.generate_wan_report,
+            str(payload.get('report_type') or ''),
+            str(payload.get('period_start') or ''),
+            str(payload.get('period_end') or ''),
+            _wan_actor(request),
+        )
+        mirror_event(
+            request,
+            action='netops.wan.report.generate',
+            title=f"生成 WAN {result.get('report_type') or ''} 报表",
+            resource_type='netops.wan.report',
+            resource_id=str(result.get('report_id') or ''),
+            metadata={
+                'period_start': result.get('period_start'),
+                'period_end': result.get('period_end'),
+            },
+        )
+        return Response(result, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'], url_path='exported')
+    def exported(self, request, pk=None):
+        _require_permission(request, 'netops.wan.manage', '没有导出 WAN 报表的权限。')
+        from netops.engine.services import wan_p1_service
+
+        result = _run(
+            wan_p1_service.mark_wan_report_exported,
+            pk, _wan_actor(request), tenant_id='',
+        )
+        if result is None:
+            raise NotFound('WAN 报表不存在或尚未生成完成')
+        mirror_event(
+            request,
+            action='netops.wan.report.export',
+            title='标记 WAN 报表已导出',
+            resource_type='netops.wan.report',
+            resource_id=pk,
+        )
+        return Response(result)
+
+
 class CapacityViewSet(NetopsServiceViewSet):
     netops_module = 'monitoring'
     rbac_permissions = {

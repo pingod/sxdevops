@@ -27,7 +27,9 @@ from .views import (
     MonitoringViewSet,
     TopologyViewSet,
     WanCorrelationViewSet,
+    WanLinkGroupViewSet,
     WanLinkViewSet,
+    WanReportViewSet,
 )
 
 router = DefaultRouter()
@@ -40,6 +42,11 @@ router.register(
     'wan-correlations', WanCorrelationViewSet,
     basename='netops-wan-correlation',
 )
+router.register(
+    'wan-link-groups', WanLinkGroupViewSet,
+    basename='netops-wan-link-group',
+)
+router.register('wan-reports', WanReportViewSet, basename='netops-wan-report')
 router.register('capacity', CapacityViewSet, basename='netops-capacity')
 router.register('telemetry', TelemetryViewSet, basename='netops-telemetry')
 router.register('alert-config', AlertConfigViewSet, basename='netops-alert-config')

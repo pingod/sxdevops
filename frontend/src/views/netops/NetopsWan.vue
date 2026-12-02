@@ -430,6 +430,120 @@
             />
           </div>
         </el-tab-pane>
+
+        <el-tab-pane label="链路分组" name="groups">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <span class="netops-device-sub">
+                主备与负载均衡分组用于判断切换状态与合计带宽；成员必须来自同一站点与运营商。
+              </span>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button v-if="canManage" type="primary" @click="openGroupDialog()">
+                <el-icon><Plus /></el-icon>
+                新建分组
+              </el-button>
+            </div>
+          </div>
+
+          <el-table v-loading="groupsLoading" :data="groups" stripe>
+            <el-table-column label="分组" min-width="180">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.group_name }}</span>
+                  <span class="netops-device-sub">{{ groupModeLabel(row.mode) }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="站点" width="150">
+              <template #default="{ row }">{{ row.site_id || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="成员" width="80">
+              <template #default="{ row }">{{ (row.members || []).length }}</template>
+            </el-table-column>
+            <el-table-column label="合计带宽" min-width="200">
+              <template #default="{ row }">
+                下行 {{ formatBps(row.total_download_bps) }} · 上行 {{ formatBps(row.total_upload_bps) }}
+              </template>
+            </el-table-column>
+            <el-table-column label="分组健康" width="110">
+              <template #default="{ row }">
+                <el-tag size="small" :type="healthTagType(row.health_status)">{{ healthLabel(row.health_status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="切换状态" width="110">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.switch_status === 'switched' ? 'danger' : 'info'">
+                  {{ row.switch_status === 'switched' ? '已切换' : '待命' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column v-if="canManage" label="操作" width="100" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" @click="openGroupDialog(row)">编辑</el-button>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无 WAN 链路分组" :image-size="80" />
+            </template>
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane label="报表" name="reports">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-select v-model="reportTypeFilter" clearable placeholder="报表类型" style="width: 130px" @change="loadReports">
+                <el-option label="日报" value="daily" />
+                <el-option label="周报" value="weekly" />
+                <el-option label="月报" value="monthly" />
+              </el-select>
+              <el-button @click="loadReports">刷新</el-button>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button v-if="canManage" type="primary" @click="openReportDialog">
+                <el-icon><Plus /></el-icon>
+                生成报表
+              </el-button>
+            </div>
+          </div>
+
+          <el-table v-loading="reportsLoading" :data="reports" stripe @row-click="openReport">
+            <el-table-column label="类型" width="90">
+              <template #default="{ row }">{{ reportTypeLabel(row.report_type) }}</template>
+            </el-table-column>
+            <el-table-column label="统计区间" min-width="300">
+              <template #default="{ row }">
+                {{ formatTime(row.period_start) }} ~ {{ formatTime(row.period_end) }}
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.status === 'completed' ? 'success' : 'info'">
+                  {{ row.status === 'completed' ? '已完成' : row.status || '-' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="链路数" width="90">
+              <template #default="{ row }">{{ (row.result?.links || []).length }}</template>
+            </el-table-column>
+            <el-table-column label="生成人" width="110">
+              <template #default="{ row }">{{ row.generated_by || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="生成时间" width="170">
+              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+            </el-table-column>
+            <el-table-column label="导出" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.exported_at ? 'success' : 'info'">
+                  {{ row.exported_at ? '已导出' : '未导出' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无 WAN 报表" :image-size="80" />
+            </template>
+          </el-table>
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -621,6 +735,132 @@
             </el-table-column>
             <template #empty>
               <el-empty description="暂无证据" :image-size="60" />
+            </template>
+          </el-table>
+        </template>
+      </div>
+    </el-drawer>
+
+    <el-dialog
+      v-model="groupDialogVisible"
+      :title="groupForm.id ? '编辑 WAN 链路分组' : '新建 WAN 链路分组'"
+      width="680px"
+    >
+      <el-form label-width="100px">
+        <el-form-item label="分组名称" required>
+          <el-input v-model="groupForm.group_name" maxlength="120" />
+        </el-form-item>
+        <el-form-item label="模式">
+          <el-select v-model="groupForm.mode" style="width: 100%">
+            <el-option label="主备" value="primary_backup" />
+            <el-option label="负载均衡" value="load_balanced" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="站点">
+          <el-input v-model="groupForm.site_id" placeholder="留空表示不限站点" />
+        </el-form-item>
+        <el-form-item label="运营商">
+          <el-input v-model="groupForm.provider" placeholder="留空表示不限运营商" />
+        </el-form-item>
+        <el-form-item label="启用">
+          <el-switch v-model="groupForm.enabled" />
+        </el-form-item>
+        <el-form-item label="成员">
+          <div style="width: 100%">
+            <div
+              v-for="(member, index) in groupForm.members"
+              :key="index"
+              class="netops-detail-toolbar"
+            >
+              <el-select v-model="member.link_id" filterable placeholder="选择链路" style="width: 240px">
+                <el-option v-for="link in items" :key="link.id" :label="link.link_name" :value="link.id" />
+              </el-select>
+              <el-select v-model="member.role" style="width: 120px">
+                <el-option label="主" value="primary" />
+                <el-option label="备" value="backup" />
+                <el-option label="均衡" value="load_balanced" />
+              </el-select>
+              <el-input-number v-model="member.priority" :min="1" :max="9999" style="width: 120px" />
+              <el-button link type="danger" @click="groupForm.members.splice(index, 1)">移除</el-button>
+            </div>
+            <el-button size="small" @click="addGroupMember">添加成员</el-button>
+          </div>
+        </el-form-item>
+        <div class="netops-form-hint">主备模式下只能有一个主成员；成员必须引用已存在的 WAN 链路。</div>
+      </el-form>
+      <template #footer>
+        <el-button @click="groupDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="groupSaving" @click="saveGroup">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="reportDialogVisible" title="生成 WAN 报表" width="520px">
+      <el-form label-width="100px">
+        <el-form-item label="报表类型" required>
+          <el-select v-model="reportForm.report_type" style="width: 100%">
+            <el-option label="日报" value="daily" />
+            <el-option label="周报" value="weekly" />
+            <el-option label="月报" value="monthly" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="开始时间" required>
+          <el-date-picker v-model="reportForm.period_start" type="datetime" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="结束时间" required>
+          <el-date-picker v-model="reportForm.period_end" type="datetime" style="width: 100%" />
+        </el-form-item>
+        <div class="netops-form-hint">
+          报表基于 WAN 小时级采样生成；出向探测结果按目标聚合，无法折算为线路可用率，报表会标注为证据不足。
+        </div>
+      </el-form>
+      <template #footer>
+        <el-button @click="reportDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="reportGenerating" @click="generateReport">生成</el-button>
+      </template>
+    </el-dialog>
+
+    <el-drawer v-model="reportVisible" :title="`WAN 报表 · ${activeReport?.report_type || ''}`" size="60%">
+      <div v-loading="reportDetailLoading">
+        <template v-if="activeReport">
+          <el-descriptions :column="3" border size="small">
+            <el-descriptions-item label="报表编号">{{ activeReport.id || activeReport.report_id || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="类型">{{ reportTypeLabel(activeReport.report_type) }}</el-descriptions-item>
+            <el-descriptions-item label="版本">{{ activeReport.report_version || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="开始">{{ formatTime(activeReport.period_start) }}</el-descriptions-item>
+            <el-descriptions-item label="结束">{{ formatTime(activeReport.period_end) }}</el-descriptions-item>
+            <el-descriptions-item label="数据截止">{{ formatTime(activeReport.data_cutoff_at) }}</el-descriptions-item>
+          </el-descriptions>
+
+          <div class="netops-detail-toolbar" style="margin-top: 16px">
+            <span class="netops-device-sub">
+              链路 {{ (reportResult.links || []).length }} 条 · 告警汇总 {{ (reportResult.alerts || []).length }} 组 ·
+              探测证据 {{ reportResult.probe_evidence_status || '-' }}
+            </span>
+            <div class="workbench-card-actions" style="margin-left: auto">
+              <el-button v-if="canManage" size="small" type="primary" @click="markReportExported">
+                标记已导出
+              </el-button>
+            </div>
+          </div>
+
+          <h4 class="netops-drawer-title">链路指标</h4>
+          <el-table :data="reportResult.link_metrics || []" size="small" stripe max-height="360">
+            <el-table-column prop="link_name" label="链路" min-width="150" />
+            <el-table-column prop="provider" label="运营商" width="120" />
+            <el-table-column prop="site_name" label="站点" width="140" />
+            <el-table-column label="覆盖率" width="100">
+              <template #default="{ row }">{{ formatPercent(row.coverage_pct) }}</template>
+            </el-table-column>
+            <el-table-column label="P95 利用率" width="120">
+              <template #default="{ row }">{{ formatPercent(row.p95_utilization_pct) }}</template>
+            </el-table-column>
+            <el-table-column label="峰值利用率" width="120">
+              <template #default="{ row }">{{ formatPercent(row.peak_utilization_pct) }}</template>
+            </el-table-column>
+            <el-table-column prop="high_load_hours" label="高负载小时" width="110" />
+            <el-table-column prop="critical_load_hours" label="严重负载小时" width="110" />
+            <template #empty>
+              <el-empty description="暂无链路指标" :image-size="60" />
             </template>
           </el-table>
         </template>
@@ -826,6 +1066,13 @@ import echarts from '@/lib/echarts'
 import {
   archiveWanLink,
   createWanLink,
+  createWanLinkGroup,
+  generateWanReport,
+  getWanReport,
+  listWanLinkGroups,
+  listWanReports,
+  markWanReportExported,
+  updateWanLinkGroup,
   deleteWanLink,
   deleteWanMaintenanceWindow,
   deleteWanProbeBinding,
@@ -967,6 +1214,34 @@ const slaForm = reactive({
 const testingConfig = ref(false)
 const testingCollection = ref(false)
 const testResult = ref(null)
+const groups = ref([])
+const groupsLoading = ref(false)
+const groupDialogVisible = ref(false)
+const groupSaving = ref(false)
+const groupForm = reactive({
+  id: '',
+  group_name: '',
+  mode: 'primary_backup',
+  site_id: '',
+  provider: '',
+  enabled: true,
+  members: [],
+})
+
+const reports = ref([])
+const reportsLoading = ref(false)
+const reportTypeFilter = ref('')
+const reportDialogVisible = ref(false)
+const reportGenerating = ref(false)
+const reportForm = reactive({
+  report_type: 'daily',
+  period_start: null,
+  period_end: null,
+})
+const reportVisible = ref(false)
+const reportDetailLoading = ref(false)
+const activeReport = ref(null)
+const reportResult = computed(() => activeReport.value?.result || activeReport.value || {})
 
 const availableDevices = computed(() => {
   const siteId = linkForm.site_id
@@ -1795,6 +2070,151 @@ async function openCorrelation(row) {
   }
 }
 
+function groupModeLabel(mode) {
+  return { primary_backup: '主备', load_balanced: '负载均衡' }[mode] || mode || '-'
+}
+
+function reportTypeLabel(type) {
+  return { daily: '日报', weekly: '周报', monthly: '月报' }[type] || type || '-'
+}
+
+async function loadGroups() {
+  groupsLoading.value = true
+  try {
+    const data = await listWanLinkGroups()
+    groups.value = data?.items || []
+  } catch (error) {
+    ElMessage.error(errorText(error, '加载 WAN 链路分组失败'))
+  } finally {
+    groupsLoading.value = false
+  }
+}
+
+function addGroupMember() {
+  groupForm.members.push({ link_id: '', role: 'backup', priority: 100, weight: 1 })
+}
+
+function openGroupDialog(row = null) {
+  groupForm.id = row?.id || ''
+  groupForm.group_name = row?.group_name || ''
+  groupForm.mode = row?.mode || 'primary_backup'
+  groupForm.site_id = row?.site_id || ''
+  groupForm.provider = row?.provider || ''
+  groupForm.enabled = row?.enabled !== false
+  groupForm.members = (row?.members || []).map(member => ({
+    link_id: member.link_id,
+    role: member.role || 'backup',
+    priority: Number(member.priority ?? 100),
+    weight: Number(member.weight ?? 1),
+  }))
+  if (!groupForm.members.length) addGroupMember()
+  groupDialogVisible.value = true
+}
+
+async function saveGroup() {
+  if (!groupForm.group_name.trim()) {
+    ElMessage.warning('请填写分组名称')
+    return
+  }
+  const members = groupForm.members.filter(member => member.link_id)
+  groupSaving.value = true
+  try {
+    const payload = {
+      group_name: groupForm.group_name.trim(),
+      mode: groupForm.mode,
+      site_id: groupForm.site_id,
+      provider: groupForm.provider,
+      enabled: groupForm.enabled,
+      members: members.map(member => ({
+        link_id: member.link_id,
+        role: member.role,
+        priority: member.priority,
+        weight: member.weight,
+      })),
+    }
+    if (groupForm.id) await updateWanLinkGroup(groupForm.id, payload)
+    else await createWanLinkGroup(payload)
+    ElMessage.success('分组已保存')
+    groupDialogVisible.value = false
+    await loadGroups()
+  } catch (error) {
+    ElMessage.error(errorText(error, '保存 WAN 链路分组失败'))
+  } finally {
+    groupSaving.value = false
+  }
+}
+
+async function loadReports() {
+  reportsLoading.value = true
+  try {
+    const params = {}
+    if (reportTypeFilter.value) params.report_type = reportTypeFilter.value
+    const data = await listWanReports(params)
+    reports.value = data?.items || []
+  } catch (error) {
+    ElMessage.error(errorText(error, '加载 WAN 报表失败'))
+  } finally {
+    reportsLoading.value = false
+  }
+}
+
+function openReportDialog() {
+  const end = new Date()
+  const start = new Date(end.getTime() - 24 * 60 * 60 * 1000)
+  reportForm.report_type = 'daily'
+  reportForm.period_start = start
+  reportForm.period_end = end
+  reportDialogVisible.value = true
+}
+
+async function generateReport() {
+  if (!reportForm.period_start || !reportForm.period_end) {
+    ElMessage.warning('请选择统计区间')
+    return
+  }
+  reportGenerating.value = true
+  try {
+    await generateWanReport({
+      report_type: reportForm.report_type,
+      period_start: new Date(reportForm.period_start).toISOString(),
+      period_end: new Date(reportForm.period_end).toISOString(),
+    })
+    ElMessage.success('报表已生成')
+    reportDialogVisible.value = false
+    await loadReports()
+  } catch (error) {
+    ElMessage.error(errorText(error, '生成 WAN 报表失败'))
+  } finally {
+    reportGenerating.value = false
+  }
+}
+
+async function openReport(row) {
+  reportVisible.value = true
+  activeReport.value = row
+  reportDetailLoading.value = true
+  try {
+    const data = await getWanReport(row.id)
+    if (data) activeReport.value = data
+  } catch (error) {
+    ElMessage.error(errorText(error, '加载 WAN 报表详情失败'))
+  } finally {
+    reportDetailLoading.value = false
+  }
+}
+
+async function markReportExported() {
+  if (!activeReport.value) return
+  try {
+    const data = await markWanReportExported(activeReport.value.id)
+    if (data) activeReport.value = data
+    ElMessage.success('已标记为导出')
+    await loadReports()
+  } catch (error) {
+    ElMessage.error(errorText(error, '标记导出失败'))
+  }
+}
+
 function refreshActive() {
   if (activeTab.value === 'links') load()
   else if (activeTab.value === 'windows') loadWindows()
@@ -1802,6 +2222,8 @@ function refreshActive() {
   else if (activeTab.value === 'alerts') loadAlerts()
   else if (activeTab.value === 'bindings') loadBindings()
   else if (activeTab.value === 'correlations') loadCorrelations()
+  else if (activeTab.value === 'groups') loadGroups()
+  else if (activeTab.value === 'reports') loadReports()
 }
 
 watch(activeTab, (tab) => {
@@ -1810,6 +2232,8 @@ watch(activeTab, (tab) => {
   if (tab === 'alerts') loadAlerts()
   if (tab === 'bindings') loadBindings()
   if (tab === 'correlations') loadCorrelations()
+  if (tab === 'groups') loadGroups()
+  if (tab === 'reports') loadReports()
 })
 
 onMounted(() => {
