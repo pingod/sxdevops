@@ -464,6 +464,9 @@ export const listDeviceCollectionPlans = (params = {}) => request.get('/netops/c
 export const getDeviceCollectionPlan = (deviceId) => request.get(`/netops/collection-plans/device-plans/${deviceId}/`)
 export const updateDeviceCollectionPlan = (deviceId, data) => request.put(`/netops/collection-plans/device-plans/${deviceId}/`, data)
 export const resetDeviceCollectionPlan = (deviceId) => request.post(`/netops/collection-plans/device-plans/${deviceId}/reset/`)
+export const listCollectionAssignments = (params = {}) => request.get('/netops/collection-plans/assignments/', { params })
+export const getDeviceCollectionAssignments = (deviceId) => request.get(`/netops/collection-plans/device-plans/${deviceId}/assignments/`)
+export const previewDeviceCollectionAssignments = (deviceId) => request.post(`/netops/collection-plans/device-plans/${deviceId}/preview-assignments/`)
 
 // Wave 4：网络 CMDB
 export const listCmdbSites = (params = {}) => request.get('/netops/cmdb-sites/', { params })

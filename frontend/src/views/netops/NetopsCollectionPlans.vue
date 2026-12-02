@@ -55,7 +55,7 @@
         style="margin-bottom: 12px"
       />
 
-      <el-tabs v-model="activeTab">
+      <el-tabs v-model="activeTab" @tab-change="handleTabChange">
         <el-tab-pane label="采集目录与模板" name="templates">
           <el-table :data="catalog" size="small" stripe style="margin-bottom: 16px">
             <el-table-column label="采集器" min-width="180">
@@ -334,6 +334,120 @@
             </template>
           </el-table>
         </el-tab-pane>
+
+        <el-tab-pane label="分配浏览" name="assignments">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-select
+                v-model="assignmentForm.collector_id"
+                clearable
+                filterable
+                placeholder="采集器"
+                style="width: 180px"
+                @change="applyAssignmentFilters"
+              >
+                <el-option
+                  v-for="item in assignmentCollectors"
+                  :key="item.id"
+                  :label="item.name || item.id"
+                  :value="item.id"
+                />
+              </el-select>
+              <el-select
+                v-model="assignmentForm.enabled"
+                clearable
+                placeholder="启用状态"
+                style="width: 130px"
+                @change="applyAssignmentFilters"
+              >
+                <el-option label="已启用" value="true" />
+                <el-option label="已停用" value="false" />
+              </el-select>
+              <el-input
+                v-model="assignmentForm.q"
+                clearable
+                placeholder="搜索设备 / IP / 模块"
+                style="width: 220px"
+                @keyup.enter="applyAssignmentFilters"
+                @clear="applyAssignmentFilters"
+              />
+              <el-button @click="applyAssignmentFilters">查询</el-button>
+            </div>
+            <div class="workbench-toolbar-right">
+              <span v-if="assignmentScopeLimited" class="netops-device-sub">已按授权范围收敛</span>
+            </div>
+          </div>
+
+          <div class="audit-grid" style="margin-bottom: 12px">
+            <div class="audit-card audit-card--inline">
+              <div class="stat-value">{{ assignmentSummary.total }}</div>
+              <div class="stat-label">分配总数</div>
+            </div>
+            <div class="audit-card audit-card--inline audit-card--success">
+              <div class="stat-value">{{ assignmentSummary.enabled }}</div>
+              <div class="stat-label">已启用</div>
+            </div>
+            <div class="audit-card audit-card--inline audit-card--warning">
+              <div class="stat-value">{{ assignmentSummary.disabled }}</div>
+              <div class="stat-label">已停用</div>
+            </div>
+            <div class="audit-card audit-card--inline">
+              <div class="stat-value">{{ assignmentSummary.device_count }}</div>
+              <div class="stat-label">涉及设备</div>
+            </div>
+          </div>
+
+          <el-table v-loading="assignmentLoading" :data="assignments" size="small" stripe>
+            <el-table-column label="设备" min-width="200">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.hostname || row.asset_id }}</span>
+                  <span class="netops-device-sub">{{ row.ip_address || row.asset_id }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="采集模块" min-width="180">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.module_key || '-' }}</span>
+                  <span class="netops-device-sub">{{ row.variant_key || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="采集器" min-width="160">
+              <template #default="{ row }">{{ row.collector_name || row.collector_id || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="周期 / 超时" width="140">
+              <template #default="{ row }">{{ row.interval_seconds }}s / {{ row.scrape_timeout_seconds }}s</template>
+            </el-table-column>
+            <el-table-column label="来源" width="110">
+              <template #default="{ row }">
+                <el-tag size="small" type="info">{{ row.source_type || 'PLAN' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.enabled ? 'success' : 'info'">
+                  {{ row.enabled ? '启用' : '停用' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="last_compiled_at" label="最近编译" width="180" />
+            <template #empty>
+              <el-empty description="授权范围内暂无采集分配" :image-size="80" />
+            </template>
+          </el-table>
+
+          <div class="netops-pagination">
+            <el-pagination
+              layout="prev, pager, next, total"
+              :total="assignmentTotal"
+              :page-size="assignmentPageSize"
+              :current-page="assignmentPage"
+              @current-change="changeAssignmentPage"
+            />
+          </div>
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -415,6 +529,61 @@
             style="margin-top: 12px"
           />
 
+          <div class="netops-detail-toolbar" style="margin-top: 16px">
+            <span class="toolbar-title">分配预览</span>
+            <el-button :loading="previewLoading" @click="loadPreview">重新计算</el-button>
+          </div>
+
+          <div v-loading="previewLoading">
+            <template v-if="assignmentPreview">
+              <el-alert
+                :type="assignmentPreview.can_apply ? 'success' : 'warning'"
+                :closable="false"
+                show-icon
+                :title="assignmentPreview.can_apply
+                  ? `将生成 ${assignmentPreview.items.length} 条采集分配，可正常编译。`
+                  : '当前配置存在阻断项或未生成分配，暂不可应用。'"
+                style="margin-bottom: 12px"
+              />
+              <el-alert
+                v-for="issue in assignmentPreview.issues"
+                :key="issue"
+                type="error"
+                :closable="false"
+                show-icon
+                :title="issue"
+                style="margin-bottom: 8px"
+              />
+              <el-table :data="assignmentPreview.items" size="small" stripe>
+                <el-table-column label="采集模块" min-width="180">
+                  <template #default="{ row }">
+                    <div class="netops-device-cell">
+                      <span class="netops-device-name">{{ row.module_key || '-' }}</span>
+                      <span class="netops-device-sub">{{ row.variant_key || '-' }}</span>
+                    </div>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="collector_id" label="采集器" min-width="140" />
+                <el-table-column label="周期 / 超时" width="140">
+                  <template #default="{ row }">{{ row.interval_seconds }}s / {{ row.scrape_timeout_seconds }}s</template>
+                </el-table-column>
+                <el-table-column label="状态" width="100">
+                  <template #default="{ row }">
+                    <el-tag size="small" :type="row.enabled ? 'success' : 'info'">
+                      {{ row.enabled ? '启用' : '停用' }}
+                    </el-tag>
+                  </template>
+                </el-table-column>
+                <template #empty>
+                  <el-empty description="当前不会生成任何采集分配" :image-size="70" />
+                </template>
+              </el-table>
+              <div class="netops-form-hint" style="margin-left: 0; margin-top: 8px">
+                预览只计算编译结果，不写库、不触发采集、不下发设备配置。
+              </div>
+            </template>
+          </div>
+
           <div v-if="canManage" class="netops-detail-toolbar" style="margin-top: 16px">
             <el-select v-model="deviceForm.template" style="width: 180px" @change="applyTemplateDefaults">
               <el-option
@@ -460,9 +629,11 @@ import {
   getCollectionPlanByIp,
   getCollectionPlanCatalog,
   getDeviceCollectionPlan,
+  listCollectionAssignments,
   listCollectionPlanTemplates,
   listDeviceCollectionPlans,
   previewCollectionBulkPlan,
+  previewDeviceCollectionAssignments,
   resetDeviceCollectionPlan,
   updateCollectionPlanTemplate,
   updateDeviceCollectionPlan,
@@ -512,6 +683,19 @@ const operationLoading = ref(false)
 const operationForm = reactive({ platform_profile_id: '', role: 'switch' })
 const operationProfiles = ref([])
 const operations = ref([])
+
+const assignmentLoading = ref(false)
+const assignments = ref([])
+const assignmentCollectors = ref([])
+const assignmentSummary = ref({ total: 0, enabled: 0, disabled: 0, device_count: 0 })
+const assignmentScopeLimited = ref(false)
+const assignmentPage = ref(1)
+const assignmentPageSize = ref(20)
+const assignmentTotal = ref(0)
+const assignmentForm = reactive({ collector_id: '', enabled: '', q: '' })
+
+const previewLoading = ref(false)
+const assignmentPreview = ref(null)
 
 const templateDialogVisible = ref(false)
 const templateSaving = ref(false)
@@ -616,6 +800,59 @@ async function loadDevicePlans() {
 async function changeDevicePage(page) {
   devicePage.value = page
   await loadDevicePlans()
+}
+
+async function loadAssignments() {
+  assignmentLoading.value = true
+  try {
+    const data = await listCollectionAssignments({
+      collector_id: assignmentForm.collector_id || undefined,
+      enabled: assignmentForm.enabled || undefined,
+      q: assignmentForm.q || undefined,
+      page: assignmentPage.value,
+      page_size: assignmentPageSize.value,
+    })
+    assignments.value = data?.items || []
+    assignmentTotal.value = data?.total || 0
+    assignmentSummary.value = data?.summary || { total: 0, enabled: 0, disabled: 0, device_count: 0 }
+    assignmentCollectors.value = data?.collectors || []
+    assignmentScopeLimited.value = Boolean(data?.scope_limited)
+  } catch (error) {
+    assignments.value = []
+    assignmentTotal.value = 0
+    ElMessage.error(errorText(error, '加载采集分配失败'))
+  } finally {
+    assignmentLoading.value = false
+  }
+}
+
+async function applyAssignmentFilters() {
+  assignmentPage.value = 1
+  await loadAssignments()
+}
+
+async function changeAssignmentPage(page) {
+  assignmentPage.value = page
+  await loadAssignments()
+}
+
+async function handleTabChange(name) {
+  if (name === 'assignments' && !assignments.value.length && !assignmentLoading.value) {
+    await loadAssignments()
+  }
+}
+
+async function loadPreview() {
+  if (!devicePlan.value?.device?.id) return
+  previewLoading.value = true
+  assignmentPreview.value = null
+  try {
+    assignmentPreview.value = await previewDeviceCollectionAssignments(devicePlan.value.device.id)
+  } catch (error) {
+    ElMessage.error(errorText(error, '计算采集分配预览失败'))
+  } finally {
+    previewLoading.value = false
+  }
 }
 
 async function loadBulkOptions() {
@@ -769,6 +1006,8 @@ async function lookupByIp() {
     devicePlan.value = data
     syncDeviceForm(data)
     deviceDrawerVisible.value = true
+    assignmentPreview.value = null
+    await loadPreview()
   } catch (error) {
     const status = error?.response?.status
     if (status === 404) {
@@ -784,10 +1023,12 @@ async function lookupByIp() {
 async function openDevicePlan(row) {
   deviceDetailLoading.value = true
   deviceDrawerVisible.value = true
+  assignmentPreview.value = null
   try {
     const data = await getDeviceCollectionPlan(row.device.id)
     devicePlan.value = data
     syncDeviceForm(data)
+    await loadPreview()
   } catch (error) {
     ElMessage.error(errorText(error, '加载设备采集计划失败'))
   } finally {

@@ -15,7 +15,7 @@ from netops.core.audit import mirror_event, mirror_failure
 from netops.core.db import engine_connection
 from netops.core.views import NetopsConflict, NetopsServiceViewSet, translate_engine_exception
 
-from . import collection_plan_ops
+from . import assignment_ops, collection_plan_ops
 from .collection_plan_ops import PlanConflict
 
 
@@ -41,6 +41,7 @@ class CollectionPlanViewSet(NetopsServiceViewSet):
     rbac_permissions = {
         'list': 'netops.monitoring.view',
         'catalog': 'netops.monitoring.view',
+        'assignments': 'netops.monitoring.view',
         'templates': 'netops.monitoring.view',
         'template_detail': 'netops.monitoring.view',
         'operation_catalog': 'netops.monitoring.view',
@@ -51,6 +52,8 @@ class CollectionPlanViewSet(NetopsServiceViewSet):
         'bulk_preview': 'netops.monitoring.manage',
         'bulk_apply': 'netops.monitoring.manage',
         'device_plan_reset': 'netops.monitoring.manage',
+        'device_assignments': 'netops.monitoring.view',
+        'preview_assignments': 'netops.monitoring.view',
     }
 
     def _create_template(self, request):
@@ -245,6 +248,39 @@ class CollectionPlanViewSet(NetopsServiceViewSet):
             },
         )
         return Response(result)
+
+    @action(detail=False, methods=['get'], url_path='assignments')
+    def assignments(self, request):
+        with engine_connection() as conn:
+            payload = _run(
+                assignment_ops.list_assignments,
+                conn, self.netops_user(), request.query_params,
+            )
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['get'],
+        url_path=r'device-plans/(?P<device_id>[^/.]+)/assignments',
+    )
+    def device_assignments(self, request, device_id=None):
+        with engine_connection() as conn:
+            payload = _run(
+                assignment_ops.list_device_assignments,
+                conn, self.netops_user(), device_id,
+            )
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'device-plans/(?P<device_id>[^/.]+)/preview-assignments',
+    )
+    def preview_assignments(self, request, device_id=None):
+        with engine_connection() as conn:
+            payload = _run(
+                assignment_ops.preview_device_assignments,
+                conn, self.netops_user(), device_id,
+            )
+        return Response(payload)
 
     @action(detail=False, methods=['get'], url_path='device-plans')
     def device_plans(self, request):
