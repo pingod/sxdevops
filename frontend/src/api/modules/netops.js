@@ -515,6 +515,10 @@ export const deleteVlanBusinessBinding = (id) => request.delete(`/netops/cmdb-vl
 export const listCmdbResources = (params = {}) => request.get('/netops/cmdb-resources/', { params })
 export const listCmdbTenants = () => request.get('/netops/cmdb-resources/tenants/')
 export const getCmdbFieldAuthority = () => request.get('/netops/cmdb-resources/field-authority/')
+export const listCmdbInterfaces = (params = {}) => request.get('/netops/cmdb/interfaces/', { params })
+export const updateCmdbInterfaceMonitoringProfile = (id, data) => request.patch(
+  `/netops/cmdb/interfaces/${encodeURIComponent(id)}/monitoring-profile/`, data,
+)
 
 // Wave 4：IPAM
 export const listIpamAddressSpaces = (params = {}) => request.get('/netops/ipam-address-spaces/', { params })

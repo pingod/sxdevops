@@ -8,6 +8,8 @@ from .views import (
     AddressViewSet,
     AggregateViewSet,
     AsnViewSet,
+    CmdbInterfaceListView,
+    CmdbInterfaceMonitoringProfileView,
     CmdbMappingViewSet,
     CmdbResourceViewSet,
     DevicePanoramaView,
@@ -80,6 +82,16 @@ router.register('ip-locator', IpLocatorViewSet, basename='netops-ip-locator')
 
 urlpatterns = [
     *router.urls,
+    path(
+        'cmdb/interfaces/',
+        CmdbInterfaceListView.as_view(),
+        name='netops-cmdb-interface-list',
+    ),
+    path(
+        'cmdb/interfaces/<path:interface_id>/monitoring-profile/',
+        CmdbInterfaceMonitoringProfileView.as_view(),
+        name='netops-cmdb-interface-monitoring-profile',
+    ),
     path(
         'ipam/device-panorama/<str:device_id>/',
         DevicePanoramaView.as_view(),

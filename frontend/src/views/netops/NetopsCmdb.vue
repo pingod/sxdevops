@@ -345,6 +345,89 @@
           </div>
         </el-tab-pane>
 
+        <el-tab-pane label="接口" name="interfaces">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-input v-model="interfaceFilters.search" clearable placeholder="搜索接口 / 设备" style="width: 200px" @keyup.enter="resetInterfaces" />
+              <el-select v-model="interfaceFilters.device_id" clearable filterable placeholder="设备" style="width: 220px">
+                <el-option v-for="item in interfaceDeviceOptions" :key="item.value" :label="item.label" :value="item.value" />
+              </el-select>
+              <el-select v-model="interfaceFilters.has_ip" clearable placeholder="地址状态" style="width: 130px">
+                <el-option label="已配地址" value="true" />
+                <el-option label="未配地址" value="false" />
+              </el-select>
+              <el-button type="primary" @click="resetInterfaces">查询</el-button>
+              <span class="netops-device-sub">共 {{ interfaceTotal }} 条</span>
+            </div>
+            <div class="workbench-card-actions">
+              <el-tag size="small" type="info" effect="plain">
+                已配地址 {{ interfaceSummary.with_ip || 0 }} · UP {{ interfaceSummary.oper_up || 0 }} · 有链路 {{ interfaceSummary.with_links || 0 }}
+              </el-tag>
+            </div>
+          </div>
+          <el-table v-loading="loading.interfaces" :data="interfaces" stripe>
+            <el-table-column label="设备" min-width="200">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.device_hostname || row.device_id }}</span>
+                  <span class="netops-device-sub">{{ row.device_ip || '-' }}{{ row.device_platform ? ` · ${row.device_platform}` : '' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="接口" min-width="190">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.interface_name }}</span>
+                  <span class="netops-device-sub">{{ row.description || row.interface_type || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="地址" min-width="170">
+              <template #default="{ row }">
+                <span v-if="row.has_ip">{{ row.interface_ip || '-' }}{{ row.ip_prefix_length ? `/${row.ip_prefix_length}` : '' }}</span>
+                <span v-else class="netops-device-sub">未配置</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="140">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.oper_status === 'up' ? 'success' : 'info'" effect="plain">
+                  {{ row.oper_status || '-' }}
+                </el-tag>
+                <el-tag size="small" type="info" effect="plain" style="margin-left: 6px">
+                  {{ row.admin_status || '-' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="角色" width="100">
+              <template #default="{ row }">{{ interfaceRoleLabel(row.interface_role) }}</template>
+            </el-table-column>
+            <el-table-column label="监控阈值" width="150">
+              <template #default="{ row }">
+                <span class="netops-device-sub">
+                  {{ formatPercent(row.utilization_warn_pct) }} / {{ formatPercent(row.utilization_high_pct) }} / {{ formatPercent(row.utilization_critical_pct) }}
+                </span>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="110" fixed="right">
+              <template #default="{ row }">
+                <el-button
+                  v-if="canManage"
+                  link
+                  type="primary"
+                  size="small"
+                  :disabled="!row.profile_editable"
+                  @click="openInterfaceProfile(row)"
+                >阈值档案</el-button>
+                <span v-else class="netops-device-sub">-</span>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无接口台账" :image-size="80" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination v-model:current-page="interfaceFilters.page" v-model:page-size="interfaceFilters.page_size" :total="interfaceTotal" :page-sizes="[20, 50, 100]" layout="total, sizes, prev, pager, next" @current-change="loadInterfaces" @size-change="resetInterfaces" />
+          </div>
+        </el-tab-pane>
+
         <el-tab-pane label="VLAN" name="vlans">
           <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
             <div class="workbench-toolbar-left">
@@ -1217,6 +1300,43 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="interfaceProfileDialog.visible" title="接口监控阈值档案" width="560px">
+      <div class="netops-device-cell">
+        <span class="netops-device-name">{{ interfaceProfileDialog.row?.interface_name }}</span>
+        <span class="netops-device-sub">
+          {{ interfaceProfileDialog.row?.device_hostname || interfaceProfileDialog.row?.device_id }}
+          {{ interfaceProfileDialog.row?.interface_ip ? ` · ${interfaceProfileDialog.row.interface_ip}` : '' }}
+        </span>
+      </div>
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        style="margin: 12px 0"
+        title="阈值仅影响监控告警口径，不修改接口本身；告警 < 高水位 < 严重，且均在 0–100 之间。"
+      />
+      <el-form label-width="110px">
+        <el-form-item label="接口角色">
+          <el-select v-model="interfaceProfileDialog.form.interface_role" style="width: 100%">
+            <el-option v-for="item in interfaceRoleOptions" :key="item.value" :label="item.label" :value="item.value" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="告警阈值">
+          <el-input-number v-model="interfaceProfileDialog.form.utilization_warn_pct" :min="0" :max="100" :precision="2" />
+        </el-form-item>
+        <el-form-item label="高水位阈值">
+          <el-input-number v-model="interfaceProfileDialog.form.utilization_high_pct" :min="0" :max="100" :precision="2" />
+        </el-form-item>
+        <el-form-item label="严重阈值">
+          <el-input-number v-model="interfaceProfileDialog.form.utilization_critical_pct" :min="0" :max="100" :precision="2" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="interfaceProfileDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="interfaceProfileDialog.saving" @click="saveInterfaceProfile">保存</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="qualityDialog.visible" title="处置数据质量问题" width="540px">
       <div class="netops-device-cell">
         <span class="netops-device-name">{{ qualityCodeLabel(qualityDialog.row?.issue_code) }}</span>
@@ -1282,6 +1402,7 @@ import {
   getRackDevicePorts,
   importCmdbSites,
   listCmdbDeviceTypes,
+  listCmdbInterfaces,
   listCmdbRackTypes,
   listCmdbRacks,
   listCmdbResources,
@@ -1294,6 +1415,7 @@ import {
   reconcileCmdbVlans,
   resolveRackQualityIssue,
   updateCmdbDeviceType,
+  updateCmdbInterfaceMonitoringProfile,
   updateCmdbRack,
   updateCmdbRackType,
   updateCmdbSite,
@@ -1310,8 +1432,8 @@ const canManage = computed(() => authStore.hasPermission('netops.cmdb.manage'))
 
 const activeTab = ref('sites')
 const stats = reactive({ sites: 0, racks: 0, vlans: 0, vrfs: 0 })
-const loading = reactive({ sites: false, racks: false, vlans: false, vrfs: false, bindings: false, deviceTypes: false, rackTypes: false, rackQuality: false, resources: false, fieldAuthority: false })
-const loaded = reactive({ racks: false, vlans: false, vrfs: false, bindings: false, deviceTypes: false, rackTypes: false, rackQuality: false, resources: false })
+const loading = reactive({ sites: false, racks: false, vlans: false, vrfs: false, bindings: false, deviceTypes: false, rackTypes: false, rackQuality: false, resources: false, fieldAuthority: false, interfaces: false })
+const loaded = reactive({ racks: false, vlans: false, vrfs: false, bindings: false, deviceTypes: false, rackTypes: false, rackQuality: false, resources: false, interfaces: false })
 
 const sites = ref([])
 const siteTotal = ref(0)
@@ -1367,6 +1489,30 @@ const resourceSearchFieldOptions = [
   { value: 'platform', label: '平台' },
 ]
 const resourceTagOptions = ref([])
+
+const interfaces = ref([])
+const interfaceTotal = ref(0)
+const interfaceFilters = reactive({
+  search: '', device_id: '', has_ip: '', page: 1, page_size: 20,
+})
+const interfaceDeviceOptions = ref([])
+const interfaceSummary = reactive({ total: 0, with_ip: 0, oper_up: 0, with_links: 0 })
+const interfaceRoleOptions = [
+  { value: 'uplink', label: '上联' },
+  { value: 'wan', label: '广域' },
+  { value: 'transit', label: '传输' },
+  { value: 'server', label: '服务器' },
+  { value: 'storage', label: '存储' },
+  { value: 'management', label: '管理' },
+  { value: 'access', label: '接入' },
+  { value: 'loopback', label: '环回' },
+  { value: 'other', label: '其他' },
+  { value: 'unclassified', label: '未分类' },
+]
+const interfaceProfileDialog = reactive({
+  visible: false, saving: false, row: null,
+  form: { interface_role: 'unclassified', utilization_warn_pct: 60, utilization_high_pct: 75, utilization_critical_pct: 90 },
+})
 const fieldAuthority = reactive({
   summary: null,
   issues: [],
@@ -1642,6 +1788,78 @@ function resetResources() {
   loadResources()
 }
 
+async function loadInterfaces() {
+  loading.interfaces = true
+  try {
+    const params = {
+      page: interfaceFilters.page,
+      page_size: interfaceFilters.page_size,
+    }
+    if (interfaceFilters.search) params.search = interfaceFilters.search
+    if (interfaceFilters.device_id) params.device_id = interfaceFilters.device_id
+    if (interfaceFilters.has_ip) params.has_ip = interfaceFilters.has_ip
+    const data = await listCmdbInterfaces(params)
+    interfaces.value = data?.items || []
+    interfaceTotal.value = data?.total || 0
+    Object.assign(interfaceSummary, data?.summary || {
+      total: 0, with_ip: 0, oper_up: 0, with_links: 0,
+    })
+    if (data?.device_options?.length) interfaceDeviceOptions.value = data.device_options
+    loaded.interfaces = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载接口台账失败'))
+  } finally {
+    loading.interfaces = false
+  }
+}
+
+function resetInterfaces() {
+  interfaceFilters.page = 1
+  loadInterfaces()
+}
+
+function interfaceRoleLabel(value) {
+  return interfaceRoleOptions.find((item) => item.value === value)?.label || value || '-'
+}
+
+function formatPercent(value) {
+  const number = Number(value)
+  return Number.isFinite(number) ? `${number}%` : '-'
+}
+
+function openInterfaceProfile(row) {
+  interfaceProfileDialog.row = row
+  interfaceProfileDialog.form = {
+    interface_role: row.interface_role || 'unclassified',
+    utilization_warn_pct: Number(row.utilization_warn_pct ?? 60),
+    utilization_high_pct: Number(row.utilization_high_pct ?? 75),
+    utilization_critical_pct: Number(row.utilization_critical_pct ?? 90),
+  }
+  interfaceProfileDialog.visible = true
+}
+
+async function saveInterfaceProfile() {
+  const form = interfaceProfileDialog.form
+  if (!(form.utilization_warn_pct < form.utilization_high_pct
+    && form.utilization_high_pct < form.utilization_critical_pct)) {
+    ElMessage.warning('利用率阈值必须满足 告警 < 高水位 < 严重')
+    return
+  }
+  interfaceProfileDialog.saving = true
+  try {
+    const data = await updateCmdbInterfaceMonitoringProfile(
+      interfaceProfileDialog.row.id, { ...form },
+    )
+    Object.assign(interfaceProfileDialog.row, data || {})
+    ElMessage.success('监控阈值已更新')
+    interfaceProfileDialog.visible = false
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '更新监控阈值失败'))
+  } finally {
+    interfaceProfileDialog.saving = false
+  }
+}
+
 async function loadResourceTags() {
   if (resourceTagOptions.value.length) return
   try {
@@ -1675,6 +1893,7 @@ async function onTabChange(name) {
     if (!fieldAuthority.summary) loadFieldAuthority()
     return
   }
+  if (name === 'interfaces' && !loaded.interfaces) return loadInterfaces()
   if (name === 'vlans' && !loaded.vlans) return loadVlans()
   if (name === 'bindings') {
     if (!loaded.vrfs) loadVrfs()

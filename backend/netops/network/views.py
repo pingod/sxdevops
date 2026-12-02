@@ -15,6 +15,7 @@ from netops.core.audit import mirror_event, mirror_failure
 from netops.core.db import engine_connection
 from netops.core.views import NetopsAPIView, NetopsConflict, NetopsServiceViewSet, translate_engine_exception
 
+from . import cmdb_interface_ops
 from . import cmdb_mapping_service
 from . import cmdb_resource_ops
 from . import endpoint_history_ops
@@ -2791,6 +2792,73 @@ class ReconciliationViewSet(NetopsServiceViewSet):
             resource_type='reconciliation_action', resource_id=action_id,
         )
         return Response(result)
+
+
+class CmdbInterfaceListView(NetopsAPIView):
+    """CMDB 接口台账分页；只读，不写事件墙。"""
+
+    netops_module = 'cmdb'
+    required_permissions = ('netops.cmdb.view',)
+
+    def get(self, request):
+        filters = _run(cmdb_interface_ops.normalize_list_params, request.query_params)
+        with engine_connection() as conn:
+            payload = self.call_service(
+                'cmdb_service', 'list_cmdb_interfaces', conn, **filters,
+            )
+        return Response(cmdb_interface_ops.project_page(payload))
+
+
+class CmdbInterfaceMonitoringProfileView(NetopsAPIView):
+    """更新单个 CMDB 接口的监控阈值档案；写入需 manage 并镜像事件墙。"""
+
+    netops_module = 'cmdb'
+    required_permissions = ('netops.cmdb.manage',)
+
+    def patch(self, request, interface_id):
+        data = request.data if isinstance(request.data, dict) else {}
+        updates = _run(cmdb_interface_ops.normalize_profile_payload, data)
+        try:
+            with engine_connection() as conn:
+                profile = self.call_service(
+                    'cmdb_service', 'update_interface_monitoring_profile',
+                    conn, interface_id, **updates,
+                )
+        except Exception as exc:  # noqa: BLE001 - 失败写事件墙后继续抛出
+            mirror_failure(
+                request,
+                action='netops.cmdb.interface_monitoring_profile',
+                title='更新接口监控阈值失败',
+                error='更新接口监控阈值失败，请检查接口是否存在与阈值是否合法。',
+                resource_type='netops.cmdb.interface',
+                resource_id=str(interface_id or ''),
+            )
+            if cmdb_interface_ops.not_found(exc):
+                raise NotFound('接口不存在。') from exc
+            raise
+        projected = cmdb_interface_ops.project_profile(profile)
+        mirror_event(
+            request,
+            action='netops.cmdb.interface_monitoring_profile',
+            title=f"更新接口监控阈值：{projected['interface_name'] or interface_id}",
+            summary=(
+                f"角色 {cmdb_interface_ops.role_label(projected['interface_role'])}，"
+                f"阈值 {projected['utilization_warn_pct']:g}/"
+                f"{projected['utilization_high_pct']:g}/"
+                f"{projected['utilization_critical_pct']:g}"
+            ),
+            resource_type='netops.cmdb.interface',
+            resource_id=str(projected['id'] or interface_id or ''),
+            resource_name=projected['interface_name'],
+            metadata={
+                'device_id': projected['device_id'],
+                'interface_role': projected['interface_role'],
+                'utilization_warn_pct': projected['utilization_warn_pct'],
+                'utilization_high_pct': projected['utilization_high_pct'],
+                'utilization_critical_pct': projected['utilization_critical_pct'],
+            },
+        )
+        return Response(projected)
 
 
 class DevicePanoramaView(NetopsAPIView):
