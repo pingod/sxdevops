@@ -36,6 +36,7 @@ class NetworkRouteTests(SimpleTestCase):
             'cmdb-device-types', 'cmdb-rack-types', 'cmdb-rack-devices', 'cmdb-odf',
             'cmdb-vlan-business-bindings',
             'cmdb-mappings',
+            'cmdb-resources',
             'rack-data-quality',
             'ipam-address-spaces', 'ipam-fhrp-groups', 'ipam-vips', 'ipam-subnets',
             'ipam-addresses', 'ipam-interface-prefixes', 'ipam-inventory',

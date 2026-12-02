@@ -502,6 +502,11 @@ export const createVlanBusinessBinding = (data) => request.post('/netops/cmdb-vl
 export const updateVlanBusinessBinding = (id, data) => request.put(`/netops/cmdb-vlan-business-bindings/${id}/`, data)
 export const deleteVlanBusinessBinding = (id) => request.delete(`/netops/cmdb-vlan-business-bindings/${id}/`)
 
+// Wave 4：CMDB 统一资源检索、租户目录与字段权威质量（只读）
+export const listCmdbResources = (params = {}) => request.get('/netops/cmdb-resources/', { params })
+export const listCmdbTenants = () => request.get('/netops/cmdb-resources/tenants/')
+export const getCmdbFieldAuthority = () => request.get('/netops/cmdb-resources/field-authority/')
+
 // Wave 4：IPAM
 export const listIpamAddressSpaces = (params = {}) => request.get('/netops/ipam-address-spaces/', { params })
 export const createIpamAddressSpace = (data) => request.post('/netops/ipam-address-spaces/', data)

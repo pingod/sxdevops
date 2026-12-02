@@ -218,6 +218,133 @@
           </div>
         </el-tab-pane>
 
+        <el-tab-pane label="资源检索" name="resources">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-input v-model="resourceFilters.q" clearable placeholder="关键词" style="width: 200px" @keyup.enter="resetResources" />
+              <el-select v-model="resourceFilters.search_field" style="width: 130px">
+                <el-option v-for="item in resourceSearchFieldOptions" :key="item.value" :label="item.label" :value="item.value" />
+              </el-select>
+              <el-select v-model="resourceFilters.search_mode" style="width: 110px">
+                <el-option label="模糊" value="fuzzy" />
+                <el-option label="精确" value="exact" />
+              </el-select>
+              <el-select v-model="resourceFilters.asset_type" style="width: 130px">
+                <el-option label="全部类型" value="all" />
+                <el-option label="网络设备" value="network_device" />
+                <el-option label="服务器" value="server" />
+              </el-select>
+              <el-select v-model="resourceFilters.lifecycle_status" style="width: 130px">
+                <el-option label="全部生命周期" value="all" />
+                <el-option label="生产" value="production" />
+                <el-option label="预发" value="staging" />
+                <el-option label="维护中" value="maintenance" />
+                <el-option label="已退役" value="retired" />
+              </el-select>
+              <el-select v-model="resourceFilters.tag_ids" multiple collapse-tags clearable placeholder="标签" style="width: 200px">
+                <el-option v-for="item in resourceTagOptions" :key="item.id" :label="item.label_zh || item.label" :value="item.id" />
+              </el-select>
+              <el-button type="primary" @click="resetResources">查询</el-button>
+              <span class="netops-device-sub">共 {{ resourceTotal }} 条</span>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button :loading="loading.fieldAuthority" @click="loadFieldAuthority">刷新字段权威</el-button>
+            </div>
+          </div>
+
+          <div v-if="fieldAuthority.summary" class="resource-authority-card">
+            <div class="resource-authority-head">
+              <span class="resource-authority-title">字段权威质量</span>
+              <span class="netops-device-sub">
+                设备 {{ fieldAuthority.summary.devices || 0 }} · 接口 {{ fieldAuthority.summary.interfaces || 0 }}
+                · 地址 {{ fieldAuthority.summary.ip_addresses || 0 }} · 链路 {{ fieldAuthority.summary.topology_links || 0 }}
+                · 问题 {{ fieldAuthority.summary.issue_count || 0 }}
+              </span>
+              <el-tag size="small" type="info" effect="plain">只读统计，不触发回填</el-tag>
+            </div>
+            <div v-if="fieldAuthority.issues?.length" class="resource-authority-issues">
+              <el-tag
+                v-for="item in fieldAuthority.issues.filter((entry) => entry.count > 0)"
+                :key="item.code"
+                size="small"
+                type="warning"
+                effect="plain"
+              >{{ item.label }} {{ item.count }}</el-tag>
+              <span v-if="!fieldAuthority.issues.some((entry) => entry.count > 0)" class="netops-device-sub">当前未发现字段权威问题</span>
+            </div>
+            <ul v-if="fieldAuthority.recommendations?.length" class="resource-authority-advice">
+              <li v-for="(item, index) in fieldAuthority.recommendations" :key="index">{{ item }}</li>
+            </ul>
+          </div>
+
+          <el-table v-loading="loading.resources" :data="resources" stripe>
+            <el-table-column label="设备" min-width="220">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.hostname || row.device_id }}</span>
+                  <span class="netops-device-sub">{{ row.site_name || row.site_code || '-' }}{{ row.platform ? ` · ${row.platform}` : '' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="资产" min-width="180">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.asset_tag || '-' }}</span>
+                  <span class="netops-device-sub">{{ row.serial_number || row.asset_id || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="型号" min-width="170">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ [row.vendor, row.model].filter(Boolean).join(' ') || '-' }}</span>
+                  <span class="netops-device-sub">{{ row.device_category || row.device_role || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="地址" min-width="160">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.management_ip || '-' }}</span>
+                  <span class="netops-device-sub">{{ row.business_ip || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="150">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.online_status === 'online' ? 'success' : 'info'" effect="plain">
+                  {{ row.online_status === 'online' ? '在线' : (row.online_status || '未知') }}
+                </el-tag>
+                <el-tag size="small" type="info" effect="plain" style="margin-left: 6px">
+                  {{ lifecycleLabel(row.lifecycle_status) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="接口 / 链路" width="110">
+              <template #default="{ row }">{{ row.interface_count || 0 }} / {{ row.link_count || 0 }}</template>
+            </el-table-column>
+            <el-table-column label="标签" min-width="200">
+              <template #default="{ row }">
+                <template v-if="row.tags?.length">
+                  <el-tag
+                    v-for="tag in row.tags"
+                    :key="tag.id"
+                    size="small"
+                    :color="tag.color || undefined"
+                    effect="plain"
+                    style="margin: 0 4px 4px 0"
+                  >{{ tag.label_zh || tag.label || tag.code }}</el-tag>
+                </template>
+                <span v-else class="netops-device-sub">-</span>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="未检索到匹配资源" :image-size="80" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination v-model:current-page="resourceFilters.page" v-model:page-size="resourceFilters.page_size" :total="resourceTotal" :page-sizes="[20, 50, 100]" layout="total, sizes, prev, pager, next" @current-change="loadResources" @size-change="resetResources" />
+          </div>
+        </el-tab-pane>
+
         <el-tab-pane label="VLAN" name="vlans">
           <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
             <div class="workbench-toolbar-left">
@@ -1148,6 +1275,7 @@ import {
   deleteVlanBusinessBinding,
   downloadCmdbSiteImportTemplate,
   exportCmdbSites,
+  getCmdbFieldAuthority,
   getCmdbRackLayout,
   getCmdbRacksHall,
   getCmdbVlanEvidence,
@@ -1156,9 +1284,11 @@ import {
   listCmdbDeviceTypes,
   listCmdbRackTypes,
   listCmdbRacks,
+  listCmdbResources,
   listCmdbSites,
   listCmdbVlans,
   listCmdbVrfs,
+  listTagDefinitions,
   listRackQualityIssues,
   listVlanBusinessBindings,
   reconcileCmdbVlans,
@@ -1180,8 +1310,8 @@ const canManage = computed(() => authStore.hasPermission('netops.cmdb.manage'))
 
 const activeTab = ref('sites')
 const stats = reactive({ sites: 0, racks: 0, vlans: 0, vrfs: 0 })
-const loading = reactive({ sites: false, racks: false, vlans: false, vrfs: false, bindings: false, deviceTypes: false, rackTypes: false, rackQuality: false })
-const loaded = reactive({ racks: false, vlans: false, vrfs: false, bindings: false, deviceTypes: false, rackTypes: false, rackQuality: false })
+const loading = reactive({ sites: false, racks: false, vlans: false, vrfs: false, bindings: false, deviceTypes: false, rackTypes: false, rackQuality: false, resources: false, fieldAuthority: false })
+const loaded = reactive({ racks: false, vlans: false, vrfs: false, bindings: false, deviceTypes: false, rackTypes: false, rackQuality: false, resources: false })
 
 const sites = ref([])
 const siteTotal = ref(0)
@@ -1216,6 +1346,31 @@ const rackTypeFilters = reactive({ q: '', page: 1, page_size: 50 })
 const rackQuality = reactive({
   items: [], total: 0,
   summary: { total: 0, open: 0, by_code: {}, by_severity: {} },
+})
+
+const resources = ref([])
+const resourceTotal = ref(0)
+const resourceFilters = reactive({
+  q: '', search_field: 'all', search_mode: 'fuzzy', asset_type: 'all',
+  lifecycle_status: 'all', tag_ids: [], page: 1, page_size: 20,
+})
+const resourceSearchFieldOptions = [
+  { value: 'all', label: '全部字段' },
+  { value: 'hostname', label: '主机名' },
+  { value: 'asset_tag', label: '资产标签' },
+  { value: 'serial_number', label: '序列号' },
+  { value: 'ip', label: '任意 IP' },
+  { value: 'management_ip', label: '管理 IP' },
+  { value: 'business_ip', label: '业务 IP' },
+  { value: 'vendor', label: '厂商' },
+  { value: 'model', label: '型号' },
+  { value: 'platform', label: '平台' },
+]
+const resourceTagOptions = ref([])
+const fieldAuthority = reactive({
+  summary: null,
+  issues: [],
+  recommendations: [],
 })
 const rackQualityFilters = reactive({
   status: 'open', severity: '', issue_code: '', rack_id: '', page: 1, page_size: 20,
@@ -1324,6 +1479,16 @@ function qualityCodeLabel(value) {
 
 function entityTypeLabel(value) {
   return { rack: '机架', rack_device: '机架设备', physical_asset: '资产' }[value] || value || '-'
+}
+
+function lifecycleLabel(value) {
+  return {
+    production: '生产',
+    staging: '预发',
+    maintenance: '维护中',
+    retired: '已退役',
+    decommissioned: '已下线',
+  }[value] || value || '-'
 }
 
 function bindingStatusLabel(value) {
@@ -1448,9 +1613,68 @@ async function loadVrfs() {
   }
 }
 
+async function loadResources() {
+  loading.resources = true
+  try {
+    const params = {
+      q: resourceFilters.q,
+      search_field: resourceFilters.search_field,
+      search_mode: resourceFilters.search_mode,
+      asset_type: resourceFilters.asset_type,
+      lifecycle_status: resourceFilters.lifecycle_status,
+      page: resourceFilters.page,
+      page_size: resourceFilters.page_size,
+    }
+    if (resourceFilters.tag_ids.length) params.tag_ids = resourceFilters.tag_ids.join(',')
+    const data = await listCmdbResources(params)
+    resources.value = data?.items || []
+    resourceTotal.value = data?.total || 0
+    loaded.resources = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载资源检索失败'))
+  } finally {
+    loading.resources = false
+  }
+}
+
+function resetResources() {
+  resourceFilters.page = 1
+  loadResources()
+}
+
+async function loadResourceTags() {
+  if (resourceTagOptions.value.length) return
+  try {
+    const data = await listTagDefinitions({ page: 1, page_size: 200 })
+    resourceTagOptions.value = data?.items || []
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载标签目录失败'))
+  }
+}
+
+async function loadFieldAuthority() {
+  loading.fieldAuthority = true
+  try {
+    const data = await getCmdbFieldAuthority()
+    fieldAuthority.summary = data?.summary || null
+    fieldAuthority.issues = data?.issues || []
+    fieldAuthority.recommendations = data?.recommendations || []
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载字段权威质量失败'))
+  } finally {
+    loading.fieldAuthority = false
+  }
+}
+
 async function onTabChange(name) {
   if (name === 'sites') return
   if (name === 'racks' && !loaded.racks) return loadRacks()
+  if (name === 'resources') {
+    loadResourceTags()
+    if (!loaded.resources) loadResources()
+    if (!fieldAuthority.summary) loadFieldAuthority()
+    return
+  }
   if (name === 'vlans' && !loaded.vlans) return loadVlans()
   if (name === 'bindings') {
     if (!loaded.vrfs) loadVrfs()
@@ -2894,5 +3118,41 @@ onMounted(async () => {
   justify-content: space-between;
   font-size: 12px;
   color: var(--el-text-color-secondary);
+}
+
+.resource-authority-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  background: var(--el-fill-color-lighter);
+}
+
+.resource-authority-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.resource-authority-title {
+  font-weight: 600;
+}
+
+.resource-authority-issues {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.resource-authority-advice {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--el-text-color-regular);
+  font-size: 12px;
+  line-height: 1.7;
 }
 </style>

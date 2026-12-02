@@ -16,6 +16,7 @@ from netops.core.db import engine_connection
 from netops.core.views import NetopsAPIView, NetopsConflict, NetopsServiceViewSet, translate_engine_exception
 
 from . import cmdb_mapping_service
+from . import cmdb_resource_ops
 from . import endpoint_history_ops
 from . import fhrp_ops
 from . import ipam_native_ops
@@ -587,6 +588,44 @@ class RackQualityViewSet(NetopsServiceViewSet):
             },
         )
         return Response(issue)
+
+
+class CmdbResourceViewSet(NetopsServiceViewSet):
+    """CMDB 统一资源检索、租户目录与字段权威质量（全部只读）。"""
+
+    netops_module = 'cmdb'
+    rbac_permissions = {
+        'list': 'netops.cmdb.view',
+        'tenants': 'netops.cmdb.view',
+        'field_authority': 'netops.cmdb.view',
+    }
+
+    def list(self, request):
+        filters = _run(cmdb_resource_ops.normalize_search_filters, request.query_params)
+        with engine_connection() as conn:
+            payload = self.call_service(
+                'cmdb_service', 'list_resource_search', conn, **filters,
+            )
+            result = cmdb_resource_ops.project_resources(conn, payload)
+        return Response(result)
+
+    @action(detail=False, methods=['get'], url_path='tenants')
+    def tenants(self, request):
+        with engine_connection() as conn:
+            rows = self.call_service('cmdb_service', 'list_tenants', conn)
+        items = cmdb_resource_ops.project_tenants(rows)
+        return Response({'items': items, 'total': len(items)})
+
+    @action(
+        detail=False, methods=['get'],
+        url_path='field-authority', url_name='field-authority',
+    )
+    def field_authority(self, request):
+        with engine_connection() as conn:
+            payload = self.call_service(
+                'cmdb_service', 'get_field_authority_quality', conn,
+            )
+        return Response(cmdb_resource_ops.project_field_authority(payload))
 
 
 class VrfViewSet(NetopsServiceViewSet):
