@@ -236,6 +236,28 @@
     </el-drawer>
 
     <el-dialog v-model="renderVisible" :title="`渲染预览 · ${renderTemplateData?.name || ''}`" width="900px" destroy-on-close>
+      <div class="netops-push-actions">
+        <el-select
+          v-model="renderProfileId"
+          clearable
+          placeholder="选择参数方案"
+          style="width: 220px"
+          @change="applyRenderProfile"
+        >
+          <el-option
+            v-for="profile in renderProfiles"
+            :key="profile.id"
+            :label="profileLabel(profile)"
+            :value="profile.id"
+          />
+        </el-select>
+        <el-button @click="openProfileSave">保存为方案</el-button>
+        <el-button v-if="renderProfileId" link type="danger" @click="deleteRenderProfile">删除方案</el-button>
+        <el-tag v-if="renderStatistics" size="small" type="info">
+          渲染 {{ renderStatistics.total_renders }} 次 · 成功率 {{ renderStatistics.success_rate == null ? '-' : `${renderStatistics.success_rate}%` }}
+        </el-tag>
+        <span class="netops-form-hint">参数方案保存已校验参数，敏感值脱敏存储。</span>
+      </div>
       <div class="netops-render-layout">
         <div class="netops-render-form">
           <el-form label-width="110px">
@@ -277,6 +299,31 @@
           <pre class="netops-template-pre netops-render-pre">{{ renderResult.rendered_output || '点击「渲染」生成预览。' }}</pre>
         </div>
       </div>
+    </el-dialog>
+
+    <el-dialog v-model="profileSaveVisible" title="保存参数方案" width="460px" destroy-on-close>
+      <el-form label-width="90px">
+        <el-form-item label="方案名称">
+          <el-input v-model="profileForm.name" maxlength="80" show-word-limit placeholder="例如：总部核心 VLAN" />
+        </el-form-item>
+        <el-form-item label="说明">
+          <el-input v-model="profileForm.description" type="textarea" :rows="2" maxlength="400" placeholder="可选，用于说明适用场景" />
+        </el-form-item>
+        <el-form-item label="范围">
+          <el-select v-model="profileForm.scope" style="width: 100%">
+            <el-option value="private" label="仅自己" />
+            <el-option v-if="canManage" value="team" label="团队共享" />
+            <el-option v-if="canManage" value="global" label="全局共享" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="设为默认">
+          <el-switch v-model="profileForm.is_default" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="profileSaveVisible = false">取消</el-button>
+        <el-button type="primary" :loading="profileSaving" @click="saveRenderProfile">保存</el-button>
+      </template>
     </el-dialog>
 
     <el-dialog v-model="perDeviceVisible" :title="`按设备渲染 · ${perDeviceTemplate?.name || ''}`" width="980px" destroy-on-close>
@@ -706,8 +753,11 @@ import {
   createConfigTemplate,
   createConfigTemplateVersion,
   deleteConfigTemplate,
+  deleteConfigTemplateParameterProfile,
   getConfigTemplate,
+  getConfigTemplateStatistics,
   listConfigTemplates,
+  listConfigTemplateParameterProfiles,
   listConfigTemplatePushRuns,
   listConfigTemplateRenderHistory,
   listConfigTemplateVersions,
@@ -716,6 +766,7 @@ import {
   pushConfigTemplate,
   renderConfigTemplate,
   renderConfigTemplatePerDevice,
+  saveConfigTemplateParameterProfile,
   reviewConfigTemplate,
   submitConfigTemplate,
   updateConfigTemplate,
@@ -754,6 +805,12 @@ const rendering = ref(false)
 const renderTemplateData = ref(null)
 const renderValues = ref({})
 const renderResult = ref({})
+const renderProfiles = ref([])
+const renderProfileId = ref('')
+const renderStatistics = ref(null)
+const profileSaveVisible = ref(false)
+const profileSaving = ref(false)
+const profileForm = ref(defaultProfileForm())
 
 const perDeviceVisible = ref(false)
 const perDeviceLoading = ref(false)
@@ -899,6 +956,10 @@ function handleLifecycle(command, row) {
 function formatTime(value) {
   if (!value) return '-'
   return String(value).replace('T', ' ').replace(/\.\d+/, '').replace(/(Z|[+-]\d{2}:?\d{2})$/, '')
+}
+
+function defaultProfileForm() {
+  return { name: '', description: '', scope: 'private', is_default: false }
 }
 
 function defaultForm() {
@@ -1225,9 +1286,92 @@ async function runPush() {
 async function openRender(row) {
   renderVisible.value = true
   renderResult.value = {}
+  renderProfiles.value = []
+  renderProfileId.value = ''
+  renderStatistics.value = null
   const template = await getConfigTemplate(row.id)
   renderTemplateData.value = template
   resetRenderValues(template)
+  await Promise.all([loadRenderProfiles(), loadRenderStatistics()])
+}
+
+async function loadRenderProfiles() {
+  if (!renderTemplateData.value) return
+  try {
+    const data = await listConfigTemplateParameterProfiles(renderTemplateData.value.id)
+    renderProfiles.value = data?.items || []
+  } catch (error) {
+    renderProfiles.value = []
+  }
+}
+
+async function loadRenderStatistics() {
+  if (!renderTemplateData.value) return
+  try {
+    renderStatistics.value = await getConfigTemplateStatistics(renderTemplateData.value.id)
+  } catch (error) {
+    renderStatistics.value = null
+  }
+}
+
+function profileLabel(profile) {
+  return `${profile.name || profile.id}${profile.is_default ? '（默认）' : ''}`
+}
+
+function applyRenderProfile(profileId) {
+  const profile = renderProfiles.value.find((item) => item.id === profileId)
+  if (!profile) return
+  renderValues.value = { ...renderValues.value, ...(profile.values || {}) }
+}
+
+function openProfileSave() {
+  profileForm.value = {
+    ...defaultProfileForm(),
+    name: renderTemplateData.value?.name ? `${renderTemplateData.value.name} 参数` : '',
+  }
+  profileSaveVisible.value = true
+}
+
+async function saveRenderProfile() {
+  if (!renderTemplateData.value) return
+  if (!String(profileForm.value.name || '').trim()) {
+    ElMessage.error('请输入方案名称')
+    return
+  }
+  profileSaving.value = true
+  try {
+    const result = await saveConfigTemplateParameterProfile(renderTemplateData.value.id, {
+      name: profileForm.value.name,
+      description: profileForm.value.description,
+      scope: profileForm.value.scope,
+      is_default: profileForm.value.is_default,
+      values: renderValues.value,
+    })
+    profileSaveVisible.value = false
+    ElMessage.success('参数方案已保存')
+    await loadRenderProfiles()
+    renderProfileId.value = result?.id || ''
+  } finally {
+    profileSaving.value = false
+  }
+}
+
+async function deleteRenderProfile() {
+  if (!renderTemplateData.value || !renderProfileId.value) return
+  const profile = renderProfiles.value.find((item) => item.id === renderProfileId.value)
+  try {
+    await ElMessageBox.confirm(
+      `确认删除参数方案「${profile?.name || renderProfileId.value}」？`,
+      '删除参数方案',
+      { type: 'warning' },
+    )
+  } catch (error) {
+    return
+  }
+  await deleteConfigTemplateParameterProfile(renderTemplateData.value.id, renderProfileId.value)
+  renderProfileId.value = ''
+  ElMessage.success('参数方案已删除')
+  await loadRenderProfiles()
 }
 
 async function runRender() {
@@ -1240,6 +1384,7 @@ async function runRender() {
     if (!renderResult.value.success) {
       ElMessage.warning('渲染未通过，请检查参数与模板')
     }
+    loadRenderStatistics()
   } finally {
     rendering.value = false
   }

@@ -19,6 +19,7 @@ from . import (
     push_service,
     search_service,
     template_render_ops,
+    template_profile_ops,
     template_service,
     textfsm_service,
 )
@@ -423,6 +424,11 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
         'render_per_device': 'netops.config.view',
         'render_history': 'netops.config.view',
         'render_comparison': 'netops.config.view',
+        'parameter_profiles': 'netops.config.view',
+        'save_parameter_profile': 'netops.config.manage',
+        'parameter_profile': 'netops.config.manage',
+        'delete_parameter_profile': 'netops.config.manage',
+        'template_statistics': 'netops.config.view',
         'push': 'netops.config.manage',
         'push_runs': 'netops.config.view',
         'versions': 'netops.config.view',
@@ -557,6 +563,85 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
         with engine_connection() as conn:
             result = _run(
                 template_render_ops.compare_templates, conn, request.data or {},
+            )
+        return Response(result)
+
+    @action(detail=True, methods=['get'], url_path='parameter-profiles')
+    def parameter_profiles(self, request, pk=None):
+        user = self.netops_user()
+        with engine_connection() as conn:
+            result = _run(
+                template_profile_ops.list_profiles, conn, pk, user,
+            )
+        return Response(result)
+
+    @action(detail=True, methods=['post'], url_path='parameter-profiles')
+    def save_parameter_profile(self, request, pk=None):
+        user = self.netops_user()
+        with engine_connection() as conn:
+            result = _run(
+                template_profile_ops.save_profile,
+                conn, pk, request.data or {}, user, actor=request.user.username,
+            )
+        mirror_event(
+            request,
+            action='netops.config.template.profile.save',
+            title=f"保存配置模板参数方案 {request.data.get('name', '')}",
+            resource_type='netops.config.template.profile',
+            resource_id=result.get('id', ''),
+            resource_name=str(request.data.get('name') or ''),
+        )
+        return Response(result, status=status.HTTP_201_CREATED if result.get('created') else status.HTTP_200_OK)
+
+    @action(
+        detail=True, methods=['put'],
+        url_path=r'parameter-profiles/(?P<profile_id>[^/.]+)',
+    )
+    def parameter_profile(self, request, pk=None, profile_id=None):
+        user = self.netops_user()
+        payload = {**(request.data or {}), 'id': profile_id}
+        with engine_connection() as conn:
+            result = _run(
+                template_profile_ops.save_profile,
+                conn, pk, payload, user, actor=request.user.username,
+            )
+        mirror_event(
+            request,
+            action='netops.config.template.profile.update',
+            title=f"更新配置模板参数方案 {payload.get('name', '')}",
+            resource_type='netops.config.template.profile',
+            resource_id=profile_id or '',
+            resource_name=str(payload.get('name') or ''),
+        )
+        return Response(result)
+
+    @action(
+        detail=True, methods=['delete'],
+        url_path=r'parameter-profiles/(?P<profile_id>[^/.]+)',
+    )
+    def delete_parameter_profile(self, request, pk=None, profile_id=None):
+        user = self.netops_user()
+        with engine_connection() as conn:
+            result = _run(
+                template_profile_ops.delete_profile, conn, pk, profile_id, user,
+            )
+        mirror_event(
+            request,
+            action='netops.config.template.profile.delete',
+            title=f'删除配置模板参数方案 {profile_id}',
+            resource_type='netops.config.template.profile',
+            resource_id=profile_id or '',
+        )
+        return Response(result)
+
+    @action(detail=True, methods=['get'], url_path='statistics')
+    def template_statistics(self, request, pk=None):
+        user = self.netops_user()
+        can_view_all = bool(_permissions_map(request.user).get('manage'))
+        with engine_connection() as conn:
+            result = _run(
+                template_profile_ops.template_statistics,
+                conn, pk, user, request.query_params, can_view_all=can_view_all,
             )
         return Response(result)
 
