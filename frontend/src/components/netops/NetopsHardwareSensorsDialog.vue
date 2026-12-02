@@ -1,0 +1,386 @@
+<template>
+  <el-dialog
+    v-model="visible"
+    :title="`硬件传感器 · ${device.hostname || device.ip_address || ''}`"
+    width="1040px"
+    destroy-on-close
+    class="netops-hardware-dialog"
+  >
+    <div class="hardware-toolbar">
+      <div class="hardware-toolbar-left">
+        <el-select
+          v-model="componentClass"
+          size="small"
+          style="width: 168px"
+          clearable
+          placeholder="全部部件类别"
+          @change="reloadSensors"
+        >
+          <el-option
+            v-for="option in componentOptions"
+            :key="option.value"
+            :label="option.label"
+            :value="option.value"
+          />
+        </el-select>
+        <el-switch
+          v-model="includeRetired"
+          size="small"
+          active-text="包含已退役"
+          @change="reloadSensors"
+        />
+      </div>
+      <div class="hardware-toolbar-right">
+        <span class="hardware-hint">
+          共 {{ sensors.length }} 个传感器 · 覆盖 {{ capabilities.length }} 项
+        </span>
+        <el-button size="small" :loading="loading" @click="loadAll">刷新</el-button>
+      </div>
+    </div>
+
+    <el-tabs v-model="activeTab" class="hardware-tabs">
+      <el-tab-pane :label="`传感器（${sensors.length}）`" name="sensors">
+        <div class="hardware-class-strip">
+          <el-tag
+            v-for="entry in classCounts"
+            :key="entry.key"
+            size="small"
+            :type="entry.key === componentClass ? 'primary' : 'info'"
+            effect="plain"
+            class="hardware-class-tag"
+            @click="selectClass(entry.key)"
+          >
+            {{ classLabel(entry.key) }} {{ entry.count }}
+          </el-tag>
+          <span v-if="!classCounts.length" class="hardware-hint">暂无传感器数据</span>
+        </div>
+        <el-table :data="sensors" size="small" max-height="420" border>
+          <el-table-column prop="sensor_name" label="传感器" min-width="150" show-overflow-tooltip />
+          <el-table-column label="部件类别" width="110">
+            <template #default="{ row }">{{ classLabel(row.component_class) }}</template>
+          </el-table-column>
+          <el-table-column prop="measurement_type" label="测量" width="110" show-overflow-tooltip />
+          <el-table-column label="最新值" width="120">
+            <template #default="{ row }">
+              {{ formatValue(row.last_value) }}<span v-if="row.unit" class="hardware-unit">{{ row.unit }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="质量" width="90">
+            <template #default="{ row }">
+              <el-tag size="small" :type="qualityType(row.last_quality)" effect="plain">
+                {{ row.last_quality || '-' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="生命周期" width="96">
+            <template #default="{ row }">{{ lifecycleLabel(row.lifecycle_status) }}</template>
+          </el-table-column>
+          <el-table-column label="发现状态" width="100">
+            <template #default="{ row }">{{ discoveryLabel(row.discovery_status) }}</template>
+          </el-table-column>
+          <el-table-column label="最近采样" width="160">
+            <template #default="{ row }">{{ formatTime(row.last_sample_at) }}</template>
+          </el-table-column>
+          <template #empty>
+            <el-empty description="该设备尚未发现硬件传感器" :image-size="70" />
+          </template>
+        </el-table>
+      </el-tab-pane>
+
+      <el-tab-pane :label="`采集覆盖（${capabilities.length}）`" name="capabilities">
+        <el-table :data="capabilities" size="small" max-height="420" border>
+          <el-table-column prop="source_type" label="来源" width="130" show-overflow-tooltip />
+          <el-table-column label="部件类别" width="120">
+            <template #default="{ row }">{{ classLabel(row.component_class) }}</template>
+          </el-table-column>
+          <el-table-column label="最近状态" width="100">
+            <template #default="{ row }">
+              <el-tag size="small" :type="statusType(row.last_status)" effect="plain">
+                {{ statusLabel(row.last_status) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="覆盖完整" width="96">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.coverage_complete ? 'success' : 'warning'" effect="plain">
+                {{ row.coverage_complete ? '是' : '否' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="active_sensor_count" label="在用" width="76" />
+          <el-table-column prop="last_discovered_count" label="本次发现" width="90" />
+          <el-table-column prop="rule_version" label="规则版本" width="100" show-overflow-tooltip />
+          <el-table-column label="最近成功" width="160">
+            <template #default="{ row }">{{ formatTime(row.last_success_at) }}</template>
+          </el-table-column>
+          <el-table-column label="原因" min-width="180" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.reason || row.reason_code || '-' }}</template>
+          </el-table-column>
+          <template #empty>
+            <el-empty description="暂无采集覆盖记录" :image-size="70" />
+          </template>
+        </el-table>
+      </el-tab-pane>
+
+      <el-tab-pane :label="`发现记录（${runs.length}）`" name="runs">
+        <el-table :data="runs" size="small" max-height="420" border>
+          <el-table-column prop="source_type" label="来源" width="130" show-overflow-tooltip />
+          <el-table-column label="部件类别" width="120">
+            <template #default="{ row }">{{ classLabel(row.component_class) }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="100">
+            <template #default="{ row }">
+              <el-tag size="small" :type="statusType(row.status)" effect="plain">
+                {{ statusLabel(row.status) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="discovered_count" label="发现数量" width="90" />
+          <el-table-column label="覆盖完整" width="96">
+            <template #default="{ row }">{{ row.coverage_complete ? '是' : '否' }}</template>
+          </el-table-column>
+          <el-table-column prop="rule_version" label="规则版本" width="100" show-overflow-tooltip />
+          <el-table-column label="开始" width="160">
+            <template #default="{ row }">{{ formatTime(row.started_at) }}</template>
+          </el-table-column>
+          <el-table-column label="结束" width="160">
+            <template #default="{ row }">{{ formatTime(row.finished_at) }}</template>
+          </el-table-column>
+          <el-table-column label="原因" min-width="180" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.reason || row.reason_code || '-' }}</template>
+          </el-table-column>
+          <template #empty>
+            <el-empty description="暂无硬件发现记录" :image-size="70" />
+          </template>
+        </el-table>
+      </el-tab-pane>
+    </el-tabs>
+
+    <template #footer>
+      <span class="hardware-footer">
+        <span v-if="loadedAt">加载时间：{{ formatTime(loadedAt) }}</span>
+        <span v-else>数据来自最近的 SNMP 硬件发现结果，不会实时向设备发起采集。</span>
+      </span>
+      <el-button @click="visible = false">关闭</el-button>
+    </template>
+  </el-dialog>
+</template>
+
+<script setup>
+import { computed, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import {
+  listDeviceHardwareCapabilities,
+  listDeviceHardwareDiscoveryRuns,
+  listDeviceHardwareSensors,
+} from '@/api/modules/netops'
+
+const props = defineProps({
+  modelValue: { type: Boolean, default: false },
+  device: { type: Object, default: () => ({}) },
+})
+const emit = defineEmits(['update:modelValue'])
+
+const visible = computed({
+  get: () => props.modelValue,
+  set: (value) => emit('update:modelValue', value),
+})
+
+const componentLabels = {
+  processor: 'CPU',
+  memory_pool: '内存',
+  temperature: '温度',
+  fan: '风扇',
+  power_supply: '电源',
+  optical_power: '光模块',
+  wireless_access_point: '无线 AP',
+  storage: '存储',
+  battery: '电池',
+  voltage: '电压',
+  current: '电流',
+  humidity: '湿度',
+  other: '其他',
+}
+
+const activeTab = ref('sensors')
+const componentClass = ref('')
+const includeRetired = ref(false)
+const loading = ref(false)
+const loadedAt = ref('')
+const sensors = ref([])
+const capabilities = ref([])
+const runs = ref([])
+
+const componentOptions = computed(() => {
+  const seen = new Set()
+  const options = []
+  for (const item of [...sensors.value, ...capabilities.value]) {
+    const value = item?.component_class
+    if (!value || seen.has(value)) continue
+    seen.add(value)
+    options.push({ value, label: classLabel(value) })
+  }
+  return options.sort((left, right) => left.label.localeCompare(right.label, 'zh-CN'))
+})
+
+const classCounts = computed(() => {
+  const counts = {}
+  for (const item of sensors.value) {
+    const key = item?.component_class || 'other'
+    counts[key] = (counts[key] || 0) + 1
+  }
+  return Object.entries(counts)
+    .map(([key, count]) => ({ key, count }))
+    .sort((left, right) => right.count - left.count)
+})
+
+watch(
+  () => props.modelValue,
+  (value) => {
+    if (!value) return
+    activeTab.value = 'sensors'
+    componentClass.value = ''
+    includeRetired.value = false
+    sensors.value = []
+    capabilities.value = []
+    runs.value = []
+    loadedAt.value = ''
+    loadAll()
+  },
+)
+
+async function loadAll() {
+  if (!props.device?.id || loading.value) return
+  loading.value = true
+  try {
+    const [sensorData, capabilityData, runData] = await Promise.all([
+      listDeviceHardwareSensors(props.device.id, sensorParams()),
+      listDeviceHardwareCapabilities(props.device.id),
+      listDeviceHardwareDiscoveryRuns(props.device.id, { limit: 50 }),
+    ])
+    sensors.value = sensorData?.items || []
+    capabilities.value = capabilityData?.items || []
+    runs.value = runData?.items || []
+    loadedAt.value = new Date().toISOString()
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '读取硬件传感器失败')
+  } finally {
+    loading.value = false
+  }
+}
+
+async function reloadSensors() {
+  if (!props.device?.id) return
+  loading.value = true
+  try {
+    const data = await listDeviceHardwareSensors(props.device.id, sensorParams())
+    sensors.value = data?.items || []
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '读取硬件传感器失败')
+  } finally {
+    loading.value = false
+  }
+}
+
+function sensorParams() {
+  const params = {}
+  if (componentClass.value) params.component_class = componentClass.value
+  if (includeRetired.value) params.include_retired = true
+  return params
+}
+
+function selectClass(value) {
+  componentClass.value = componentClass.value === value ? '' : value
+  reloadSensors()
+}
+
+function classLabel(value) {
+  if (!value) return '-'
+  return componentLabels[value] || value
+}
+
+function lifecycleLabel(value) {
+  return { active: '在用', retired: '已退役', disabled: '已停用' }[value] || value || '-'
+}
+
+function discoveryLabel(value) {
+  return { discovered: '已发现', pending: '待确认', missing: '缺失', ignored: '已忽略' }[value] || value || '-'
+}
+
+function statusLabel(value) {
+  return { success: '成功', partial: '部分成功', failed: '失败', skipped: '已跳过' }[value] || value || '-'
+}
+
+function statusType(value) {
+  if (value === 'success') return 'success'
+  if (value === 'partial' || value === 'skipped') return 'warning'
+  if (value === 'failed') return 'danger'
+  return 'info'
+}
+
+function qualityType(value) {
+  if (value === 'good') return 'success'
+  if (value === 'stale' || value === 'unknown') return 'warning'
+  if (value === 'bad' || value === 'error') return 'danger'
+  return 'info'
+}
+
+function formatValue(value) {
+  if (value === null || value === undefined || value === '') return '-'
+  if (typeof value === 'number') {
+    return Number.isInteger(value) ? String(value) : String(Number(value.toFixed(3)))
+  }
+  return String(value)
+}
+
+function formatTime(value) {
+  if (!value) return '-'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return date.toLocaleString('zh-CN', { hour12: false })
+}
+</script>
+
+<style scoped>
+.hardware-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.hardware-toolbar-left,
+.hardware-toolbar-right,
+.hardware-class-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.hardware-hint,
+.hardware-footer {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.hardware-class-strip {
+  margin-bottom: 8px;
+}
+
+.hardware-class-tag {
+  cursor: pointer;
+}
+
+.hardware-unit {
+  margin-left: 2px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.hardware-footer {
+  margin-right: 12px;
+}
+</style>

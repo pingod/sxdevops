@@ -24,8 +24,8 @@ from .device_import import (
     prepare_import,
 )
 from . import (
-    discovery_ops, interface_refresh_ops, operational_data_ops, snmp_diagnostics,
-    stack_member_ops,
+    discovery_ops, hardware_sensor_ops, interface_refresh_ops, operational_data_ops,
+    snmp_diagnostics, stack_member_ops,
 )
 from .device_tools import (
     build_probe_result,
@@ -536,6 +536,9 @@ class DeviceViewSet(NetopsServiceViewSet):
         'stack_members_reconcile': 'netops.device.manage',
         'refresh_interface_inventory': 'netops.device.manage',
         'refresh_interface_status': 'netops.device.manage',
+        'hardware_sensors': 'netops.device.view',
+        'hardware_capabilities': 'netops.device.view',
+        'hardware_discovery_runs': 'netops.device.view',
         'import_devices': 'netops.device.manage',
         'import_template': 'netops.device.view',
         'import_jobs': 'netops.device.view',
@@ -914,6 +917,42 @@ class DeviceViewSet(NetopsServiceViewSet):
             },
         )
         return Response(result)
+
+    def _hardware_read(self, function, pk, *args):
+        """执行只读硬件浏览函数，统一收敛引擎异常。"""
+        with engine_connection() as conn:
+            try:
+                return function(conn, pk, *args)
+            except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+                raise translate_engine_exception(exc) from exc
+
+    @action(detail=True, methods=['get'], url_path='hardware-sensors')
+    def hardware_sensors(self, request, pk=None):
+        """按设备浏览 SNMP 硬件传感器（CPU/内存/温度/风扇/电源/光模块）。"""
+        if not Device.objects.filter(pk=pk).exists():
+            raise NotFound('设备不存在。')
+        payload = self._hardware_read(
+            hardware_sensor_ops.list_sensors, pk, request.query_params,
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['get'], url_path='hardware-capabilities')
+    def hardware_capabilities(self, request, pk=None):
+        """按设备浏览各来源/部件类别的硬件采集覆盖状态。"""
+        if not Device.objects.filter(pk=pk).exists():
+            raise NotFound('设备不存在。')
+        payload = self._hardware_read(hardware_sensor_ops.list_capabilities, pk)
+        return Response(payload)
+
+    @action(detail=True, methods=['get'], url_path='hardware-discovery-runs')
+    def hardware_discovery_runs(self, request, pk=None):
+        """按设备浏览最近的硬件发现尝试。"""
+        if not Device.objects.filter(pk=pk).exists():
+            raise NotFound('设备不存在。')
+        payload = self._hardware_read(
+            hardware_sensor_ops.list_discovery_runs, pk, request.query_params,
+        )
+        return Response(payload)
 
     @action(detail=True, methods=['post'], url_path='interfaces/refresh-inventory')
     def refresh_interface_inventory(self, request, pk=None):

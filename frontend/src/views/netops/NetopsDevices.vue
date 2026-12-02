@@ -363,6 +363,8 @@
 
     <NetopsOperationalDataDialog v-model="opDataVisible" :device="opDataDevice" />
 
+    <NetopsHardwareSensorsDialog v-model="hardwareVisible" :device="hardwareDevice" />
+
     <NetopsDevicePanoramaDialog v-model="panoramaVisible" :device="panoramaDevice" />
 
     <el-dialog v-model="stackImportVisible" title="导入堆叠成员" width="860px" destroy-on-close>
@@ -453,6 +455,7 @@
             <el-button link type="primary" size="small" @click="openConnectivity(detail)">连通性测试</el-button>
             <el-button link type="primary" size="small" @click="openSnmpDiagnostics(detail)">SNMP 诊断</el-button>
             <el-button link type="primary" size="small" @click="openOperationalData(detail)">运营数据</el-button>
+            <el-button link type="primary" size="small" @click="openHardwareSensors(detail)">硬件传感器</el-button>
             <el-button v-if="canViewPanorama" link type="primary" size="small" @click="openPanorama(detail)">全息视图</el-button>
           </div>
         </div>
@@ -593,6 +596,7 @@ import {
 } from '@/api/modules/netops'
 import NetopsDevicePanoramaDialog from '@/components/netops/NetopsDevicePanoramaDialog.vue'
 import NetopsOperationalDataDialog from '@/components/netops/NetopsOperationalDataDialog.vue'
+import NetopsHardwareSensorsDialog from '@/components/netops/NetopsHardwareSensorsDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
@@ -674,6 +678,9 @@ const connectivityResult = ref(null)
 
 const opDataVisible = ref(false)
 const opDataDevice = ref({})
+
+const hardwareVisible = ref(false)
+const hardwareDevice = ref({})
 
 const panoramaVisible = ref(false)
 const panoramaDevice = ref({})
@@ -1173,6 +1180,12 @@ function openOperationalData(row) {
   if (!row?.id) return
   opDataDevice.value = row
   opDataVisible.value = true
+}
+
+function openHardwareSensors(row) {
+  if (!row?.id) return
+  hardwareDevice.value = row
+  hardwareVisible.value = true
 }
 
 function openPanorama(row) {
