@@ -104,6 +104,7 @@
             <el-button link type="primary" size="small" @click="openPerDevice(row)">按设备渲染</el-button>
             <el-button link type="primary" size="small" @click="openRenderHistory(row)">渲染历史</el-button>
             <el-button link type="primary" size="small" @click="openTests(row)">测试用例</el-button>
+            <el-button v-if="canManage" link type="primary" size="small" @click="copyTemplate(row)">复制</el-button>
             <el-button
               v-if="canManage && row.status === 'published'"
               link
@@ -779,6 +780,20 @@
           <span>当前版本 {{ versionsTemplate?.current_version || '-' }}</span>
           <span>共 {{ versions.length }} 个版本</span>
         </div>
+        <div class="netops-push-actions">
+          <el-select v-model="diffFrom" placeholder="起始版本" style="width: 130px" size="small">
+            <el-option v-for="item in versions" :key="`from-${item.id || item.version}`" :label="item.version" :value="item.version" />
+          </el-select>
+          <span>→</span>
+          <el-select v-model="diffTo" placeholder="目标版本" style="width: 130px" size="small">
+            <el-option v-for="item in versions" :key="`to-${item.id || item.version}`" :label="item.version" :value="item.version" />
+          </el-select>
+          <el-button size="small" :loading="diffLoading" :disabled="!diffFrom || !diffTo" @click="runVersionDiff">对比</el-button>
+          <el-tag v-if="diffResult" size="small" type="info">
+            +{{ diffResult.summary.added }} / -{{ diffResult.summary.removed }}
+          </el-tag>
+        </div>
+        <pre v-if="diffResult" class="netops-template-pre netops-diff-pre">{{ diffResult.diff.length ? diffResult.diff.join('\n') : '两个版本内容一致。' }}</pre>
         <el-table :data="versions" size="small" stripe>
           <el-table-column type="expand">
             <template #default="{ row }">
@@ -822,9 +837,11 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowDown, Plus, RefreshRight, Tickets } from '@element-plus/icons-vue'
 import {
   compareConfigTemplates,
+  copyConfigTemplate,
   createConfigTemplate,
   createConfigTemplateVersion,
   deleteConfigTemplate,
+  diffConfigTemplateVersions,
   deleteConfigTemplateParameterProfile,
   createConfigTemplateTest,
   getConfigTemplate,
@@ -945,6 +962,10 @@ const versionsVisible = ref(false)
 const versionsLoading = ref(false)
 const versionsTemplate = ref(null)
 const versions = ref([])
+const diffFrom = ref('')
+const diffTo = ref('')
+const diffLoading = ref(false)
+const diffResult = ref(null)
 
 const RISK_LABELS = { critical: '严重', high: '高', medium: '中', low: '低', none: '无' }
 const RISK_LEVELS = ['none', 'low', 'medium', 'high', 'critical']
@@ -1281,12 +1302,53 @@ async function openVersions(row) {
   versionsLoading.value = true
   versionsTemplate.value = row
   versions.value = []
+  diffFrom.value = ''
+  diffTo.value = ''
+  diffResult.value = null
   try {
     const data = await listConfigTemplateVersions(row.id)
     versions.value = data?.items || []
+    const current = versions.value.find((item) => item.version === row.current_version)
+    diffTo.value = current?.version || versions.value[0]?.version || ''
+    const other = versions.value.find((item) => item.version !== diffTo.value)
+    diffFrom.value = other?.version || diffTo.value
   } finally {
     versionsLoading.value = false
   }
+}
+
+async function runVersionDiff() {
+  if (!versionsTemplate.value || !diffFrom.value || !diffTo.value) return
+  diffLoading.value = true
+  try {
+    diffResult.value = await diffConfigTemplateVersions(versionsTemplate.value.id, {
+      from_version: diffFrom.value,
+      to_version: diffTo.value,
+    })
+  } finally {
+    diffLoading.value = false
+  }
+}
+
+async function copyTemplate(row) {
+  let name = ''
+  try {
+    const result = await ElMessageBox.prompt(
+      `复制「${row.name}」为新的自定义草稿模板`,
+      '复制模板',
+      {
+        inputValue: `${row.name || '模板'} - 副本`,
+        inputPlaceholder: '新模板名称',
+        inputValidator: (value) => (String(value || '').trim() ? true : '请输入模板名称'),
+      },
+    )
+    name = String(result.value || '').trim()
+  } catch (error) {
+    return
+  }
+  const result = await copyConfigTemplate(row.id, { name })
+  ElMessage.success(`已复制为「${result?.name || name}」`)
+  await load()
 }
 
 async function openDetail(row) {
@@ -1762,6 +1824,11 @@ onMounted(load)
   font-size: 12px;
   line-height: 1.65;
   white-space: pre-wrap;
+}
+
+.netops-diff-pre {
+  max-height: 320px;
+  margin-bottom: 12px;
 }
 
 .netops-render-layout {

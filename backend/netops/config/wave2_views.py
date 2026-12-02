@@ -22,6 +22,7 @@ from . import (
     template_profile_ops,
     template_service,
     template_test_ops,
+    template_version_ops,
     textfsm_service,
 )
 
@@ -437,6 +438,8 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
         'push_runs': 'netops.config.view',
         'versions': 'netops.config.view',
         'version_detail': 'netops.config.view',
+        'version_diff': 'netops.config.view',
+        'copy': 'netops.config.manage',
         'submit': 'netops.config.manage',
         'review': 'netops.config.manage',
         'publish': 'netops.config.manage',
@@ -649,6 +652,33 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
             )
         return Response(result)
 
+    @action(detail=True, methods=['get'], url_path='versions/diff')
+    def version_diff(self, request, pk=None):
+        with engine_connection() as conn:
+            result = _run(
+                template_version_ops.diff_versions,
+                conn, pk, request.query_params,
+            )
+        return Response(result)
+
+    @action(detail=True, methods=['post'])
+    def copy(self, request, pk=None):
+        with engine_connection() as conn:
+            result = _run(
+                template_version_ops.copy_template,
+                conn, pk, request.data or {}, actor=request.user.username,
+            )
+        mirror_event(
+            request,
+            action='netops.config.template.copy',
+            title=f"复制配置模板为 {result.get('name', '')}",
+            resource_type='netops.config.template',
+            resource_id=result.get('id', ''),
+            resource_name=str(result.get('name') or ''),
+            metadata={'source_id': pk},
+        )
+        return Response(result, status=status.HTTP_201_CREATED)
+
     @action(detail=True, methods=['get'], url_path='tests')
     def template_tests(self, request, pk=None):
         with engine_connection() as conn:
@@ -747,7 +777,7 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
 
     @action(
         detail=True, methods=['get'],
-        url_path=r'versions/(?P<version>[^/]+)',
+        url_path=r'versions/(?P<version>(?!diff/?$)[^/]+)',
     )
     def version_detail(self, request, pk=None, version=None):
         with engine_connection() as conn:
