@@ -12,7 +12,7 @@ from rest_framework.response import Response
 from netops.core.db import engine_connection
 from netops.core.views import NetopsAPIView, translate_engine_exception
 
-from . import asset_ops, asset_summary, inventory_summary
+from . import asset_ops, asset_summary, asset_tree, inventory_summary
 
 PERMISSION = 'netops.device.view'
 
@@ -81,6 +81,18 @@ class AssetSummaryView(NetopsAPIView):
             raise ValidationError(str(exc)) from exc
         with engine_connection() as conn:
             payload = _run(asset_summary.build_summary, conn, soon_days)
+        return Response(payload)
+
+
+class AssetTreeView(NetopsAPIView):
+    """物理资产分类树：站点 → 资产类型 → 设备类别 → 在线状态计数。"""
+
+    netops_module = 'inventory'
+    required_permissions = (PERMISSION,)
+
+    def get(self, request):
+        with engine_connection() as conn:
+            payload = _run(asset_tree.build_tree, conn)
         return Response(payload)
 
 

@@ -95,6 +95,45 @@
     <div class="workbench-card release-content-card">
       <div class="section-toolbar">
         <div class="toolbar-head">
+          <span class="toolbar-title">资产分类树</span>
+          <span class="toolbar-desc">按站点、资产类型、设备类别与在线状态聚合（共 {{ treeTotal }} 项资产）；点击站点或类型节点可回填下方台账筛选。</span>
+        </div>
+        <div class="workbench-card-actions">
+          <span v-if="treeActiveLabel" class="netops-tree-active">
+            当前范围：{{ treeActiveLabel }}
+            <el-button link type="primary" size="small" @click="clearTreeFilter">清除</el-button>
+          </span>
+          <el-button :loading="treeLoading" @click="loadTree">
+            <el-icon><RefreshRight /></el-icon>
+            刷新分类树
+          </el-button>
+        </div>
+      </div>
+
+      <div v-loading="treeLoading" class="asset-tree-panel">
+        <el-tree
+          v-if="treeItems.length"
+          :data="treeItems"
+          node-key="id"
+          :props="{ label: 'label', children: 'children' }"
+          default-expand-all
+          :expand-on-click-node="false"
+          @node-click="applyTreeNode"
+        >
+          <template #default="{ data }">
+            <span class="asset-tree-node">
+              <span class="asset-tree-label">{{ data.label }}</span>
+              <span class="asset-tree-count">{{ data.count }}</span>
+            </span>
+          </template>
+        </el-tree>
+        <el-empty v-else description="暂无资产分类数据" :image-size="72" />
+      </div>
+    </div>
+
+    <div class="workbench-card release-content-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
           <span class="toolbar-title">服务器台账</span>
           <span class="toolbar-desc">按资产类型、站点、生命周期与关键词检索物理服务器。</span>
         </div>
@@ -352,6 +391,7 @@ import {
   createServerWebProfile,
   deleteServerWebProfile,
   getAssetSummary,
+  getAssetTree,
   getServerAsset,
   getServerAssetOptions,
   listServerAssets,
@@ -372,6 +412,11 @@ const options = ref({ asset_types: [], statuses: [], lifecycle_statuses: [], ven
 const filters = ref({ keyword: '', asset_type: 'server', site_id: '', lifecycle_status: '', vendor: '' })
 const summary = ref({})
 const severityKeys = ['critical', 'major', 'warning', 'healthy']
+
+const treeLoading = ref(false)
+const treeItems = ref([])
+const treeTotal = ref(0)
+const treeActiveLabel = ref('')
 
 const detailVisible = ref(false)
 const detail = ref(null)
@@ -481,6 +526,43 @@ async function loadSummary() {
   }
 }
 
+async function loadTree() {
+  treeLoading.value = true
+  try {
+    const data = await getAssetTree()
+    treeItems.value = data?.items || []
+    treeTotal.value = data?.total || 0
+  } catch (error) {
+    treeItems.value = []
+    treeTotal.value = 0
+    ElMessage.error(errorText(error, '加载资产分类树失败'))
+  } finally {
+    treeLoading.value = false
+  }
+}
+
+function applyTreeNode(data) {
+  if (!data?.branch) return
+  const branch = data.branch
+  if (branch.site_id && branch.site_id !== 'unassigned') {
+    filters.value.site_id = branch.site_id
+  } else if (branch.site_id === 'unassigned') {
+    filters.value.site_id = ''
+  }
+  if (branch.asset_type) {
+    filters.value.asset_type = branch.asset_type
+  }
+  treeActiveLabel.value = data.label
+  reload()
+}
+
+function clearTreeFilter() {
+  treeActiveLabel.value = ''
+  filters.value.site_id = ''
+  filters.value.asset_type = 'server'
+  reload()
+}
+
 async function load() {
   loading.value = true
   try {
@@ -515,6 +597,7 @@ function reload() {
 function refresh() {
   load()
   loadSummary()
+  loadTree()
 }
 
 function profileUrl(row) {
@@ -661,6 +744,7 @@ onMounted(() => {
   loadOptions()
   load()
   loadSummary()
+  loadTree()
 })
 </script>
 
@@ -689,6 +773,39 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.asset-tree-panel {
+  min-height: 120px;
+  padding: 8px 16px 16px;
+}
+
+.asset-tree-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.asset-tree-label {
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+}
+
+.asset-tree-count {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 0 6px;
+  border-radius: 8px;
+  color: var(--el-text-color-secondary);
+  background: var(--el-fill-color-light);
+}
+
+.netops-tree-active {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 
 .netops-device-name {

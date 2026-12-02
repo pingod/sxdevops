@@ -1102,6 +1102,7 @@ export async function streamKnowledgeAssistant(data, handlers = {}) {
 
 // ── 服务器资产（physical_assets 只读） ──
 export const getAssetSummary = (params = {}) => request.get('/netops/assets/summary/', { params })
+export const getAssetTree = () => request.get('/netops/assets/tree/')
 export const listServerAssets = (params = {}) => request.get('/netops/assets/servers/', { params })
 export const getServerAsset = (id) => request.get(`/netops/assets/servers/${id}/`)
 export const getServerAssetOptions = () => request.get('/netops/assets/servers/options/')
