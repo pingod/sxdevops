@@ -371,6 +371,124 @@ def identify_device(device_id, data, user):
     return result
 
 
+DETECT_SOURCES = ('snmp_live', 'snmp_inventory', 'cli', 'observations')
+
+DETECT_FIELDS = (
+    'device_id',
+    'source',
+    'source_detail',
+    'version',
+    'vendor',
+    'detected_vendor',
+    'inventory_vendor',
+    'inventory_platform',
+    'vendor_source',
+    'parser_platform',
+    'connection_driver',
+    'commands',
+    'success',
+    'status',
+    'reason',
+    'suggestions',
+    'selected',
+)
+
+DETECT_ERROR_MESSAGES = {
+    'DEVICE_NOT_FOUND': (404, '设备不存在'),
+    'DEVICE_SCOPE_DENIED': (403, '设备不在当前资源范围内'),
+    'PLATFORM_SCOPE_DENIED': (403, '平台档案不在当前资源范围内'),
+    'IDENTIFICATION_DRIVER_UNSUPPORTED': (409, '该设备的连接驱动没有获批的识别命令'),
+    'IDENTIFICATION_COMMAND_FAILED': (502, '设备识别命令执行失败'),
+    'IDENTIFICATION_OUTPUT_EMPTY': (502, '设备识别命令没有返回内容'),
+}
+
+
+class PlatformDetectError(ValueError):
+    """自动识别失败的中文错误；视图层按 ``status_code`` 转成 DRF 异常。"""
+
+    def __init__(self, message, *, status_code=400):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def _detect_error(exc):
+    """把引擎识别异常转成中文错误，避免透出引擎原文与设备输出。"""
+    code = str(getattr(exc, 'code', '') or '').strip().upper()
+    if code in DETECT_ERROR_MESSAGES:
+        status_code, message = DETECT_ERROR_MESSAGES[code]
+        return PlatformDetectError(message, status_code=status_code)
+    if isinstance(exc, PermissionError):
+        return PlatformDetectError('设备不在当前资源范围内', status_code=403)
+    if isinstance(exc, LookupError):
+        return PlatformDetectError('设备不存在', status_code=404)
+    return PlatformDetectError('设备平台识别失败，请稍后重试', status_code=502)
+
+
+def _detect_message(source):
+    if source == 'snmp_live':
+        return '已使用实时 SNMP 身份识别，跳过 CLI 探测'
+    if source == 'snmp_inventory':
+        return '已使用已采集的 SNMP 库存版本识别，跳过 CLI 探测'
+    if source == 'cli':
+        return '已使用 CLI 识别命令，原始输出不会返回'
+    return ''
+
+
+def _detect_payload(result):
+    """只保留白名单字段；``commands`` 只返回命令名，不返回输出。"""
+    if not isinstance(result, dict):
+        raise PlatformDetectError('设备平台识别失败，请稍后重试', status_code=502)
+    payload = {}
+    for field in DETECT_FIELDS:
+        if field not in result:
+            continue
+        value = result[field]
+        if field == 'commands':
+            payload[field] = [str(item) for item in value or [] if str(item or '').strip()]
+        elif field in ('suggestions', 'selected'):
+            payload[field] = value if isinstance(value, (list, dict)) else None
+        else:
+            payload[field] = value
+    source = str(payload.get('source') or '')
+    if source not in DETECT_SOURCES:
+        payload.pop('source', None)
+    return payload
+
+
+def detect_platform_device(device_id, data, user):
+    """按引擎识别链自动识别设备平台：命令输出 → SNMP → 库存 → CLI。"""
+    device_id = _text(device_id, 'device_id', max_length=128, required=True)
+    data = data if isinstance(data, dict) else {}
+    observations = _observations(data.get('observations'))
+    service = _identification()
+    try:
+        if observations:
+            platform_code = _text(data.get('platform_code'), 'platform_code', max_length=64)
+            result = service.identify_device(
+                device_id, observations, user, platform_code=platform_code
+            )
+            source = 'observations'
+        else:
+            result = service.identify_device_from_snmp(device_id, user)
+            source = 'snmp_live'
+            if result is None:
+                result = service.identify_device_from_inventory(device_id, user)
+                source = 'snmp_inventory'
+            if result is None:
+                result = service.identify_device_live(device_id, user)
+                source = 'cli'
+    except Exception as exc:  # noqa: BLE001 - 统一识别错误边界
+        raise _detect_error(exc) from exc
+    payload = _detect_payload(result)
+    payload.setdefault('device_id', device_id)
+    payload.setdefault('source', source)
+    return {
+        'success': True,
+        'data': payload,
+        'message': _detect_message(str(payload.get('source') or source)),
+    }
+
+
 def bind_device(device_id, data, user):
     data = data if isinstance(data, dict) else {}
     profile_id = _text(

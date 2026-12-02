@@ -22,10 +22,19 @@ def _run(function, *args, **kwargs):
         return function(*args, **kwargs)
     except librenms.LibreNMSUnavailable as exc:
         raise LibreNMSUnavailableAPI(str(exc)) from exc
+    except services.PlatformDetectError as exc:
+        raise _detect_api_error(exc) from exc
     except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
         if getattr(exc, 'status_code', None) == 409:
             raise NetopsConflict(str(exc)) from exc
         raise translate_engine_exception(exc) from exc
+
+
+def _detect_api_error(exc):
+    """保留识别错误的中文文案与状态码（含 502），不走通用引擎错误掩盖。"""
+    error = APIException(str(exc) or '设备平台识别失败，请稍后重试')
+    error.status_code = int(getattr(exc, 'status_code', 400) or 400)
+    return error
 
 
 def _require_manage(request):
@@ -62,6 +71,7 @@ class PlatformRegistryViewSet(NetopsServiceViewSet):
         'device_action_runs': 'netops.platform.view',
         'identify': 'netops.platform.view',
         'device_identify': 'netops.platform.view',
+        'device_platform_detect': 'netops.platform.view',
         'device_bind': 'netops.platform.manage',
     }
 
@@ -232,6 +242,20 @@ class PlatformRegistryViewSet(NetopsServiceViewSet):
     def device_identify(self, request, device_id=None):
         payload = _run(
             services.identify_device, device_id, request.data or {}, self.netops_user()
+        )
+        return Response(payload)
+
+    @action(
+        detail=False,
+        methods=['post'],
+        url_path=r'devices/(?P<device_id>[^/.]+)/platform-detect',
+    )
+    def device_platform_detect(self, request, device_id=None):
+        payload = _run(
+            services.detect_platform_device,
+            device_id,
+            request.data or {},
+            self.netops_user(),
         )
         return Response(payload)
 

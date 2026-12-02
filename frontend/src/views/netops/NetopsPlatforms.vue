@@ -487,9 +487,17 @@
           <el-input v-model="identifyDialog.observations" type="textarea" :rows="6" placeholder='可选。JSON 对象，如 {"show version": "..."}；留空则使用已采集库存版本' />
         </el-form-item>
       </el-form>
+      <el-alert
+        v-if="identifyDialog.detectMessage"
+        type="info"
+        :closable="false"
+        show-icon
+        :title="identifyDialog.detectMessage"
+        style="margin-bottom: 10px"
+      />
       <div v-if="identifyDialog.result" class="netops-platform-section-head">
         <span class="title">识别结果：{{ identifyDialog.result.status || '-' }}</span>
-        <span class="sub">{{ identifyDialog.result.source || '' }}</span>
+        <span class="sub">{{ sourceLabel(identifyDialog.result.source) }}{{ identifyDialog.result.version ? ` · ${identifyDialog.result.version}` : '' }}</span>
       </div>
       <el-table v-if="identifyDialog.result?.suggestions?.length" :data="identifyDialog.result.suggestions" size="small" max-height="260">
         <el-table-column label="平台" min-width="180">
@@ -509,6 +517,7 @@
       </el-table>
       <template #footer>
         <el-button @click="identifyDialog.visible = false">关闭</el-button>
+        <el-button :loading="identifyDialog.loading" @click="submitDetect">自动识别</el-button>
         <el-button type="primary" :loading="identifyDialog.loading" @click="submitIdentify">识别</el-button>
       </template>
     </el-dialog>
@@ -691,6 +700,7 @@ import {
   getPlatformProfile,
   getPlatformProfileHealth,
   bindDevicePlatform,
+  detectDevicePlatform,
   identifyDevicePlatform,
   listDeviceActionRuns,
   listDevices,
@@ -742,7 +752,14 @@ const profileDialog = reactive({
 })
 const actionDialog = reactive({ visible: false, saving: false, row: null, command: '', contract: '{}' })
 const rejectDialog = reactive({ visible: false, saving: false, release: null, reason: '' })
-const identifyDialog = reactive({ visible: false, loading: false, deviceId: '', observations: '', result: null })
+const identifyDialog = reactive({
+  visible: false,
+  loading: false,
+  deviceId: '',
+  observations: '',
+  result: null,
+  detectMessage: '',
+})
 const bindDialog = reactive({
   visible: false,
   saving: false,
@@ -863,6 +880,15 @@ function healthLabel(value) {
 function healthTagType(value) {
   const types = { healthy: 'success', warning: 'warning', critical: 'danger', unknown: 'info' }
   return types[value] || 'info'
+}
+function sourceLabel(value) {
+  const labels = {
+    snmp_live: '实时 SNMP',
+    snmp_inventory: 'SNMP 库存版本',
+    cli: 'CLI 识别命令',
+    observations: '命令输出比对',
+  }
+  return labels[value] || value || ''
 }
 function conflictStatusLabel(value) {
   const labels = { OPEN: '待处理', RESOLVED: '已解决', IGNORED: '已忽略' }
@@ -1489,6 +1515,7 @@ function openIdentifyDialog(row = null) {
   identifyDialog.deviceId = row?.device_id || ''
   identifyDialog.observations = ''
   identifyDialog.result = null
+  identifyDialog.detectMessage = ''
   identifyDialog.visible = true
 }
 
@@ -1516,6 +1543,7 @@ async function submitIdentify() {
   const observations = observationsPayload(identifyDialog.observations)
   if (observations === null) return
   identifyDialog.loading = true
+  identifyDialog.detectMessage = ''
   try {
     identifyDialog.result = observations && Object.keys(observations).length
       ? await identifyDevicePlatform(identifyDialog.deviceId.trim(), { observations })
@@ -1523,6 +1551,25 @@ async function submitIdentify() {
     await loadConflicts()
   } catch (error) {
     ElMessage.error(error?.response?.data?.detail || '平台识别失败')
+  } finally {
+    identifyDialog.loading = false
+  }
+}
+
+async function submitDetect() {
+  if (!identifyDialog.deviceId.trim()) {
+    ElMessage.warning('请填写设备 ID')
+    return
+  }
+  identifyDialog.loading = true
+  identifyDialog.detectMessage = ''
+  try {
+    const result = await detectDevicePlatform(identifyDialog.deviceId.trim(), {})
+    identifyDialog.result = result?.data || null
+    identifyDialog.detectMessage = result?.message || ''
+    await loadConflicts()
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '自动识别失败')
   } finally {
     identifyDialog.loading = false
   }

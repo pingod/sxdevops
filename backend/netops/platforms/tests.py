@@ -142,6 +142,10 @@ class PlatformRouteTests(SimpleTestCase):
             '/api/netops/platforms/devices/d-1/identify/',
         )
         self.assertEqual(
+            reverse('netops-platform-device-platform-detect', args=['d-1']),
+            '/api/netops/platforms/devices/d-1/platform-detect/',
+        )
+        self.assertEqual(
             reverse('netops-platform-device-bind', args=['d-1']),
             '/api/netops/platforms/devices/d-1/bind/',
         )
@@ -192,6 +196,10 @@ class PlatformFeatureTests(SimpleTestCase):
         )
         self.assertEqual(
             PlatformRegistryViewSet.rbac_permissions['identify'],
+            'netops.platform.view',
+        )
+        self.assertEqual(
+            PlatformRegistryViewSet.rbac_permissions['device_platform_detect'],
             'netops.platform.view',
         )
         self.assertEqual(
@@ -758,3 +766,196 @@ class PlatformIdentificationPayloadTests(SimpleTestCase):
     def test_bind_requires_profile(self):
         with self.assertRaisesMessage(ValueError, 'platform_profile_id 不能为空'):
             services.bind_device('d-1', {}, {'username': 'tester'})
+
+
+class PlatformDetectTests(SimpleTestCase):
+    USER = {'username': 'tester', 'role': 'Operator'}
+
+    def _fake(self):
+        return mock.Mock(
+            identify_device=mock.Mock(return_value={'status': 'MATCHED', 'suggestions': []}),
+            identify_device_from_snmp=mock.Mock(return_value=None),
+            identify_device_from_inventory=mock.Mock(return_value=None),
+            identify_device_live=mock.Mock(return_value={'status': 'MATCHED', 'suggestions': []}),
+        )
+
+    def test_requires_device_id(self):
+        with self.assertRaisesMessage(ValueError, 'device_id 不能为空'):
+            services.detect_platform_device('', {}, self.USER)
+
+    def test_observations_skip_detection_chain(self):
+        fake = self._fake()
+        fake.identify_device.return_value = {
+            'status': 'MATCHED', 'suggestions': [{'platform_code': 'vendor_a'}],
+        }
+        with mock.patch.object(services, '_identification', return_value=fake):
+            payload = services.detect_platform_device(
+                'd-1', {'observations': {'show version': 'VendorA OS 1.0'}}, self.USER
+            )
+        self.assertEqual(payload['data']['source'], 'observations')
+        self.assertEqual(payload['data']['status'], 'MATCHED')
+        self.assertEqual(fake.identify_device.call_args.args[0], 'd-1')
+        self.assertEqual(
+            fake.identify_device.call_args.args[1], {'show version': 'VendorA OS 1.0'}
+        )
+        fake.identify_device_from_snmp.assert_not_called()
+        fake.identify_device_live.assert_not_called()
+
+    def test_empty_observations_use_chain(self):
+        fake = self._fake()
+        with mock.patch.object(services, '_identification', return_value=fake):
+            payload = services.detect_platform_device(
+                'd-1', {'observations': {}}, self.USER
+            )
+        self.assertEqual(payload['data']['source'], 'cli')
+        fake.identify_device.assert_not_called()
+        fake.identify_device_from_snmp.assert_called_once()
+        fake.identify_device_from_inventory.assert_called_once()
+        fake.identify_device_live.assert_called_once()
+
+    def test_chain_prefers_snmp_result(self):
+        fake = self._fake()
+        fake.identify_device_from_snmp.return_value = {
+            'source': 'snmp_live', 'status': 'MATCHED', 'suggestions': [],
+        }
+        with mock.patch.object(services, '_identification', return_value=fake):
+            payload = services.detect_platform_device('d-1', {}, self.USER)
+        self.assertEqual(payload['data']['source'], 'snmp_live')
+        self.assertIn('实时 SNMP', payload['message'])
+        fake.identify_device_from_inventory.assert_not_called()
+        fake.identify_device_live.assert_not_called()
+
+    def test_chain_falls_back_to_inventory(self):
+        fake = self._fake()
+        fake.identify_device_from_inventory.return_value = {
+            'source': 'snmp_inventory', 'status': 'NO_MATCH', 'suggestions': [],
+        }
+        with mock.patch.object(services, '_identification', return_value=fake):
+            payload = services.detect_platform_device('d-1', {}, self.USER)
+        self.assertEqual(payload['data']['source'], 'snmp_inventory')
+        self.assertIn('库存版本', payload['message'])
+        fake.identify_device_live.assert_not_called()
+
+    def test_chain_falls_back_to_cli(self):
+        fake = self._fake()
+        fake.identify_device_live.return_value = {
+            'status': 'MATCHED', 'suggestions': [], 'commands': ['show version'],
+            'output': 'raw device banner',
+        }
+        with mock.patch.object(services, '_identification', return_value=fake):
+            payload = services.detect_platform_device('d-1', {}, self.USER)
+        self.assertEqual(payload['data']['source'], 'cli')
+        self.assertEqual(payload['data']['commands'], ['show version'])
+        self.assertNotIn('output', payload['data'])
+        self.assertIn('CLI', payload['message'])
+
+    def test_payload_whitelist_drops_unknown_fields(self):
+        fake = self._fake()
+        fake.identify_device_from_snmp.return_value = {
+            'source': 'snmp_live', 'status': 'MATCHED', 'suggestions': [],
+            'raw_output': 'secret banner', 'tenant_id': 'tenant-1',
+        }
+        with mock.patch.object(services, '_identification', return_value=fake):
+            payload = services.detect_platform_device('d-1', {}, self.USER)
+        self.assertNotIn('raw_output', payload['data'])
+        self.assertNotIn('tenant_id', payload['data'])
+
+    def test_device_not_found_maps_to_404(self):
+        class _EngineError(ValueError):
+            code = 'DEVICE_NOT_FOUND'
+            status_code = 404
+
+        fake = self._fake()
+        fake.identify_device_from_snmp.side_effect = _EngineError('Device not found')
+        with mock.patch.object(services, '_identification', return_value=fake):
+            with self.assertRaises(services.PlatformDetectError) as ctx:
+                services.detect_platform_device('d-1', {}, self.USER)
+        self.assertEqual(ctx.exception.status_code, 404)
+        self.assertEqual(str(ctx.exception), '设备不存在')
+
+    def test_scope_denied_maps_to_403(self):
+        class _EngineError(ValueError):
+            code = 'DEVICE_SCOPE_DENIED'
+            status_code = 403
+
+        fake = self._fake()
+        fake.identify_device_from_snmp.side_effect = _EngineError('outside scope')
+        with mock.patch.object(services, '_identification', return_value=fake):
+            with self.assertRaises(services.PlatformDetectError) as ctx:
+                services.detect_platform_device('d-1', {}, self.USER)
+        self.assertEqual(ctx.exception.status_code, 403)
+        self.assertEqual(str(ctx.exception), '设备不在当前资源范围内')
+
+    def test_unsupported_driver_maps_to_409(self):
+        class _EngineError(ValueError):
+            code = 'IDENTIFICATION_DRIVER_UNSUPPORTED'
+            status_code = 409
+
+        fake = self._fake()
+        fake.identify_device_live.side_effect = _EngineError('unsupported')
+        with mock.patch.object(services, '_identification', return_value=fake):
+            with self.assertRaises(services.PlatformDetectError) as ctx:
+                services.detect_platform_device('d-1', {}, self.USER)
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertIn('没有获批的识别命令', str(ctx.exception))
+
+    def test_command_failure_maps_to_502_without_raw_message(self):
+        class _EngineError(ValueError):
+            code = 'IDENTIFICATION_COMMAND_FAILED'
+            status_code = 502
+
+        fake = self._fake()
+        fake.identify_device_live.side_effect = _EngineError('telnet 192.0.2.10 failed')
+        with mock.patch.object(services, '_identification', return_value=fake):
+            with self.assertRaises(services.PlatformDetectError) as ctx:
+                services.detect_platform_device('d-1', {}, self.USER)
+        self.assertEqual(ctx.exception.status_code, 502)
+        self.assertEqual(str(ctx.exception), '设备识别命令执行失败')
+        self.assertNotIn('192.0.2.10', str(ctx.exception))
+
+    def test_unknown_error_maps_to_502(self):
+        fake = self._fake()
+        fake.identify_device_from_snmp.side_effect = RuntimeError('boom')
+        with mock.patch.object(services, '_identification', return_value=fake):
+            with self.assertRaises(services.PlatformDetectError) as ctx:
+                services.detect_platform_device('d-1', {}, self.USER)
+        self.assertEqual(ctx.exception.status_code, 502)
+        self.assertEqual(str(ctx.exception), '设备平台识别失败，请稍后重试')
+
+    def test_view_returns_detection_payload(self):
+        from types import SimpleNamespace
+
+        from netops.platforms.views import PlatformRegistryViewSet
+
+        payload = {'success': True, 'data': {'source': 'cli'}, 'message': 'ok'}
+        view = PlatformRegistryViewSet()
+        request = SimpleNamespace(data={}, user=SimpleNamespace(username='tester'))
+        with mock.patch.object(
+            services, 'detect_platform_device', return_value=payload
+        ) as detect, mock.patch.object(
+            PlatformRegistryViewSet, 'netops_user', return_value=self.USER
+        ):
+            response = view.device_platform_detect(request, device_id='d-1')
+        self.assertEqual(response.data, payload)
+        self.assertEqual(detect.call_args.args[0], 'd-1')
+
+    def test_view_maps_detect_error_status(self):
+        from types import SimpleNamespace
+
+        from rest_framework.exceptions import APIException
+
+        from netops.platforms.views import PlatformRegistryViewSet
+
+        view = PlatformRegistryViewSet()
+        request = SimpleNamespace(data={}, user=SimpleNamespace(username='tester'))
+        with mock.patch.object(
+            services,
+            'detect_platform_device',
+            side_effect=services.PlatformDetectError('设备不存在', status_code=404),
+        ), mock.patch.object(
+            PlatformRegistryViewSet, 'netops_user', return_value=self.USER
+        ):
+            with self.assertRaises(APIException) as ctx:
+                view.device_platform_detect(request, device_id='d-1')
+        self.assertEqual(ctx.exception.status_code, 404)
+        self.assertEqual(str(ctx.exception.detail), '设备不存在')

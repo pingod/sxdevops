@@ -756,6 +756,7 @@ export const reviewPamBreakGlass = (id, data) => request.post(`/netops/pam/jit-g
 // Wave 8：设备平台识别与绑定
 export const identifyPlatform = (data) => request.post('/netops/platforms/identify/', data)
 export const identifyDevicePlatform = (deviceId, data) => request.post(`/netops/platforms/devices/${deviceId}/identify/`, data)
+export const detectDevicePlatform = (deviceId, data = {}) => request.post(`/netops/platforms/devices/${deviceId}/platform-detect/`, data)
 export const bindDevicePlatform = (deviceId, data) => request.post(`/netops/platforms/devices/${deviceId}/bind/`, data)
 
 // ── Wave 6 工单、服务申请与 SLA ──
