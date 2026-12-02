@@ -50,6 +50,10 @@
           <el-button v-if="canManage && activeTab === 'capacity'" :loading="capacityRefreshing" @click="refreshCapacity">
             刷新容量建议
           </el-button>
+          <el-button v-if="canManage && activeTab === 'links'" type="primary" @click="openLinkDialog()">
+            <el-icon><Plus /></el-icon>
+            新建链路
+          </el-button>
           <el-button v-if="canManage && activeTab === 'bindings'" type="primary" @click="openBindingDialog">
             <el-icon><Plus /></el-icon>
             新建绑定
@@ -112,6 +116,12 @@
         <el-table-column prop="active_alert_count" label="告警" width="80" />
         <el-table-column label="采样时间" width="170">
           <template #default="{ row }">{{ formatTime(row.sampled_at) }}</template>
+        </el-table-column>
+        <el-table-column v-if="canManage" label="操作" width="130" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click.stop="openLinkDialog(row)">编辑</el-button>
+            <el-button link type="danger" size="small" @click.stop="removeLink(row)">删除</el-button>
+          </template>
         </el-table-column>
         <template #empty>
           <el-empty description="暂无 WAN 链路" :image-size="80" />
@@ -451,6 +461,115 @@
 
           <div ref="historyChartRef" class="netops-trend-canvas" />
 
+          <h4 class="netops-drawer-title">电路配置</h4>
+          <div class="netops-detail-toolbar">
+            <span class="netops-device-sub">
+              配置版本 {{ circuit.configuration_version || activeLink.configuration_version || '-' }} ·
+              端点 {{ (circuit.endpoints || []).length }} 个
+            </span>
+            <div class="workbench-card-actions" style="margin-left: auto">
+              <el-button size="small" :loading="testingConfig" @click="runConfigTest">配置校验</el-button>
+              <el-button size="small" :loading="testingCollection" @click="runCollectionTest">采集测试</el-button>
+              <el-button
+                v-if="canManage && activeLink.enabled !== false"
+                size="small"
+                type="danger"
+                plain
+                @click="archiveActiveLink"
+              >
+                归档
+              </el-button>
+            </div>
+          </div>
+          <el-table :data="circuit.endpoints || []" size="small" stripe>
+            <el-table-column prop="side" label="端点" width="80" />
+            <el-table-column prop="endpoint_type" label="类型" width="110" />
+            <el-table-column label="设备 / 接口" min-width="200">
+              <template #default="{ row }">
+                {{ row.device_id || '-' }} / {{ row.endpoint_name || row.interface_id || '-' }}
+              </template>
+            </el-table-column>
+            <el-table-column prop="site_name" label="站点" width="140" />
+            <el-table-column prop="measurement_scope" label="测量口径" width="130" />
+            <el-table-column prop="binding_version" label="版本" width="80" />
+            <template #empty>
+              <el-empty description="暂无电路端点" :image-size="60" />
+            </template>
+          </el-table>
+          <el-alert
+            v-if="testResult"
+            :type="testResult.status === 'ok' ? 'success' : 'warning'"
+            :closable="true"
+            show-icon
+            :title="testResult.error_message || testResult.status || '-'"
+            style="margin-top: 10px"
+          />
+
+          <h4 class="netops-drawer-title">SLA 策略与达成</h4>
+          <div class="netops-detail-toolbar">
+            <el-select v-model="slaWindow" style="width: 140px" @change="loadSla">
+              <el-option label="最近 24 小时" value="24h" />
+              <el-option label="最近 7 天" value="7d" />
+              <el-option label="最近 30 天" value="30d" />
+            </el-select>
+            <el-tag size="small" :type="sla.status === 'ok' ? 'success' : 'info'">
+              {{ slaStatusLabel(sla.status) }}
+            </el-tag>
+            <span class="netops-device-sub">策略版本 {{ sla.policy_version || '-' }}</span>
+          </div>
+          <el-form :model="slaForm" label-width="130px" size="small">
+            <el-form-item label="可用率目标">
+              <el-input-number v-model="slaForm.availability_target_pct" :min="0" :max="100" :step="0.1" :precision="2" />
+              <span class="netops-device-sub" style="margin-left: 8px">%</span>
+            </el-form-item>
+            <el-form-item label="最低覆盖率">
+              <el-input-number v-model="slaForm.minimum_coverage_pct" :min="0" :max="100" :step="0.1" :precision="2" />
+              <span class="netops-device-sub" style="margin-left: 8px">%</span>
+            </el-form-item>
+            <el-form-item label="可用性规则">
+              <el-select v-model="slaForm.availability_rule" style="width: 200px">
+                <el-option label="任一次成功" value="any_success" />
+                <el-option label="全部成功" value="all_success" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="时延目标">
+              <el-input-number v-model="slaForm.latency_target_ms" :min="0" :step="1" />
+              <span class="netops-device-sub" style="margin-left: 8px">ms（可空）</span>
+            </el-form-item>
+            <el-form-item label="丢包目标">
+              <el-input-number v-model="slaForm.loss_target_pct" :min="0" :max="100" :step="0.1" :precision="2" />
+              <span class="netops-device-sub" style="margin-left: 8px">%（可空）</span>
+            </el-form-item>
+            <el-form-item label="排除维护窗口">
+              <el-switch v-model="slaForm.maintenance_excluded" />
+            </el-form-item>
+          </el-form>
+          <div class="netops-detail-toolbar">
+            <el-button v-if="canManage" type="primary" size="small" :loading="slaSaving" @click="saveSlaPolicy">
+              保存 SLA 策略
+            </el-button>
+            <span class="netops-device-sub">
+              保存时带上当前策略版本做乐观锁；未取到最新版本会返回 policy_version_conflict。
+            </span>
+          </div>
+
+          <h4 class="netops-drawer-title">端点变更历史</h4>
+          <el-table :data="endpointHistory" size="small" stripe max-height="240">
+            <el-table-column prop="side" label="端点" width="70" />
+            <el-table-column prop="endpoint_version" label="版本" width="80" />
+            <el-table-column prop="endpoint_type" label="类型" width="100" />
+            <el-table-column label="设备 / 接口" min-width="190">
+              <template #default="{ row }">{{ row.device_id || '-' }} / {{ row.endpoint_name || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="生效时间" width="170">
+              <template #default="{ row }">{{ formatTime(row.valid_from) }}</template>
+            </el-table-column>
+            <el-table-column prop="changed_by" label="变更人" width="110" />
+            <template #empty>
+              <el-empty description="暂无端点变更记录" :image-size="60" />
+            </template>
+          </el-table>
+
           <h4 class="netops-drawer-title">告警事件</h4>
           <el-table :data="history.events || []" size="small" stripe max-height="260">
             <el-table-column label="级别" width="90">
@@ -596,6 +715,106 @@
         <el-button type="primary" :loading="bindingSaving" @click="saveBinding">保存</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog
+      v-model="linkDialogVisible"
+      :title="linkForm.id ? '编辑 WAN 链路' : '新建 WAN 链路'"
+      width="640px"
+    >
+      <el-form label-width="120px">
+        <el-form-item label="站点">
+          <el-select v-model="linkForm.site_id" clearable filterable style="width: 100%" @change="onSiteChange">
+            <el-option
+              v-for="site in linkOptions.sites"
+              :key="site.id"
+              :label="`${site.site_name}（${site.site_code || site.id}）`"
+              :value="site.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="设备" required>
+          <el-select
+            v-model="linkForm.device_id"
+            filterable
+            style="width: 100%"
+            :disabled="Boolean(linkForm.id)"
+            @change="onDeviceChange"
+          >
+            <el-option
+              v-for="device in availableDevices"
+              :key="device.id"
+              :label="`${device.hostname || device.id} · ${device.ip_address || '-'}`"
+              :value="device.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="接口" required>
+          <el-select
+            v-model="linkForm.interface_id"
+            filterable
+            style="width: 100%"
+            :disabled="Boolean(linkForm.id)"
+          >
+            <el-option
+              v-for="iface in availableInterfaces"
+              :key="iface.id"
+              :label="`${iface.interface_name} · ifIndex ${iface.if_index}`"
+              :value="iface.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="链路名称" required>
+          <el-input v-model="linkForm.link_name" maxlength="120" />
+        </el-form-item>
+        <el-form-item label="运营商">
+          <el-input v-model="linkForm.provider" maxlength="80" />
+        </el-form-item>
+        <el-form-item label="链路类型">
+          <el-select v-model="linkForm.link_type" style="width: 100%">
+            <el-option label="Internet" value="Internet" />
+            <el-option label="MPLS" value="MPLS" />
+            <el-option label="专线" value="Leased" />
+            <el-option label="LTE" value="LTE" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="角色">
+          <el-select v-model="linkForm.link_role" style="width: 100%">
+            <el-option label="单链路" value="standalone" />
+            <el-option label="主链路" value="primary" />
+            <el-option label="备份链路" value="backup" />
+            <el-option label="负载均衡" value="load_balanced" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="计数器方向">
+          <el-select v-model="linkForm.direction_mode" style="width: 100%" :disabled="Boolean(linkForm.id)">
+            <el-option label="正常" value="normal" />
+            <el-option label="反向" value="reversed" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="合同下行" required>
+          <el-input-number v-model="linkForm.contracted_download_mbps" :min="0.001" :step="10" />
+          <span class="netops-device-sub" style="margin-left: 8px">Mbps</span>
+        </el-form-item>
+        <el-form-item label="合同上行" required>
+          <el-input-number v-model="linkForm.contracted_upload_mbps" :min="0.001" :step="10" />
+          <span class="netops-device-sub" style="margin-left: 8px">Mbps</span>
+        </el-form-item>
+        <el-form-item label="采集间隔">
+          <el-input-number v-model="linkForm.collection_interval_sec" :min="30" :max="3600" :step="30" />
+          <span class="netops-device-sub" style="margin-left: 8px">秒</span>
+        </el-form-item>
+        <el-form-item label="启用">
+          <el-switch v-model="linkForm.enabled" />
+        </el-form-item>
+        <div class="netops-form-hint">
+          设备与接口在创建后不可直接修改；需要变更 A 端点时请走电路端点接口，以保留配置版本与变更历史。
+        </div>
+      </el-form>
+      <template #footer>
+        <el-button @click="linkDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="linkSaving" @click="saveLink">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -605,11 +824,18 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Connection, Plus, RefreshRight } from '@element-plus/icons-vue'
 import echarts from '@/lib/echarts'
 import {
+  archiveWanLink,
+  createWanLink,
+  deleteWanLink,
   deleteWanMaintenanceWindow,
   deleteWanProbeBinding,
+  getWanCircuit,
   getWanCockpit,
   getWanCorrelation,
+  getWanEndpointHistory,
   getWanLinkHistory,
+  getWanLinkOptions,
+  getWanSla,
   listWanAlertEvents,
   listWanCapacityRecommendations,
   listWanCorrelations,
@@ -621,8 +847,12 @@ import {
   refreshWanCapacityRecommendations,
   saveWanMaintenanceWindow,
   saveWanProbeBinding,
+  saveWanSla,
+  testWanLinkCollection,
+  testWanLinkConfig,
   updateWanAlertWorkflow,
   updateWanCapacityRecommendation,
+  updateWanLink,
   updateWanProbeBinding,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
@@ -701,6 +931,55 @@ const historyHours = ref(24)
 const history = ref({ history: [], events: [] })
 const historyChartRef = ref(null)
 let historyChart = null
+
+const linkDialogVisible = ref(false)
+const linkSaving = ref(false)
+const linkOptions = ref({ devices: [], interfaces: [], sites: [] })
+const linkForm = reactive({
+  id: '',
+  site_id: '',
+  device_id: '',
+  interface_id: '',
+  link_name: '',
+  provider: '',
+  link_type: 'Internet',
+  link_role: 'standalone',
+  direction_mode: 'normal',
+  contracted_download_mbps: 100,
+  contracted_upload_mbps: 100,
+  collection_interval_sec: 60,
+  enabled: true,
+})
+
+const circuit = ref({})
+const endpointHistory = ref([])
+const sla = ref({})
+const slaWindow = ref('24h')
+const slaSaving = ref(false)
+const slaForm = reactive({
+  availability_target_pct: 99.9,
+  minimum_coverage_pct: 99,
+  availability_rule: 'any_success',
+  latency_target_ms: null,
+  loss_target_pct: null,
+  maintenance_excluded: false,
+})
+const testingConfig = ref(false)
+const testingCollection = ref(false)
+const testResult = ref(null)
+
+const availableDevices = computed(() => {
+  const siteId = linkForm.site_id
+  const devices = linkOptions.value.devices || []
+  if (!siteId) return devices
+  return devices.filter(device => !device.site_id || device.site_id === siteId)
+})
+
+const availableInterfaces = computed(() => {
+  const deviceId = linkForm.device_id
+  if (!deviceId) return []
+  return (linkOptions.value.interfaces || []).filter(iface => iface.device_id === deviceId)
+})
 
 const historyResolution = computed(() => {
   const minutes = Number(history.value?.history_minutes || 0)
@@ -789,7 +1068,249 @@ async function openLink(row) {
   detailVisible.value = true
   activeLink.value = row
   historyHours.value = 24
-  await loadHistory()
+  circuit.value = {}
+  endpointHistory.value = []
+  sla.value = {}
+  testResult.value = null
+  await Promise.all([loadHistory(), loadCircuit(row.id), loadSla(), loadEndpointHistory(row.id)])
+}
+
+async function loadCircuit(linkId) {
+  try {
+    circuit.value = (await getWanCircuit(linkId)) || {}
+  } catch (error) {
+    ElMessage.error(errorText(error, '加载电路配置失败'))
+  }
+}
+
+async function loadEndpointHistory(linkId) {
+  try {
+    const data = await getWanEndpointHistory(linkId)
+    endpointHistory.value = data?.items || []
+  } catch (error) {
+    ElMessage.error(errorText(error, '加载端点变更历史失败'))
+  }
+}
+
+function slaStatusLabel(status) {
+  return {
+    ok: '达成',
+    breached: '未达成',
+    insufficient_data: '数据不足',
+  }[status] || status || '-'
+}
+
+function fillSlaForm(policy) {
+  const source = policy || {}
+  slaForm.availability_target_pct = Number(source.availability_target_pct ?? 99.9)
+  slaForm.minimum_coverage_pct = Number(source.minimum_coverage_pct ?? 99)
+  slaForm.availability_rule = source.availability_rule || 'any_success'
+  slaForm.latency_target_ms = source.latency_target_ms == null ? null : Number(source.latency_target_ms)
+  slaForm.loss_target_pct = source.loss_target_pct == null ? null : Number(source.loss_target_pct)
+  slaForm.maintenance_excluded = Boolean(source.maintenance_excluded)
+}
+
+async function loadSla() {
+  if (!activeLink.value) return
+  try {
+    const data = await getWanSla(activeLink.value.id, { window: slaWindow.value })
+    sla.value = data || {}
+    fillSlaForm(data?.policy)
+  } catch (error) {
+    ElMessage.error(errorText(error, '加载 SLA 策略失败'))
+  }
+}
+
+async function saveSlaPolicy() {
+  if (!activeLink.value) return
+  slaSaving.value = true
+  try {
+    const payload = {
+      availability_target_pct: slaForm.availability_target_pct,
+      minimum_coverage_pct: slaForm.minimum_coverage_pct,
+      availability_rule: slaForm.availability_rule,
+      latency_target_ms: slaForm.latency_target_ms,
+      loss_target_pct: slaForm.loss_target_pct,
+      maintenance_excluded: slaForm.maintenance_excluded,
+    }
+    if (sla.value.policy_version != null) payload.expected_version = sla.value.policy_version
+    await saveWanSla(activeLink.value.id, payload)
+    ElMessage.success('SLA 策略已保存')
+    await loadSla()
+  } catch (error) {
+    ElMessage.error(errorText(error, '保存 SLA 策略失败'))
+  } finally {
+    slaSaving.value = false
+  }
+}
+
+async function runConfigTest() {
+  if (!activeLink.value) return
+  testingConfig.value = true
+  try {
+    testResult.value = await testWanLinkConfig(activeLink.value.id, {
+      device_id: activeLink.value.device_id,
+      interface_id: activeLink.value.interface_id,
+      site_id: activeLink.value.site_id,
+    })
+  } catch (error) {
+    ElMessage.error(errorText(error, '配置校验失败'))
+  } finally {
+    testingConfig.value = false
+  }
+}
+
+async function runCollectionTest() {
+  if (!activeLink.value) return
+  testingCollection.value = true
+  try {
+    testResult.value = await testWanLinkCollection(activeLink.value.id)
+  } catch (error) {
+    ElMessage.error(errorText(error, '采集测试失败'))
+  } finally {
+    testingCollection.value = false
+  }
+}
+
+async function archiveActiveLink() {
+  if (!activeLink.value) return
+  try {
+    await ElMessageBox.confirm(
+      `归档链路「${activeLink.value.link_name}」将停用采集但保留历史与审计，继续？`,
+      '归档 WAN 电路',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await archiveWanLink(activeLink.value.id)
+    ElMessage.success('WAN 电路已归档')
+    detailVisible.value = false
+    await load()
+  } catch (error) {
+    ElMessage.error(errorText(error, '归档 WAN 电路失败'))
+  }
+}
+
+async function loadLinkOptions() {
+  try {
+    linkOptions.value = (await getWanLinkOptions()) || { devices: [], interfaces: [], sites: [] }
+  } catch (error) {
+    ElMessage.error(errorText(error, '加载 WAN 链路选项失败'))
+  }
+}
+
+function onSiteChange() {
+  if (!linkForm.id) {
+    linkForm.device_id = ''
+    linkForm.interface_id = ''
+  }
+}
+
+function onDeviceChange() {
+  if (!linkForm.id) linkForm.interface_id = ''
+}
+
+async function openLinkDialog(row = null) {
+  if (!linkOptions.value.devices?.length && !linkOptions.value.sites?.length) {
+    await loadLinkOptions()
+  }
+  Object.assign(linkForm, row
+    ? {
+        id: row.id,
+        site_id: row.site_id || '',
+        device_id: row.device_id || '',
+        interface_id: row.interface_id || '',
+        link_name: row.link_name || '',
+        provider: row.provider || '',
+        link_type: row.link_type || 'Internet',
+        link_role: row.link_role || 'standalone',
+        direction_mode: row.direction_mode || 'normal',
+        contracted_download_mbps: Number(row.contracted_download_bps || 0) / 1_000_000 || 100,
+        contracted_upload_mbps: Number(row.contracted_upload_bps || 0) / 1_000_000 || 100,
+        collection_interval_sec: row.collection_interval_sec || 60,
+        enabled: row.enabled !== false,
+      }
+    : {
+        id: '',
+        site_id: '',
+        device_id: '',
+        interface_id: '',
+        link_name: '',
+        provider: '',
+        link_type: 'Internet',
+        link_role: 'standalone',
+        direction_mode: 'normal',
+        contracted_download_mbps: 100,
+        contracted_upload_mbps: 100,
+        collection_interval_sec: 60,
+        enabled: true,
+      })
+  linkDialogVisible.value = true
+}
+
+async function saveLink() {
+  if (!linkForm.device_id || !linkForm.interface_id) {
+    ElMessage.warning('请选择设备与接口')
+    return
+  }
+  if (!linkForm.link_name.trim()) {
+    ElMessage.warning('请输入链路名称')
+    return
+  }
+  if (!linkForm.contracted_download_mbps || !linkForm.contracted_upload_mbps) {
+    ElMessage.warning('合同上下行带宽必须大于 0')
+    return
+  }
+  linkSaving.value = true
+  try {
+    const payload = {
+      site_id: linkForm.site_id || '',
+      device_id: linkForm.device_id,
+      interface_id: linkForm.interface_id,
+      link_name: linkForm.link_name.trim(),
+      provider: linkForm.provider,
+      link_type: linkForm.link_type,
+      link_role: linkForm.link_role,
+      direction_mode: linkForm.direction_mode,
+      contracted_download_mbps: linkForm.contracted_download_mbps,
+      contracted_upload_mbps: linkForm.contracted_upload_mbps,
+      collection_interval_sec: linkForm.collection_interval_sec,
+      enabled: linkForm.enabled,
+    }
+    if (linkForm.id) {
+      await updateWanLink(linkForm.id, payload)
+    } else {
+      await createWanLink(payload)
+    }
+    ElMessage.success(linkForm.id ? 'WAN 链路已更新' : 'WAN 链路已创建')
+    linkDialogVisible.value = false
+    await load()
+  } catch (error) {
+    ElMessage.error(errorText(error, '保存 WAN 链路失败'))
+  } finally {
+    linkSaving.value = false
+  }
+}
+
+async function removeLink(row) {
+  try {
+    await ElMessageBox.confirm(
+      `删除 WAN 链路「${row.link_name}」会同时清理其采样、告警与关联记录，继续？`,
+      '删除 WAN 链路',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await deleteWanLink(row.id)
+    ElMessage.success('WAN 链路已删除')
+    await load()
+  } catch (error) {
+    ElMessage.error(errorText(error, '删除 WAN 链路失败'))
+  }
 }
 
 async function loadHistory() {

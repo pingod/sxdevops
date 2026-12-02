@@ -1036,7 +1036,256 @@ class WanLinkViewSet(NetopsServiceViewSet):
         'alert_workflow': 'netops.wan.view',
         'options': 'netops.wan.view',
         'cockpit': 'netops.wan.view',
+        'create': 'netops.wan.view',
+        'update': 'netops.wan.view',
+        'partial_update': 'netops.wan.view',
+        'destroy': 'netops.wan.view',
+        'circuit': 'netops.wan.view',
+        'sla': 'netops.wan.view',
+        'endpoints': 'netops.wan.view',
+        'endpoint_history': 'netops.wan.view',
+        'archive': 'netops.wan.view',
+        'test_config': 'netops.wan.view',
+        'test_collection': 'netops.wan.view',
     }
+
+    def create(self, request):
+        _require_permission(request, 'netops.wan.manage', '没有新建 WAN 链路的权限。')
+        payload = request.data if isinstance(request.data, dict) else {}
+
+        def _call():
+            from netops.engine.services.wan_link_service import upsert_wan_link
+
+            return upsert_wan_link(payload)
+
+        result = _run(_call)
+        mirror_event(
+            request,
+            action='netops.wan.link.create',
+            title=f"新建 WAN 链路 {result.get('link_name') or result.get('id')}",
+            resource_type='netops.wan.link',
+            resource_id=str(result.get('id') or ''),
+            resource_name=str(result.get('link_name') or ''),
+        )
+        return Response(result, status=status.HTTP_201_CREATED)
+
+    def update(self, request, pk=None):
+        return self._save_link(request, pk, partial=False)
+
+    def partial_update(self, request, pk=None):
+        return self._save_link(request, pk, partial=True)
+
+    def _save_link(self, request, pk, partial):
+        _require_permission(request, 'netops.wan.manage', '没有修改 WAN 链路的权限。')
+        payload = dict(request.data) if isinstance(request.data, dict) else {}
+        if partial:
+            def _current():
+                from netops.engine.services.wan_link_service import get_wan_link
+
+                return get_wan_link(pk, tenant_id='')
+
+            current = _run(_current)
+            if current is None:
+                raise NotFound('WAN 链路不存在')
+            merged = {
+                'device_id': current.get('device_id'),
+                'interface_id': current.get('interface_id'),
+                'site_id': current.get('site_id'),
+                'link_name': current.get('link_name'),
+                'link_role': current.get('link_role'),
+                'direction_mode': current.get('direction_mode'),
+                'contracted_download_mbps': (
+                    (current.get('contracted_download_bps') or 0) / 1_000_000
+                ),
+                'contracted_upload_mbps': (
+                    (current.get('contracted_upload_bps') or 0) / 1_000_000
+                ),
+                'collection_interval_sec': current.get('collection_interval_sec'),
+                'enabled': current.get('enabled'),
+            }
+            merged.update(payload)
+            payload = merged
+
+        def _call():
+            from netops.engine.services.wan_link_service import upsert_wan_link
+
+            return upsert_wan_link(payload, pk)
+
+        result = _run(_call)
+        mirror_event(
+            request,
+            action='netops.wan.link.update',
+            title=f"更新 WAN 链路 {result.get('link_name') or pk}",
+            resource_type='netops.wan.link',
+            resource_id=str(pk),
+            resource_name=str(result.get('link_name') or ''),
+        )
+        return Response(result)
+
+    def destroy(self, request, pk=None):
+        _require_permission(request, 'netops.wan.manage', '没有删除 WAN 链路的权限。')
+        from netops.engine.services.wan_link_service import delete_wan_link
+
+        deleted = _run(delete_wan_link, pk)
+        if not deleted:
+            raise NotFound('WAN 链路不存在')
+        mirror_event(
+            request,
+            action='netops.wan.link.delete',
+            title='删除 WAN 链路',
+            resource_type='netops.wan.link',
+            resource_id=pk,
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=['get', 'put'], url_path='circuit')
+    def circuit(self, request, pk=None):
+        from netops.engine.services import wan_circuit_service
+
+        if request.method == 'GET':
+            payload = _run(
+                wan_circuit_service.get_wan_circuit, pk, tenant_id='',
+            )
+            if payload is None:
+                raise NotFound('WAN 链路不存在')
+            return Response(payload)
+        _require_permission(request, 'netops.wan.manage', '没有修改 WAN 电路的权限。')
+
+        payload = request.data if isinstance(request.data, dict) else {}
+        actor = _wan_actor(request)
+        result = _run(
+            wan_circuit_service.save_wan_circuit,
+            payload,
+            tenant_id='',
+            actor_id=str(actor.get('id') or ''),
+            link_id=pk,
+        )
+        mirror_event(
+            request,
+            action='netops.wan.circuit.save',
+            title=f"保存 WAN 电路 {result.get('link_name') or pk}",
+            resource_type='netops.wan.circuit',
+            resource_id=str(pk),
+            resource_name=str(result.get('link_name') or ''),
+            metadata={'configuration_version': result.get('configuration_version')},
+        )
+        return Response(result)
+
+    @action(detail=True, methods=['get', 'put'], url_path='sla')
+    def sla(self, request, pk=None):
+        from netops.engine.services import wan_circuit_service
+
+        if request.method == 'GET':
+            window = str(request.query_params.get('window') or '24h')
+            payload = _run(
+                wan_circuit_service.get_wan_circuit_sla,
+                pk, tenant_id='', window=window,
+            )
+            if payload is None:
+                raise NotFound('WAN 链路不存在')
+            return Response(payload)
+        _require_permission(request, 'netops.wan.manage', '没有修改 WAN SLA 策略的权限。')
+        payload = request.data if isinstance(request.data, dict) else {}
+        actor = _wan_actor(request)
+        result = _run(
+            wan_circuit_service.upsert_wan_circuit_sla_policy,
+            pk, payload, tenant_id='', actor_id=str(actor.get('id') or ''),
+        )
+        mirror_event(
+            request,
+            action='netops.wan.sla.save',
+            title='更新 WAN SLA 策略',
+            resource_type='netops.wan.sla',
+            resource_id=str(pk),
+            metadata={'policy_version': result.get('policy_version')},
+        )
+        return Response(result)
+
+    @action(detail=True, methods=['put'], url_path='endpoints')
+    def endpoints(self, request, pk=None):
+        _require_permission(request, 'netops.wan.manage', '没有修改 WAN 电路端点的权限。')
+        from netops.engine.services import wan_circuit_service
+
+        payload = request.data if isinstance(request.data, dict) else {}
+        try:
+            expected_version = int(payload.get('expected_version'))
+        except (TypeError, ValueError):
+            raise ValidationError('expected_version 必须是整数')
+        endpoints = payload.get('endpoints')
+        actor = _wan_actor(request)
+        result = _run(
+            wan_circuit_service.replace_wan_circuit_endpoints,
+            pk, endpoints, expected_version=expected_version,
+            tenant_id='', actor_id=str(actor.get('id') or ''),
+        )
+        mirror_event(
+            request,
+            action='netops.wan.endpoints.save',
+            title='更新 WAN 电路端点',
+            resource_type='netops.wan.circuit',
+            resource_id=str(pk),
+            metadata={'configuration_version': result.get('configuration_version')},
+        )
+        return Response(result)
+
+    @action(detail=True, methods=['get'], url_path='endpoint-history')
+    def endpoint_history(self, request, pk=None):
+        from netops.engine.services import wan_circuit_service
+
+        payload = _run(
+            wan_circuit_service.list_wan_circuit_endpoint_history,
+            pk, tenant_id='',
+        )
+        if payload is None:
+            raise NotFound('WAN 链路不存在')
+        return Response({'items': payload, 'total': len(payload)})
+
+    @action(detail=True, methods=['post'], url_path='archive')
+    def archive(self, request, pk=None):
+        _require_permission(request, 'netops.wan.manage', '没有归档 WAN 电路的权限。')
+        from netops.engine.services import wan_circuit_service
+
+        actor = _wan_actor(request)
+        result = _run(
+            wan_circuit_service.archive_wan_circuit,
+            pk, tenant_id='', actor_id=str(actor.get('id') or ''),
+        )
+        mirror_event(
+            request,
+            action='netops.wan.circuit.archive',
+            title='归档 WAN 电路',
+            resource_type='netops.wan.circuit',
+            resource_id=str(pk),
+        )
+        return Response(result)
+
+    @action(detail=True, methods=['post'], url_path='test-config')
+    def test_config(self, request, pk=None):
+        from netops.engine.services.wan_link_service import test_wan_link_configuration
+
+        payload = dict(request.data) if isinstance(request.data, dict) else {}
+        payload.setdefault('id', pk)
+
+        def _call():
+            return collection_diagnostics_ops._run_async(
+                test_wan_link_configuration(payload),
+            )
+
+        return Response(_run(_call))
+
+    @action(detail=True, methods=['post'], url_path='test')
+    def test_collection(self, request, pk=None):
+        from netops.engine.services.wan_link_service import test_wan_link_collection
+
+        def _call():
+            return collection_diagnostics_ops._run_async(
+                test_wan_link_collection(pk),
+            )
+
+        result = _run(_call)
+        if result is None:
+            raise NotFound('WAN 链路不存在')
+        return Response(result)
 
     @action(detail=False, methods=['get'])
     def options(self, request):
