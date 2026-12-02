@@ -233,11 +233,14 @@
             <el-table-column label="并发上限" width="100">
               <template #default="{ row }">{{ row.max_concurrency ?? '-' }}</template>
             </el-table-column>
-            <el-table-column v-if="canManage" label="操作" width="200" fixed="right">
+            <el-table-column label="操作" width="270" fixed="right">
               <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="validateCollectorConfig(row)">配置校验</el-button>
                 <el-button link type="primary" size="small" @click="openConfigDialog(row)">配置</el-button>
-                <el-button link type="primary" size="small" @click="openCollectorDialog(row)">编辑</el-button>
-                <el-button link type="danger" size="small" @click="removeCollector(row)">删除</el-button>
+                <template v-if="canManage">
+                  <el-button link type="primary" size="small" @click="openCollectorDialog(row)">编辑</el-button>
+                  <el-button link type="danger" size="small" @click="removeCollector(row)">删除</el-button>
+                </template>
               </template>
             </el-table-column>
             <template #empty>
@@ -537,6 +540,7 @@ import {
   testSnmpModule,
   testSnmpModuleVariant,
   updateSnmpCollector,
+  validateSnmpCollector,
   updateSnmpModule,
   updateSnmpModuleVariant,
   updateSnmpPlan,
@@ -1103,6 +1107,21 @@ async function removeCollector(row) {
     await loadAll()
   } catch (error) {
     ElMessage.error(errorText(error, '删除采集器失败'))
+  }
+}
+
+async function validateCollectorConfig(row) {
+  try {
+    const payload = await validateSnmpCollector(row.id)
+    const version = payload.config_version ? `v${payload.config_version}` : '未编译'
+    if (payload.valid) {
+      ElMessage.success(`配置校验通过：${version}，核对 ${payload.checked_files ?? 0} 个文件`)
+      return
+    }
+    const errors = (payload.errors || []).join('；') || '未返回具体原因'
+    ElMessage.warning(`配置校验未通过（${version}）：${errors}`)
+  } catch (error) {
+    ElMessage.error(errorText(error, '配置校验失败，请确认采集器已编译配置'))
   }
 }
 

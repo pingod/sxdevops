@@ -590,6 +590,19 @@ class TelemetryViewSet(NetopsServiceViewSet):
             )
         return Response(payload)
 
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'snmp-collectors/(?P<collector_id>[^/]+)/validate',
+        url_name='collector-validate',
+    )
+    def collector_validate(self, request, collector_id=None):
+        with engine_connection() as conn:
+            payload = _run(
+                collector_compile_service.validate_collector_config,
+                conn, collector_id,
+            )
+        return Response(payload)
+
     # ----- SNMP 模块与变体 -----
 
     @action(detail=False, methods=['get', 'post'], url_path='modules')

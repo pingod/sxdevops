@@ -382,6 +382,64 @@ def _latest_version(conn, collector_id):
     return _row(row) if row else None
 
 
+def validate_collector_config(conn, collector_id):
+    """校验采集器最近一次编译配置的清单与制品，只读不写。"""
+    from netops.engine.services.monitoring_compiler import (
+        CompileError,
+        validate_artifact,
+    )
+
+    _get_collector(conn, collector_id)
+    latest = _latest_version(conn, collector_id)
+    if not latest:
+        raise LookupError('采集器尚无已编译配置。')
+    try:
+        manifest = json.loads(latest.get('manifest_json') or '{}')
+    except (TypeError, ValueError):
+        manifest = {}
+    if not isinstance(manifest, dict):
+        manifest = {}
+
+    errors = []
+    if not manifest.get('schema_version'):
+        errors.append('MANIFEST_SCHEMA_MISSING')
+    try:
+        manifest_version = int(manifest.get('config_version') or 0)
+    except (TypeError, ValueError):
+        manifest_version = 0
+    try:
+        row_version = int(latest.get('config_version') or 0)
+    except (TypeError, ValueError):
+        row_version = 0
+    if manifest_version != row_version:
+        errors.append('MANIFEST_VERSION_MISMATCH')
+
+    artifact_path = str(latest.get('artifact_path') or '')
+    checked_files = 0
+    if not artifact_path:
+        errors.append('ARTIFACT_PATH_MISSING')
+    else:
+        try:
+            verified = validate_artifact(artifact_path)
+        except CompileError as exc:
+            errors.append(str(exc))
+        except OSError:
+            errors.append('ARTIFACT_UNREADABLE')
+        else:
+            checked_files = int(verified.get('checked_files') or 0)
+
+    return {
+        'collector_id': str(collector_id),
+        'config_version': latest.get('config_version'),
+        'status': latest.get('status') or '',
+        'valid': not errors,
+        'errors': errors[:20],
+        'manifest_schema_version': str(manifest.get('schema_version') or ''),
+        'checksum': str(latest.get('checksum') or ''),
+        'checked_files': checked_files,
+    }
+
+
 def publish_collector(conn, collector_id, actor=''):
     """把最新编译包发布到采集器运行目录并标记 APPLIED。"""
     from netops.engine.services.collector_artifact_service import (

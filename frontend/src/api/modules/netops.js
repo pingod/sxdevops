@@ -331,6 +331,7 @@ export const compileSnmpCollector = (id, data = {}) => request.post(`/netops/tel
 export const publishSnmpCollector = (id) => request.post(`/netops/telemetry/snmp-collectors/${id}/publish/`)
 export const rollbackSnmpCollector = (id) => request.post(`/netops/telemetry/snmp-collectors/${id}/rollback/`)
 export const listSnmpCollectorConfigs = (id, params = {}) => request.get(`/netops/telemetry/snmp-collectors/${id}/configs/`, { params })
+export const validateSnmpCollector = (id) => request.post(`/netops/telemetry/snmp-collectors/${id}/validate/`)
 export const getSnmpCollectorSnapshot = (id) => request.get(`/netops/telemetry/snmp-collectors/${id}/snapshot/`)
 export const createTelemetryTemplate = (data) => request.post('/netops/telemetry/templates/', data)
 export const updateTelemetryTemplate = (id, data) => request.patch(`/netops/telemetry/templates/${id}/`, data)
