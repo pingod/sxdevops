@@ -11,7 +11,7 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 
-from netops.core.audit import mirror_event
+from netops.core.audit import mirror_event, mirror_failure
 from netops.core.db import engine_connection
 from netops.core.views import NetopsAPIView, NetopsConflict, NetopsServiceViewSet, translate_engine_exception
 
@@ -27,6 +27,7 @@ from . import site_io
 from . import vip_ops
 from . import vlan_binding_ops
 from . import reconciliation_ops_service
+from . import routing_neighbor_ops
 from . import services as helpers
 
 logger = logging.getLogger(__name__)
@@ -2248,6 +2249,8 @@ class IpLocatorViewSet(NetopsServiceViewSet):
         'probe': 'netops.locate.operate',
         'nsot_sync': 'netops.ipam.manage',
         'routing_contexts': 'netops.locate.view',
+        'routing_neighbors': 'netops.locate.view',
+        'collect_routing_neighbors': 'netops.locate.operate',
     }
 
     def _data(self, request):
@@ -2442,6 +2445,48 @@ class IpLocatorViewSet(NetopsServiceViewSet):
                 protocol=_query(request, 'protocol', 'all') or 'all',
                 device_id=_query(request, 'device_id'),
             )
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'routing-neighbors/collect/(?P<device_id>[^/.]+)',
+    )
+    def collect_routing_neighbors(self, request, device_id=None):
+        data = self._data(request)
+        protocol = str(
+            data.get('protocol') or request.query_params.get('protocol') or ''
+        ).strip().lower()
+        try:
+            with engine_connection() as conn:
+                payload = _run(
+                    routing_neighbor_ops.collect, conn, device_id, protocol,
+                )
+        except Exception:  # noqa: BLE001 - 失败写事件墙后继续抛出
+            mirror_failure(
+                request,
+                action='netops.locate.routing_neighbors',
+                title='采集路由邻居失败',
+                error='路由邻居采集失败，请检查设备 SNMP 策略、凭据与网络可达性。',
+                resource_type='netops.locate.routing_neighbors',
+                resource_id=str(device_id or ''),
+            )
+            raise
+        device = payload.get('device') or {}
+        mirror_event(
+            request,
+            action='netops.locate.routing_neighbors',
+            title=f'采集路由邻居：{device.get("hostname") or device.get("id") or device_id}',
+            summary=(
+                f"{payload.get('protocol', '')} 写入 {payload.get('inserted', 0)} 条邻居"
+            ),
+            resource_type='netops.locate.routing_neighbors',
+            resource_id=str(device.get('id') or device_id or ''),
+            metadata={
+                'protocol': payload.get('protocol'),
+                'status': payload.get('status'),
+                'inserted': payload.get('inserted', 0),
+            },
+        )
         return Response(payload)
 
 

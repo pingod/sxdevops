@@ -390,6 +390,35 @@
               <el-button :loading="neighborLoading" @click="loadNeighbors">刷新</el-button>
             </div>
           </div>
+          <div v-if="canLocate" class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-select
+                v-model="collectForm.device_id"
+                filterable
+                remote
+                reserve-keyword
+                :remote-method="searchCollectDevices"
+                :loading="collectDevicesLoading"
+                placeholder="搜索主机名 / IP 选择设备"
+                style="width: 280px"
+              >
+                <el-option
+                  v-for="device in collectDevices"
+                  :key="device.id"
+                  :label="`${device.hostname || device.id}（${device.ip_address || '-'}）`"
+                  :value="device.id"
+                />
+              </el-select>
+              <el-select v-model="collectForm.protocol" style="width: 120px">
+                <el-option label="BGP" value="bgp" />
+                <el-option label="OSPF" value="ospf" />
+              </el-select>
+              <span class="netops-device-sub">采集会按协议替换该设备的邻居事实</span>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button type="primary" :loading="collecting" :disabled="!collectForm.device_id" @click="runCollectNeighbors">采集邻居</el-button>
+            </div>
+          </div>
           <el-table v-loading="neighborLoading" :data="neighborData.entries" size="small" stripe max-height="560">
             <el-table-column prop="device_name" label="设备" min-width="160">
               <template #default="{ row }">
@@ -488,6 +517,8 @@ import {
   getMacChanges,
   getRouteCache,
   getRoutingNeighbors,
+  collectRoutingNeighbors,
+  listDevices,
   listNetworkEndpoints,
   listRoutingContexts,
   locateIp,
@@ -572,6 +603,10 @@ const macFilters = reactive({ q: '', page: 1, page_size: 50 })
 const routeData = reactive({ entries: [], total: 0, protocol_stats: {} })
 const bgpData = reactive({ entries: [], total: 0 })
 const neighborData = reactive({ entries: [], total: 0, protocol_stats: {} })
+const collectForm = reactive({ device_id: '', protocol: 'bgp' })
+const collectDevices = ref([])
+const collectDevicesLoading = ref(false)
+const collecting = ref(false)
 const macData = reactive({ entries: [], total: 0 })
 const endpointStats = reactive({ total: 0 })
 const arpStats = reactive({ total: 0, out_of_scope_total: 0, ttl_seconds: 0 })
@@ -796,6 +831,42 @@ function searchNeighbors() {
   loadNeighbors()
 }
 
+async function searchCollectDevices(keyword = '') {
+  collectDevicesLoading.value = true
+  try {
+    const data = await listDevices({ search: keyword, page_size: 50 })
+    collectDevices.value = data?.items || []
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载设备列表失败'))
+  } finally {
+    collectDevicesLoading.value = false
+  }
+}
+
+async function runCollectNeighbors() {
+  if (!collectForm.device_id) {
+    ElMessage.warning('请先选择设备')
+    return
+  }
+  collecting.value = true
+  try {
+    const result = await collectRoutingNeighbors(collectForm.device_id, {
+      protocol: collectForm.protocol,
+    })
+    const label = result?.protocol ? result.protocol.toUpperCase() : collectForm.protocol.toUpperCase()
+    const host = result?.device?.hostname || result?.device?.id || collectForm.device_id
+    const stateText = result?.status === 'no_neighbors' ? '未发现邻居' : `写入 ${result?.inserted ?? 0} 条`
+    ElMessage.success(`${host} ${label} 采集完成：${stateText}`)
+    neighborFilters.protocol = 'all'
+    neighborFilters.page = 1
+    await loadNeighbors()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '路由邻居采集失败'))
+  } finally {
+    collecting.value = false
+  }
+}
+
 async function loadMac() {
   macLoading.value = true
   try {
@@ -821,6 +892,7 @@ function onTabChange(name) {
   if (name === 'routes' && !loaded.routes) loadRoutes()
   if (name === 'bgp' && !loaded.bgp) loadBgp()
   if (name === 'neighbors' && !loaded.neighbors) loadNeighbors()
+  if (name === 'neighbors' && canLocate.value && !collectDevices.value.length) searchCollectDevices('')
   if (name === 'mac-changes' && !loaded.mac) loadMac()
   if (name === 'routing-contexts' && !routingContexts.value.length) loadRoutingContexts()
 }

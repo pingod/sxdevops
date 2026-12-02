@@ -534,6 +534,7 @@ export const getMacChanges = (params = {}) => request.get('/netops/ip-locator/ma
 export const getRouteCache = (params = {}) => request.get('/netops/ip-locator/route-cache/', { params })
 export const getBgpRoutes = (params = {}) => request.get('/netops/ip-locator/bgp-routes/', { params })
 export const getRoutingNeighbors = (params = {}) => request.get('/netops/ip-locator/routing-neighbors/', { params })
+export const collectRoutingNeighbors = (deviceId, data = {}) => request.post(`/netops/ip-locator/routing-neighbors/collect/${deviceId}/`, data)
 export const getDevicePanorama = (deviceId, params = {}) => request.get(
   `/netops/ipam/device-panorama/${deviceId}/`,
   { params },
