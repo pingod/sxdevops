@@ -29,6 +29,7 @@ class MonitoringRouteTests(SimpleTestCase):
             'monitoring', 'alerts', 'incidents', 'topology', 'wan-links', 'capacity',
             'telemetry', 'alert-config', 'notification-channels', 'wan-correlations',
             'wan-link-groups', 'wan-reports', 'outbound-probes', 'metrics',
+            'collection-plans',
         })
 
 

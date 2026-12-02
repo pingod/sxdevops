@@ -584,6 +584,12 @@ const routes = [
         meta: { title: 'SNMP 采集', icon: 'Connection', permission: 'netops.monitoring.view' },
       },
       {
+        path: 'netops/collection-plans',
+        name: 'NetopsCollectionPlans',
+        component: () => import('@/views/netops/NetopsCollectionPlans.vue'),
+        meta: { title: '设备采集计划', icon: 'Setting', permission: 'netops.monitoring.view' },
+      },
+      {
         path: 'netops/alert-config',
         name: 'NetopsAlertConfig',
         component: () => import('@/views/netops/NetopsAlertConfig.vue'),

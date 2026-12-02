@@ -298,6 +298,7 @@ const menuItems = [
       { path: '/netops/outbound', visibilityKey: 'netops.outbound', title: '出向探测', icon: 'Promotion', permission: 'netops.monitoring.view' },
       { path: '/netops/telemetry', visibilityKey: 'netops.telemetry', title: 'Telemetry', icon: 'DataLine', permission: 'netops.monitoring.view' },
       { path: '/netops/snmp', visibilityKey: 'netops.snmp', title: 'SNMP 采集', icon: 'Connection', permission: 'netops.monitoring.view' },
+      { path: '/netops/collection-plans', visibilityKey: 'netops.collection-plans', title: '设备采集计划', icon: 'Setting', permission: 'netops.monitoring.view' },
       { path: '/netops/alert-config', visibilityKey: 'netops.alert-config', title: '告警配置', icon: 'SetUp', permission: 'netops.alert.view' },
       { path: '/netops/cmdb', visibilityKey: 'netops.cmdb', title: '网络 CMDB', icon: 'OfficeBuilding', permission: 'netops.cmdb.view' },
       { path: '/netops/cmdb/odf', visibilityKey: 'netops.odf', title: 'ODF 光配', icon: 'Cpu', permission: 'netops.cmdb.view' },

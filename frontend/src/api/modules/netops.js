@@ -431,6 +431,22 @@ export const markSnmpMetricProfileTest = (id, data) => request.post(`/netops/tel
 export const listSnmpOfficialPresets = () => request.get('/netops/telemetry/official-presets/')
 export const applySnmpOfficialPreset = (id) => request.post(`/netops/telemetry/official-presets/${id}/apply/`)
 
+// ── 设备采集计划与 NSOT 模板 ──
+export const getCollectionPlanCatalog = () => request.get('/netops/collection-plans/catalog/')
+export const listCollectionPlanTemplates = () => request.get('/netops/collection-plans/templates/')
+export const createCollectionPlanTemplate = (data) => request.post('/netops/collection-plans/templates/', data)
+export const updateCollectionPlanTemplate = (id, data) => request.put(`/netops/collection-plans/templates/${id}/`, data)
+export const deleteCollectionPlanTemplate = (id) => request.delete(`/netops/collection-plans/templates/${id}/`)
+export const getCollectionOperationCatalog = (params = {}) => request.get('/netops/collection-plans/operation-catalog/', { params })
+export const getCollectionBulkOptions = () => request.get('/netops/collection-plans/bulk-options/')
+export const getCollectionPlanByIp = (ip) => request.get(`/netops/collection-plans/by-ip/${encodeURIComponent(ip)}/`)
+export const previewCollectionBulkPlan = (data) => request.post('/netops/collection-plans/bulk-preview/', data)
+export const applyCollectionBulkPlan = (data) => request.post('/netops/collection-plans/bulk-apply/', data)
+export const listDeviceCollectionPlans = (params = {}) => request.get('/netops/collection-plans/device-plans/', { params })
+export const getDeviceCollectionPlan = (deviceId) => request.get(`/netops/collection-plans/device-plans/${deviceId}/`)
+export const updateDeviceCollectionPlan = (deviceId, data) => request.put(`/netops/collection-plans/device-plans/${deviceId}/`, data)
+export const resetDeviceCollectionPlan = (deviceId) => request.post(`/netops/collection-plans/device-plans/${deviceId}/reset/`)
+
 // Wave 4：网络 CMDB
 export const listCmdbSites = (params = {}) => request.get('/netops/cmdb-sites/', { params })
 export const exportCmdbSites = (params = {}) => request.get('/netops/cmdb-sites/export/', { params, responseType: 'blob' })

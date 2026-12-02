@@ -3,6 +3,7 @@ from django.urls import path
 from rest_framework.routers import DefaultRouter
 
 from .alert_config_views import AlertConfigViewSet, NotificationChannelViewSet
+from .collection_plan_views import CollectionPlanViewSet
 from .incident_views import IncidentViewSet
 from .metric_views import MetricViewSet
 from .outbound_views import OutboundProbeViewSet
@@ -55,6 +56,9 @@ router.register(
     'outbound-probes', OutboundProbeViewSet, basename='netops-outbound-probe',
 )
 router.register('metrics', MetricViewSet, basename='netops-metric')
+router.register(
+    'collection-plans', CollectionPlanViewSet, basename='netops-collection-plan',
+)
 router.register('capacity', CapacityViewSet, basename='netops-capacity')
 router.register('telemetry', TelemetryViewSet, basename='netops-telemetry')
 router.register('alert-config', AlertConfigViewSet, basename='netops-alert-config')
