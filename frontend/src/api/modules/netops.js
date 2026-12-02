@@ -72,6 +72,8 @@ export const discoverDevice = (id) => request.post(
 )
 export const discoverDevices = (data) => request.post('/netops/devices/discover-batch/', data)
 export const listDeviceInterfaces = (id, params = {}) => request.get(`/netops/devices/${id}/interfaces/`, { params })
+export const refreshDeviceInterfaceInventory = (id) => request.post(`/netops/devices/${id}/interfaces/refresh-inventory/`)
+export const refreshDeviceInterfaceStatus = (id) => request.post(`/netops/devices/${id}/interfaces/refresh-status/`)
 export const listDeviceStackMembers = (id, params = {}) => request.get(`/netops/devices/${id}/stack-members/`, { params })
 export const reconcileDeviceStackMembers = (id) => request.post(`/netops/devices/${id}/stack-members/reconcile/`, {})
 export const previewStackMemberImport = (rows) => request.post('/netops/stack-members/import/preview/', { rows })

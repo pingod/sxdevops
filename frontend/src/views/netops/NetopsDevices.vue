@@ -461,6 +461,24 @@
       <div class="netops-detail-section">
         <div class="netops-detail-head">
           <span>接口（{{ interfaceTotal }}）</span>
+          <div v-if="canManage">
+            <el-button
+              link
+              type="primary"
+              size="small"
+              :loading="interfaceRefreshMode === 'inventory'"
+              :disabled="Boolean(interfaceRefreshMode)"
+              @click="refreshInterfaces('inventory')"
+            >刷新清单</el-button>
+            <el-button
+              link
+              type="primary"
+              size="small"
+              :loading="interfaceRefreshMode === 'status'"
+              :disabled="Boolean(interfaceRefreshMode)"
+              @click="refreshInterfaces('status')"
+            >刷新状态</el-button>
+          </div>
         </div>
         <el-table :data="interfaces" size="small" max-height="280">
           <el-table-column prop="interface_name" label="接口" min-width="130" />
@@ -565,6 +583,8 @@ import {
   listTagDefinitions,
   previewStackMemberImport,
   reconcileDeviceStackMembers,
+  refreshDeviceInterfaceInventory,
+  refreshDeviceInterfaceStatus,
   replaceStackMember,
   runDeviceSnmpDiagnostics,
   setDeviceTags,
@@ -611,6 +631,7 @@ const detailVisible = ref(false)
 const detail = ref({})
 const interfaces = ref([])
 const interfaceTotal = ref(0)
+const interfaceRefreshMode = ref('')
 const tagDefinitions = ref([])
 const selectedTagIds = ref([])
 const tagSaving = ref(false)
@@ -805,12 +826,41 @@ async function remove(row) {
   await load()
 }
 
+async function loadInterfaces(deviceId) {
+  const data = await listDeviceInterfaces(deviceId, { page: 1, page_size: 200 })
+  interfaces.value = data?.items || []
+  interfaceTotal.value = data?.total || 0
+}
+
+async function refreshInterfaces(mode) {
+  const deviceId = detail.value?.id
+  if (!deviceId) return
+  interfaceRefreshMode.value = mode
+  try {
+    const result = mode === 'status'
+      ? await refreshDeviceInterfaceStatus(deviceId)
+      : await refreshDeviceInterfaceInventory(deviceId)
+    const parts = [
+      `接口 ${result?.interface_count ?? 0} 个`,
+      `更新 ${result?.updated_count ?? 0} 条`,
+    ]
+    if (mode === 'status') parts.push(`MAC ${result?.mac_count ?? 0} 个`)
+    ElMessage.success(`${mode === 'status' ? '接口状态' : '接口清单'}刷新完成：${parts.join('，')}`)
+    if ((result?.skipped_interfaces || []).length) {
+      ElMessage.info(`已跳过 ${result.skipped_interfaces.length} 个未识别端口名`)
+    }
+    await loadInterfaces(deviceId)
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '接口刷新失败，请检查 SNMP 凭据与网络连通性')
+  } finally {
+    interfaceRefreshMode.value = ''
+  }
+}
+
 async function openDetail(row) {
   detail.value = await getDevice(row.id)
   selectedTagIds.value = (detail.value.tags || []).map((item) => item.id)
-  const data = await listDeviceInterfaces(row.id, { page: 1, page_size: 200 })
-  interfaces.value = data?.items || []
-  interfaceTotal.value = data?.total || 0
+  await loadInterfaces(row.id)
   stackMembers.value = []
   stackPreview.value = null
   stackError.value = ''

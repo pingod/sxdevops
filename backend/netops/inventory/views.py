@@ -23,7 +23,10 @@ from .device_import import (
     credential_ids_found,
     prepare_import,
 )
-from . import discovery_ops, operational_data_ops, snmp_diagnostics, stack_member_ops
+from . import (
+    discovery_ops, interface_refresh_ops, operational_data_ops, snmp_diagnostics,
+    stack_member_ops,
+)
 from .device_tools import (
     build_probe_result,
     icmp_probe,
@@ -531,6 +534,8 @@ class DeviceViewSet(NetopsServiceViewSet):
         'discover_batch': 'netops.device.manage',
         'stack_members': 'netops.device.view',
         'stack_members_reconcile': 'netops.device.manage',
+        'refresh_interface_inventory': 'netops.device.manage',
+        'refresh_interface_status': 'netops.device.manage',
         'import_devices': 'netops.device.manage',
         'import_template': 'netops.device.view',
         'import_jobs': 'netops.device.view',
@@ -909,6 +914,84 @@ class DeviceViewSet(NetopsServiceViewSet):
             },
         )
         return Response(result)
+
+    @action(detail=True, methods=['post'], url_path='interfaces/refresh-inventory')
+    def refresh_interface_inventory(self, request, pk=None):
+        """按设备刷新 IF-MIB 接口名称与索引（只读 SNMP，不执行 CLI）。"""
+        device = Device.objects.filter(pk=pk).first()
+        if not device:
+            raise NotFound('设备不存在。')
+        try:
+            payload = interface_refresh_ops.refresh_inventory(pk)
+        except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+            mirror_failure(
+                request,
+                action='netops.device.interface_inventory_refresh',
+                title=f'刷新接口清单 {device.hostname or device.ip_address}',
+                error='刷新接口清单失败，请检查 SNMP 凭据、采集开关与网络可达性。',
+                resource_type='netops.device',
+                resource_id=device.id,
+                resource_name=device.hostname,
+            )
+            raise translate_engine_exception(exc) from exc
+        mirror_event(
+            request,
+            action='netops.device.interface_inventory_refresh',
+            title=f'刷新接口清单 {device.hostname or device.ip_address}',
+            summary=(
+                f"接口 {payload.get('interface_count', 0)} 个，"
+                f"更新 {payload.get('updated_count', 0)} 条"
+            ),
+            resource_type='netops.device',
+            resource_id=device.id,
+            resource_name=device.hostname,
+            metadata={
+                'interface_count': payload.get('interface_count', 0),
+                'updated_count': payload.get('updated_count', 0),
+            },
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['post'], url_path='interfaces/refresh-status')
+    def refresh_interface_status(self, request, pk=None):
+        """按设备刷新 IF-MIB 接口状态、MAC 与 MTU（只读 SNMP，不执行 CLI）。"""
+        device = Device.objects.filter(pk=pk).first()
+        if not device:
+            raise NotFound('设备不存在。')
+        try:
+            payload = interface_refresh_ops.refresh_status(pk)
+        except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+            mirror_failure(
+                request,
+                action='netops.device.interface_status_refresh',
+                title=f'刷新接口状态 {device.hostname or device.ip_address}',
+                error='刷新接口状态失败，请检查 SNMP 凭据、采集开关与网络可达性。',
+                resource_type='netops.device',
+                resource_id=device.id,
+                resource_name=device.hostname,
+            )
+            raise translate_engine_exception(exc) from exc
+        mirror_event(
+            request,
+            action='netops.device.interface_status_refresh',
+            title=f'刷新接口状态 {device.hostname or device.ip_address}',
+            summary=(
+                f"接口 {payload.get('interface_count', 0)} 个，"
+                f"更新 {payload.get('updated_count', 0)} 条，"
+                f"MAC {payload.get('mac_count', 0)} 个"
+            ),
+            resource_type='netops.device',
+            resource_id=device.id,
+            resource_name=device.hostname,
+            metadata={
+                'interface_count': payload.get('interface_count', 0),
+                'updated_count': payload.get('updated_count', 0),
+                'mac_count': payload.get('mac_count', 0),
+                'mac_complete': payload.get('mac_complete'),
+                'skipped_count': len(payload.get('skipped_interfaces') or []),
+            },
+        )
+        return Response(payload)
 
     @action(detail=True, methods=['post'], url_path='operational-data')
     def operational_data(self, request, pk=None):
