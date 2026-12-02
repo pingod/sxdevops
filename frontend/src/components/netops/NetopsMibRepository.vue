@@ -1,5 +1,11 @@
 <template>
   <div class="mib-repo">
+    <el-tabs v-model="activeTab" class="mib-tabs" @tab-change="onTabChange">
+      <el-tab-pane label="模块列表" name="modules" />
+      <el-tab-pane label="符号目录" name="catalog" />
+    </el-tabs>
+
+    <template v-if="activeTab === 'modules'">
     <div class="mib-toolbar">
       <el-input
         v-model="search"
@@ -67,9 +73,16 @@
       <el-table-column label="更新时间" width="170">
         <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="90" fixed="right">
+      <el-table-column label="操作" width="130" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" size="small" @click.stop="openDetail(row)">查看</el-button>
+          <el-button
+            v-if="canManage"
+            link
+            type="danger"
+            size="small"
+            @click.stop="removeModule(row)"
+          >删除</el-button>
         </template>
       </el-table-column>
       <template #empty>
@@ -87,6 +100,67 @@
         @current-change="onPageChange"
       />
     </div>
+    </template>
+
+    <template v-else>
+      <div class="mib-toolbar">
+        <el-radio-group v-model="catalogCategory" size="small" @change="reloadCatalog">
+          <el-radio-button value="public">标准库</el-radio-button>
+          <el-radio-button value="private">厂商库</el-radio-button>
+        </el-radio-group>
+        <el-input
+          v-model="catalogQuery"
+          clearable
+          size="small"
+          placeholder="节点名、OID 前缀或说明"
+          style="width: 240px"
+          @keyup.enter="reloadCatalog"
+          @clear="reloadCatalog"
+        />
+        <el-select
+          v-model="catalogVendor"
+          clearable
+          filterable
+          size="small"
+          placeholder="厂商"
+          style="width: 160px"
+          @change="reloadCatalog"
+        >
+          <el-option v-for="name in catalogVendors" :key="name" :label="name" :value="name" />
+        </el-select>
+        <el-button size="small" @click="reloadCatalog">查询</el-button>
+        <el-button size="small" :loading="catalogLoading" @click="loadCatalog">刷新</el-button>
+      </div>
+
+      <div class="mib-summary">
+        {{ catalogCategory === 'public' ? '标准库（Standard）' : '厂商库（已登记网络与安全厂商）' }}
+        · 共 {{ catalogTotal }} 个符号
+      </div>
+
+      <el-table v-loading="catalogLoading" :data="catalogItems" stripe size="small">
+        <el-table-column prop="node_name" label="节点" min-width="180" show-overflow-tooltip />
+        <el-table-column prop="oid" label="OID" min-width="190" show-overflow-tooltip />
+        <el-table-column prop="mib_name" label="所属模块" min-width="150" show-overflow-tooltip />
+        <el-table-column prop="vendor" label="厂商" width="130" />
+        <el-table-column prop="syntax_type" label="语法" width="130" show-overflow-tooltip />
+        <el-table-column prop="access_type" label="访问" width="90" />
+        <el-table-column prop="recommended_mode" label="推荐方式" width="140" show-overflow-tooltip />
+        <template #empty>
+          <el-empty description="当前分类没有匹配的符号" :image-size="70" />
+        </template>
+      </el-table>
+
+      <div class="mib-footer">
+        <el-pagination
+          :total="catalogTotal"
+          :current-page="catalogPage"
+          :page-size="catalogPageSize"
+          layout="total, prev, pager, next"
+          small
+          @current-change="onCatalogPageChange"
+        />
+      </div>
+    </template>
 
     <el-drawer v-model="detailVisible" :title="detailTitle" size="62%" destroy-on-close>
       <div v-loading="detailLoading">
@@ -184,7 +258,9 @@
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
+  deleteNetopsMib,
   getNetopsMib,
+  listNetopsMibNodes,
   listNetopsMibs,
   resetNetopsBuiltinMibs,
   searchNetopsMibNodes,
@@ -193,6 +269,18 @@ import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
 const canManage = computed(() => authStore.hasPermission('netops.monitoring.manage'))
+
+const activeTab = ref('modules')
+
+const catalogCategory = ref('public')
+const catalogQuery = ref('')
+const catalogVendor = ref('')
+const catalogPage = ref(1)
+const catalogPageSize = ref(20)
+const catalogLoading = ref(false)
+const catalogItems = ref([])
+const catalogTotal = ref(0)
+const catalogVendors = ref([])
 
 const search = ref('')
 const vendor = ref('')
@@ -343,6 +431,66 @@ async function runNodeSearch() {
   }
 }
 
+async function loadCatalog() {
+  catalogLoading.value = true
+  try {
+    const params = {
+      category: catalogCategory.value,
+      page: catalogPage.value,
+      page_size: catalogPageSize.value,
+    }
+    const text = catalogQuery.value.trim()
+    if (text) params.q = text
+    if (catalogVendor.value) params.vendor = catalogVendor.value
+    const result = await listNetopsMibNodes(params)
+    catalogItems.value = Array.isArray(result?.items) ? result.items : []
+    catalogTotal.value = Number(result?.total || 0)
+    catalogVendors.value = Array.isArray(result?.vendors) ? result.vendors : []
+    if (catalogVendor.value && !catalogVendors.value.includes(catalogVendor.value)) {
+      catalogVendor.value = ''
+    }
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '符号目录加载失败')
+  } finally {
+    catalogLoading.value = false
+  }
+}
+
+function reloadCatalog() {
+  catalogPage.value = 1
+  loadCatalog()
+}
+
+function onCatalogPageChange(value) {
+  catalogPage.value = value
+  loadCatalog()
+}
+
+function onTabChange(name) {
+  if (name === 'catalog' && !catalogItems.value.length) loadCatalog()
+}
+
+async function removeModule(row) {
+  if (!row?.id) return
+  try {
+    await ElMessageBox.confirm(
+      `删除后「${row.name || row.filename || row.id}」及其全部符号节点将不可恢复。`,
+      '删除 MIB 模块',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+    )
+  } catch (error) {
+    return
+  }
+  try {
+    const result = await deleteNetopsMib(row.id)
+    ElMessage.success(`已删除 ${result?.name || row.name || 'MIB 模块'}，释放 ${result?.released_nodes || 0} 个符号节点`)
+    if (catalogItems.value.length) loadCatalog()
+    load()
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '删除 MIB 模块失败')
+  }
+}
+
 async function resetBuiltin() {
   try {
     await ElMessageBox.confirm(
@@ -358,6 +506,7 @@ async function resetBuiltin() {
     const result = await resetNetopsBuiltinMibs()
     ElMessage.success(`已重建 ${result?.count || 0} 个内置 MIB 模块`)
     reload()
+    if (catalogItems.value.length) loadCatalog()
   } catch (error) {
     ElMessage.error(error?.response?.data?.detail || '重建内置 MIB 资源库失败')
   } finally {
@@ -369,6 +518,14 @@ onMounted(load)
 </script>
 
 <style scoped>
+.mib-tabs {
+  margin-bottom: 10px;
+}
+
+.mib-tabs :deep(.el-tabs__header) {
+  margin-bottom: 8px;
+}
+
 .mib-toolbar {
   display: flex;
   flex-wrap: wrap;

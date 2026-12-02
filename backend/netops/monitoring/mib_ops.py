@@ -1,8 +1,8 @@
 """SNMP MIB 资源库浏览。
 
-列表、统计、详情与 OID 节点检索复用引擎 ``snmp_mib_service``；空库时用
-``snmp_preset_service`` 补齐内置标准/厂商 MIB。适配层只做参数校验、字段
-白名单与节点截断，不解析 MIB 原文，也不返回 MIB 文件内容。
+列表、统计、详情、OID 节点检索与符号目录复用引擎 ``snmp_mib_service``；
+空库时用 ``snmp_preset_service`` 补齐内置标准/厂商 MIB。适配层只做参数
+校验、字段白名单与节点截断，不解析 MIB 原文，也不返回 MIB 文件内容。
 """
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ DEFAULT_NODE_LIMIT = 50
 MAX_NODE_LIMIT = 200
 STATUSES = ('parsed', 'zero_node', 'failed', 'unresolved_oid')
 SCOPES = ('all', 'node')
+CATEGORIES = ('public', 'private')
 
 _LIST_FIELDS = (
     'id', 'name', 'vendor', 'filename', 'file_size', 'node_count',
@@ -106,6 +107,25 @@ def _scope(value):
     if text not in SCOPES:
         raise ValueError('scope 仅支持 all 或 node。')
     return text
+
+
+def _category(value):
+    text = _text(value, 'category', 16).lower() or 'public'
+    if text not in CATEGORIES:
+        raise ValueError('category 仅支持 public 或 private。')
+    return text
+
+
+def _allowed_vendors(category):
+    """私有分类只放行已登记的网络与安全厂商，避免任意厂商名穿透。"""
+    if category != 'private':
+        return None
+    from netops.engine.services.snmp_vendor_registry import (
+        ASSET_NETWORK_VENDORS,
+        ASSET_SECURITY_VENDORS,
+    )
+
+    return [*ASSET_NETWORK_VENDORS, *ASSET_SECURITY_VENDORS]
 
 
 def _node_limit(value):
@@ -231,6 +251,64 @@ def search_nodes(params=None, conn=None):
         'scope': scope,
         'limit': limit,
     }
+
+
+def list_nodes(params=None, conn=None):
+    """分页返回符号目录：public 只含标准库，private 只含注册厂商库。"""
+    params = _params(params)
+    query = _text(params.get('q'), 'q', MAX_QUERY)
+    vendor = _text(params.get('vendor'), 'vendor', MAX_VENDOR)
+    category = _category(params.get('category'))
+    page, page_size = _page_params(params)
+    allowed_vendors = _allowed_vendors(category)
+    _ensure_seeded(conn)
+    service = _service()
+    total = service.count_mib_nodes(
+        conn, query=query, vendor=vendor, category=category,
+        allowed_vendors=allowed_vendors,
+    )
+    items = service.search_mib_nodes(
+        conn, query=query, vendor=vendor, limit=page_size,
+        offset=(page - 1) * page_size, category=category,
+        allowed_vendors=allowed_vendors,
+    )
+    vendors = service.list_mib_node_vendors(
+        conn, category=category, allowed_vendors=allowed_vendors,
+    )
+    picked = []
+    for item in items or []:
+        node = _pick(item, _NODE_FIELDS)
+        if 'description' in node:
+            node['description'] = _trim_text(node['description'])
+        picked.append(node)
+    return {
+        'items': picked,
+        'total': int(total or 0),
+        'page': page,
+        'page_size': page_size,
+        'category': category,
+        'vendor': vendor,
+        'query': query,
+        'vendors': [str(name) for name in vendors or [] if str(name or '').strip()],
+    }
+
+
+def delete_module(mib_id, conn=None):
+    """删除 MIB 模块及其符号节点，返回模块名与释放节点数。"""
+    mib_id = _text(mib_id, 'mib_id', MAX_ID)
+    if not mib_id:
+        raise ValueError('mib_id 不能为空。')
+    service = _service()
+    detail = service.get_mib_detail(conn, mib_id)
+    if not detail:
+        raise LookupError('MIB 模块不存在。')
+    name = str(detail.get('name') or '')
+    raw_nodes = detail.get('nodes')
+    released = len(raw_nodes) if isinstance(raw_nodes, list) else int(detail.get('node_count') or 0)
+    if not service.delete_mib(conn, mib_id):
+        raise LookupError('MIB 模块不存在。')
+    conn.commit()
+    return {'id': mib_id, 'name': name, 'released_nodes': released}
 
 
 def reset_builtin():

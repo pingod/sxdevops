@@ -238,14 +238,64 @@ class MibRepositoryView(NetopsAPIView):
 
 
 class MibDetailView(NetopsAPIView):
-    """MIB 模块详情与 OID 符号节点。"""
+    """MIB 模块详情与 OID 符号节点；同一路径支持删除模块。"""
 
     netops_module = 'monitoring'
     required_permissions = ('netops.monitoring.view',)
 
+    def get_permissions(self):
+        if str(getattr(self.request, 'method', 'GET')).upper() != 'GET':
+            from rest_framework.permissions import IsAuthenticated
+
+            from rbac.permissions import build_rbac_permission
+
+            return [
+                IsAuthenticated(),
+                build_rbac_permission('netops.monitoring.manage')(),
+            ]
+        return super().get_permissions()
+
     def get(self, request, mib_id=None):
         with engine_connection() as conn:
             payload = _run(mib_ops.get_mib, mib_id, conn)
+        return Response(payload)
+
+    def delete(self, request, mib_id=None):
+        try:
+            with engine_connection() as conn:
+                payload = _run(mib_ops.delete_module, mib_id, conn)
+        except Exception:
+            mirror_failure(
+                request,
+                action='netops.monitoring.mib_delete',
+                title='删除 MIB 模块失败',
+                error='删除 MIB 模块失败，请稍后重试。',
+                resource_type='snmp_mib',
+                resource_id=str(mib_id or ''),
+            )
+            raise
+        mirror_event(
+            request,
+            action='netops.monitoring.mib_delete',
+            title=f'删除 MIB 模块 {payload.get("name") or mib_id}',
+            summary=f'释放 {payload.get("released_nodes") or 0} 个符号节点',
+            resource_type='snmp_mib',
+            resource_id=payload.get('id') or str(mib_id or ''),
+            resource_name=str(payload.get('name') or ''),
+            metadata={'released_nodes': payload.get('released_nodes') or 0},
+        )
+        return Response(payload)
+
+
+class MibNodeCatalogView(NetopsAPIView):
+    """MIB 符号目录：按 public/private 分类分页浏览符号节点。"""
+
+    netops_module = 'monitoring'
+    required_permissions = ('netops.monitoring.view',)
+
+    def get(self, request):
+        with engine_connection() as conn:
+            payload = _run(mib_ops.list_nodes, request.query_params, conn)
         return Response(payload)
 
 

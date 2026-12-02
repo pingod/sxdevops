@@ -207,6 +207,11 @@ export const getMonitoringReportData = (params = {}) => request.get(
 )
 export const listNetopsMibs = (params = {}) => request.get('/netops/monitoring/mibs/', { params })
 export const getNetopsMib = (id) => request.get(`/netops/monitoring/mibs/${id}/`)
+export const deleteNetopsMib = (id) => request.delete(`/netops/monitoring/mibs/${id}/`)
+export const listNetopsMibNodes = (params = {}) => request.get(
+  '/netops/monitoring/mibs/nodes/',
+  { params },
+)
 export const searchNetopsMibNodes = (params = {}) => request.get(
   '/netops/monitoring/mibs/nodes/search/',
   { params },

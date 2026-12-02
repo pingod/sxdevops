@@ -23,6 +23,7 @@ from .views import (
     KnowledgeGraphPathView,
     MibBuiltinResetView,
     MibDetailView,
+    MibNodeCatalogView,
     MibNodeSearchView,
     MibRepositoryView,
     MonitoringReportDataView,
@@ -107,6 +108,11 @@ urlpatterns = [
         'monitoring/mibs/',
         MibRepositoryView.as_view(),
         name='netops-monitoring-mibs',
+    ),
+    path(
+        'monitoring/mibs/nodes/',
+        MibNodeCatalogView.as_view(),
+        name='netops-monitoring-mib-nodes',
     ),
     path(
         'monitoring/mibs/nodes/search/',
