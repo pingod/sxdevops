@@ -4,6 +4,7 @@ from rest_framework.routers import DefaultRouter
 
 from .compliance_views import ComplianceViewSet
 from .views import (
+    ConfigBackupCoverageView,
     ConfigBackupPolicyViewSet,
     ConfigBackupRunViewSet,
     ConfigBackupStatsView,
@@ -39,6 +40,10 @@ urlpatterns = [
     path(
         'backup-stats/', ConfigBackupStatsView.as_view(),
         name='netops-config-backup-stats',
+    ),
+    path(
+        'backup-coverage/', ConfigBackupCoverageView.as_view(),
+        name='netops-config-backup-coverage',
     ),
     *router.urls,
 ]

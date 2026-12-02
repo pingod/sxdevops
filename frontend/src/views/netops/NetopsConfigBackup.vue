@@ -18,7 +18,7 @@
         <div class="stat-value">{{ stats.today?.total || 0 }}</div>
         <div class="stat-label">今日备份</div>
       </button>
-      <button type="button" class="audit-card audit-card--inline audit-card--action" @click="switchTab('overview')">
+      <button type="button" class="audit-card audit-card--inline audit-card--action" @click="switchTab('coverage')">
         <div class="stat-value">{{ stats.total_devices_backed || 0 }}</div>
         <div class="stat-label">已备份设备</div>
       </button>
@@ -124,6 +124,121 @@
               @current-change="loadStats"
               @size-change="reloadStats"
             />
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane label="备份覆盖" name="coverage">
+          <div class="workbench-inline-tip">
+            只列出具备厂商默认备份命令或已发布平台备份动作的网络设备；服务器资产不在范围内。未备份设备同样列出，可直接发起首次备份。
+          </div>
+
+          <div class="netops-stats-row netops-stats-row--coverage">
+            <div class="netops-stat">
+              <div class="netops-stat-label">可备份设备</div>
+              <div class="netops-stat-value">{{ coverage.summary?.total || 0 }}</div>
+            </div>
+            <div class="netops-stat">
+              <div class="netops-stat-label">已备份</div>
+              <div class="netops-stat-value">{{ coverage.summary?.backed || 0 }}</div>
+            </div>
+            <div class="netops-stat">
+              <div class="netops-stat-label">未备份</div>
+              <div class="netops-stat-value netops-stat-value--danger">{{ coverage.summary?.unbacked || 0 }}</div>
+            </div>
+          </div>
+
+          <div class="netops-coverage-grid">
+            <div class="netops-coverage-tree">
+              <div class="netops-overview-title">站点范围</div>
+              <el-tree
+                :data="coverage.tree || []"
+                node-key="id"
+                :props="{ label: 'label', children: 'children' }"
+                default-expand-all
+                :expand-on-click-node="false"
+                @node-click="applyTreeBranch"
+              >
+                <template #default="{ data }">
+                  <span class="netops-tree-node">
+                    <span class="netops-tree-label">{{ data.label }}</span>
+                    <span class="netops-tree-count">{{ data.count }}</span>
+                  </span>
+                </template>
+              </el-tree>
+            </div>
+
+            <div class="netops-coverage-main">
+              <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+                <div class="workbench-toolbar-left">
+                  <el-input v-model="coverageFilters.search" clearable placeholder="搜索主机名、IP 或站点" style="width: 220px" @keyup.enter="reloadCoverage" @clear="reloadCoverage" />
+                  <el-select v-model="coverageFilters.site_id" clearable placeholder="站点" style="width: 150px" @change="reloadCoverage">
+                    <el-option label="未分配站点" value="unassigned" />
+                    <el-option
+                      v-for="item in coverage.options?.sites?.items || []"
+                      :key="item.value"
+                      :label="`${item.label}（${item.count}）`"
+                      :value="item.value"
+                    />
+                  </el-select>
+                  <el-select v-model="coverageFilters.asset_type" clearable placeholder="资产类型" style="width: 130px" @change="reloadCoverage">
+                    <el-option
+                      v-for="item in coverage.options?.asset_types?.items || []"
+                      :key="item.value"
+                      :label="`${item.label}（${item.count}）`"
+                      :value="item.value"
+                    />
+                  </el-select>
+                  <el-select v-model="coverageFilters.device_category" clearable placeholder="设备类别" style="width: 130px" @change="reloadCoverage">
+                    <el-option
+                      v-for="item in coverage.options?.device_categories?.items || []"
+                      :key="item.value"
+                      :label="`${item.label}（${item.count}）`"
+                      :value="item.value"
+                    />
+                  </el-select>
+                  <el-select v-model="coverageFilters.device_role" clearable placeholder="角色" style="width: 130px" @change="reloadCoverage">
+                    <el-option
+                      v-for="item in coverage.options?.device_roles?.items || []"
+                      :key="item.value"
+                      :label="`${item.label}（${item.count}）`"
+                      :value="item.value"
+                    />
+                  </el-select>
+                  <el-button @click="reloadCoverage">查询</el-button>
+                  <el-button v-if="hasCoverageFilters" link @click="resetCoverageFilters">重置</el-button>
+                </div>
+              </div>
+
+              <el-table v-loading="coverageLoading" :data="coverage.items || []" size="small" stripe empty-text="暂无可备份设备">
+                <el-table-column prop="hostname" label="设备" min-width="150" show-overflow-tooltip />
+                <el-table-column prop="ip_address" label="管理 IP" width="140" />
+                <el-table-column prop="platform" label="平台" width="130" />
+                <el-table-column prop="site_name" label="站点" min-width="120" show-overflow-tooltip />
+                <el-table-column prop="asset_type" label="资产类型" width="110" />
+                <el-table-column prop="device_category" label="类别" width="100" />
+                <el-table-column prop="device_role" label="角色" width="100" />
+                <el-table-column label="备份状态" width="110">
+                  <template #default="{ row }">
+                    <el-tag size="small" :type="row.backup_count > 0 ? 'success' : 'warning'">
+                      {{ row.backup_count > 0 ? `已备份 ${row.backup_count}` : '未备份' }}
+                    </el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="latest_backup" label="最近备份时间" width="190" show-overflow-tooltip />
+              </el-table>
+
+              <div class="workbench-pagination">
+                <el-pagination
+                  v-model:current-page="coveragePage"
+                  v-model:page-size="coveragePageSize"
+                  :total="coverage.total || 0"
+                  :page-sizes="[20, 50, 100]"
+                  layout="total, sizes, prev, pager, next"
+                  @current-change="loadCoverage"
+                  @size-change="reloadCoverage"
+                />
+              </div>
+            </div>
           </div>
         </el-tab-pane>
 
@@ -268,6 +383,7 @@ import {
   cancelBackupRun,
   deleteSnapshot,
   downloadSnapshot,
+  getBackupCoverage,
   getBackupRun,
   getBackupStats,
   getSnapshotContent,
@@ -290,6 +406,22 @@ const stats = ref({})
 const statsLoading = ref(false)
 const devicePage = ref(1)
 const devicePageSize = ref(20)
+
+const coverage = ref({})
+const coverageLoading = ref(false)
+const coveragePage = ref(1)
+const coveragePageSize = ref(20)
+const coverageFilters = ref({
+  search: '',
+  site_id: '',
+  asset_type: '',
+  device_category: '',
+  device_role: '',
+})
+
+const hasCoverageFilters = computed(() => (
+  Object.values(coverageFilters.value).some((value) => String(value || '').trim() !== '')
+))
 
 const snapshots = ref([])
 const snapshotTotal = ref(0)
@@ -344,6 +476,48 @@ function formatSize(size) {
   if (value < 1024) return `${value} B`
   if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
   return `${(value / 1024 / 1024).toFixed(2)} MB`
+}
+
+async function loadCoverage() {
+  coverageLoading.value = true
+  try {
+    coverage.value = await getBackupCoverage({
+      ...coverageFilters.value,
+      page: coveragePage.value,
+      page_size: coveragePageSize.value,
+    })
+  } finally {
+    coverageLoading.value = false
+  }
+}
+
+function reloadCoverage() {
+  coveragePage.value = 1
+  loadCoverage()
+}
+
+function resetCoverageFilters() {
+  coverageFilters.value = {
+    search: '',
+    site_id: '',
+    asset_type: '',
+    device_category: '',
+    device_role: '',
+  }
+  reloadCoverage()
+}
+
+function applyTreeBranch(node) {
+  if (!node || node.kind === 'root') {
+    resetCoverageFilters()
+    return
+  }
+  coverageFilters.value = {
+    ...coverageFilters.value,
+    ...(node.branch || {}),
+    search: '',
+  }
+  reloadCoverage()
 }
 
 async function loadSnapshots() {
@@ -416,7 +590,7 @@ function switchTab(name) {
 async function reloadAll() {
   loading.value = true
   try {
-    await Promise.all([loadStats(), loadSnapshots(), loadRuns(), loadSummary()])
+    await Promise.all([loadStats(), loadCoverage(), loadSnapshots(), loadRuns(), loadSummary()])
   } finally {
     loading.value = false
   }
@@ -431,6 +605,7 @@ async function runNow() {
     setTimeout(() => {
       loadRuns()
       loadStats()
+      loadCoverage()
     }, 1500)
   } finally {
     running.value = false
@@ -541,6 +716,10 @@ onMounted(reloadAll)
   .netops-overview-grid {
     grid-template-columns: 1fr;
   }
+
+  .netops-coverage-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 720px) {
@@ -565,4 +744,49 @@ onMounted(reloadAll)
 .netops-run-devices {
   margin-top: 14px;
 }
+
+.netops-stats-row--coverage {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  max-width: 640px;
+}
+
+.netops-coverage-grid {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.netops-coverage-tree {
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: linear-gradient(180deg, rgba(248, 250, 252, 0.9) 0%, #ffffff 100%);
+}
+
+.netops-coverage-main {
+  min-width: 0;
+}
+
+.netops-tree-node {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding-right: 4px;
+}
+
+.netops-tree-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.netops-tree-count {
+  color: #64748b;
+  font-size: 12px;
+}
+
 </style>

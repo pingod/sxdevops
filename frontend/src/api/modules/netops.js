@@ -105,6 +105,7 @@ export const getBackupRun = (id) => request.get(`/netops/backup-runs/${id}/`)
 export const cancelBackupRun = (id) => request.post(`/netops/backup-runs/${id}/cancel/`)
 export const runBackupNow = (policyId = '') => request.post('/netops/run-now/', policyId ? { policy_id: policyId } : {})
 export const getBackupStats = (params = {}) => request.get('/netops/backup-stats/', { params })
+export const getBackupCoverage = (params = {}) => request.get('/netops/backup-coverage/', { params })
 
 export const listBackupPolicies = (params = {}) => request.get('/netops/backup-policies/', { params })
 export const getBackupPolicy = (id) => request.get(`/netops/backup-policies/${id}/`)

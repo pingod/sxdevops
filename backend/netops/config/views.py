@@ -13,7 +13,7 @@ from netops.core.audit import mirror_event
 from netops.core.db import engine_connection
 from netops.core.views import NetopsAPIView, NetopsServiceViewSet, translate_engine_exception
 
-from . import backup_stats, service
+from . import backup_stats, coverage, service
 from .runner import cancel_backup_run, enqueue_backup_run, new_run_id
 
 POLICY_FIELDS = (
@@ -356,6 +356,28 @@ class ConfigBackupStatsView(NetopsAPIView):
                     recent_limit=recent_limit,
                     device_limit=device_limit,
                     device_offset=device_offset,
+                )
+            except Exception as exc:  # noqa: BLE001 - 统一映射为 DRF 异常
+                raise translate_engine_exception(exc) from exc
+        return Response(payload)
+
+
+class ConfigBackupCoverageView(NetopsAPIView):
+    """备份覆盖：可备份设备清单、未备份提示与站点/类型/类别/角色树。"""
+
+    required_permissions = ('netops.config.view',)
+    netops_module = 'config'
+
+    def get(self, request):
+        params = request.query_params
+        page = _bounded_query_int(params, 'page', 1, 1, coverage.MAX_PAGE, 'page')
+        page_size = _bounded_query_int(
+            params, 'page_size', 20, 1, coverage.MAX_PAGE_SIZE, 'page_size',
+        )
+        with engine_connection() as conn:
+            try:
+                payload = coverage.build_coverage(
+                    conn, params, page=page, page_size=page_size,
                 )
             except Exception as exc:  # noqa: BLE001 - 统一映射为 DRF 异常
                 raise translate_engine_exception(exc) from exc
