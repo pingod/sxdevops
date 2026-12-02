@@ -16,6 +16,7 @@ from .views import (
     KnowledgeAssistantViewSet,
     KnowledgeBaseViewSet,
     KnowledgeCatalogViewSet,
+    KnowledgeCollectionViewSet,
     KnowledgeConversationViewSet,
     KnowledgeDiagnosticCaseViewSet,
     KnowledgeDirectoryViewSet,
@@ -59,6 +60,11 @@ router.register(
 )
 router.register(
     'knowledge/catalog', KnowledgeCatalogViewSet, basename='netops-knowledge-catalog'
+)
+router.register(
+    'knowledge/collections',
+    KnowledgeCollectionViewSet,
+    basename='netops-knowledge-collection',
 )
 router.register(
     'knowledge/conversations',

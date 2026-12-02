@@ -8,7 +8,17 @@ from rest_framework.response import Response
 from netops.core.audit import mirror_event
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
-from . import ai_config, assistant, catalog, diagnostics, services, sources, traces, uat
+from . import (
+    ai_config,
+    assistant,
+    catalog,
+    collections,
+    diagnostics,
+    services,
+    sources,
+    traces,
+    uat,
+)
 
 
 def _run(function, *args, **kwargs):
@@ -323,6 +333,81 @@ class KnowledgeCatalogViewSet(NetopsServiceViewSet):
         return Response(
             _run(catalog.resolve_alias, request.query_params, self.netops_user())
         )
+
+
+class KnowledgeCollectionViewSet(NetopsServiceViewSet):
+    netops_module = 'knowledge'
+    rbac_permissions = {
+        'boundary': 'netops.knowledge.view',
+        'list': 'netops.knowledge.view',
+        'create': 'netops.knowledge.manage',
+        'partial_update': 'netops.knowledge.manage',
+        'update': 'netops.knowledge.manage',
+        'archive': 'netops.knowledge.manage',
+    }
+    lookup_value_regex = '[^/]+'
+
+    def _audit_writer(self, request):
+        def writer(operation, details):
+            details = details if isinstance(details, dict) else {}
+            event = mirror_event(
+                request=request,
+                action=f'knowledge.collection.{operation}',
+                title=f'自定义集合 {operation} {details.get("collection_id") or ""}'.strip(),
+                summary=f'状态 {details.get("before_status") or "-"} → {details.get("after_status") or "-"}',
+                resource_type='netops_knowledge_collection',
+                resource_id=str(details.get('collection_id') or ''),
+                metadata={
+                    'collection_kind': details.get('collection_kind'),
+                    'persistence_status': details.get('persistence_status'),
+                },
+            )
+            return str(getattr(event, 'id', '') or '')
+
+        return writer
+
+    @action(detail=False, methods=['get'], url_path='boundary')
+    def boundary(self, request):
+        return Response(_run(collections.boundary))
+
+    def list(self, request):
+        payload = _run(
+            collections.list_collections, request.query_params, self.netops_user()
+        )
+        return Response(payload)
+
+    def create(self, request):
+        payload = _run(
+            collections.create_collection,
+            request.data or {},
+            self.netops_user(),
+            audit_writer=self._audit_writer(request),
+        )
+        return Response(payload, status=201)
+
+    def update(self, request, pk=None):
+        return self.partial_update(request, pk=pk)
+
+    def partial_update(self, request, pk=None):
+        payload = _run(
+            collections.update_collection,
+            pk,
+            request.data or {},
+            self.netops_user(),
+            audit_writer=self._audit_writer(request),
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['post'], url_path='archive')
+    def archive(self, request, pk=None):
+        payload = _run(
+            collections.archive_collection,
+            pk,
+            request.data or {},
+            self.netops_user(),
+            audit_writer=self._audit_writer(request),
+        )
+        return Response(payload)
 
 
 class KnowledgeConversationViewSet(NetopsServiceViewSet):

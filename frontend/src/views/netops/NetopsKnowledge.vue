@@ -364,6 +364,76 @@
           <div class="netops-knowledge-pager">
             <span class="netops-device-sub">共 {{ catalog.total }} 个型号；目录 {{ catalog.collectionKind || '-' }}</span>
           </div>
+
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar" style="margin-top: 18px">
+            <div class="workbench-toolbar-left">
+              <span class="netops-device-name">自定义集合</span>
+              <el-select v-model="collectionStatus" style="width: 140px" @change="loadCollections">
+                <el-option label="全部" value="all" />
+                <el-option label="草稿" value="draft" />
+                <el-option label="启用" value="active" />
+                <el-option label="停用" value="disabled" />
+                <el-option label="已归档" value="archived" />
+              </el-select>
+              <el-button :loading="loading.collections" @click="loadCollections">刷新</el-button>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button v-if="canManage" type="primary" plain @click="openCollectionDialog()">新建集合</el-button>
+            </div>
+          </div>
+
+          <el-alert
+            v-if="collectionBoundary.persistence_notice"
+            type="warning"
+            :closable="false"
+            show-icon
+            class="netops-ai-alert"
+            :title="collectionBoundary.persistence_notice"
+          >
+            <span class="netops-device-sub">
+              官方目录只读；自定义集合仅保存对目录型号的引用，并按租户隔离。
+            </span>
+          </el-alert>
+
+          <el-table v-loading="loading.collections" :data="collections.items" stripe empty-text="暂无自定义集合">
+            <el-table-column label="集合" min-width="220">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.name || row.code }}</span>
+                  <span class="netops-device-sub">{{ row.code }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="说明" min-width="200">
+              <template #default="{ row }">{{ row.description || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="型号引用" width="110">
+              <template #default="{ row }">{{ (row.catalog_model_refs || []).length }} 项</template>
+            </el-table-column>
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="statusTagType(row.status)">{{ statusLabel(row.status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="更新时间" min-width="160">
+              <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
+            </el-table-column>
+            <el-table-column v-if="canManage" label="操作" width="130" fixed="right">
+              <template #default="{ row }">
+                <el-button
+                  v-if="row.status !== 'archived'"
+                  link type="primary" size="small"
+                  @click="openCollectionDialog(row)"
+                >编辑</el-button>
+                <el-button
+                  v-if="row.status !== 'archived'"
+                  link type="danger" size="small"
+                  @click="archiveCollection(row)"
+                >归档</el-button>
+                <span v-else class="netops-device-sub">已归档</span>
+              </template>
+            </el-table-column>
+          </el-table>
         </el-tab-pane>
       <el-tab-pane v-if="canManage" label="智能问答" name="assistant">
           <el-alert
@@ -936,6 +1006,43 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="collectionDialog.visible" :title="collectionDialog.id ? '编辑自定义集合' : '新建自定义集合'" width="600px">
+      <el-form label-width="110px">
+        <el-form-item label="编码" required>
+          <el-input v-model="collectionDialog.code" maxlength="64" :disabled="Boolean(collectionDialog.id)" placeholder="3–64 位小写字母、数字、下划线或连字符" />
+        </el-form-item>
+        <el-form-item label="名称" required>
+          <el-input v-model="collectionDialog.name" maxlength="128" />
+        </el-form-item>
+        <el-form-item label="说明">
+          <el-input v-model="collectionDialog.description" type="textarea" :rows="2" maxlength="1024" />
+        </el-form-item>
+        <el-form-item label="状态">
+          <el-select v-model="collectionDialog.status" style="width: 100%">
+            <el-option label="草稿" value="draft" />
+            <el-option label="启用" value="active" />
+            <el-option label="停用" value="disabled" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="允许角色">
+          <el-select v-model="collectionDialog.allowedRoles" multiple filterable allow-create default-first-option style="width: 100%" placeholder="可留空" />
+        </el-form-item>
+        <el-form-item label="允许站点">
+          <el-select v-model="collectionDialog.allowedSites" multiple filterable allow-create default-first-option style="width: 100%" placeholder="可留空" />
+        </el-form-item>
+        <el-form-item label="型号引用">
+          <el-select v-model="collectionDialog.modelRefs" multiple filterable allow-create default-first-option style="width: 100%" placeholder="目录型号 ID，最多 500 项" />
+        </el-form-item>
+        <el-form-item label="更新令牌" v-if="collectionDialog.id">
+          <el-input v-model="collectionDialog.expectedUpdatedAt" maxlength="64" placeholder="expected_updated_at，可留空" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="collectionDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="collectionDialog.saving" @click="saveCollection">保存</el-button>
+      </template>
+    </el-dialog>
+
     <el-drawer v-model="sourceDetail.visible" title="知识来源详情" size="68%">
       <div v-loading="sourceDetail.loading">
         <template v-if="sourceDetail.source">
@@ -1448,6 +1555,11 @@ import {
   listKnowledgeConversations,
   enableKnowledgeSource,
   getKnowledgeCatalog,
+  getKnowledgeCollectionBoundary,
+  listKnowledgeCollections,
+  createKnowledgeCollection,
+  updateKnowledgeCollection,
+  archiveKnowledgeCollection,
   getKnowledgeDocument,
   getKnowledgeReindexJob,
   getKnowledgeStats,
@@ -1517,6 +1629,7 @@ const loading = reactive({
   bases: false,
   sources: false,
   catalog: false,
+  collections: false,
   alias: false,
   conversations: false,
   messages: false,
@@ -1551,6 +1664,14 @@ const sourceDetail = reactive({
 const catalog = reactive({ items: [], total: 0, collectionKind: '' })
 const catalogSearch = ref('')
 const catalogStatus = ref('all')
+const collections = reactive({ items: [], total: 0 })
+const collectionStatus = ref('all')
+const collectionBoundary = reactive({ persistence_notice: '', persistence_status: '' })
+const collectionDialog = reactive({
+  visible: false, saving: false, id: '', code: '', name: '', description: '',
+  status: 'draft', allowedRoles: [], allowedSites: [], modelRefs: [],
+  expectedUpdatedAt: '', updatedAt: '',
+})
 const aliasQuery = ref('')
 const aliasResult = ref([])
 const conversations = reactive({ items: [] })
@@ -1884,6 +2005,99 @@ async function loadCatalog() {
     catalog.total = 0
   } finally {
     loading.catalog = false
+  }
+}
+
+async function loadCollections() {
+  loading.collections = true
+  try {
+    const [data, boundary] = await Promise.all([
+      listKnowledgeCollections({ status: collectionStatus.value }),
+      getKnowledgeCollectionBoundary(),
+    ])
+    collections.items = Array.isArray(data?.items) ? data.items : []
+    collections.total = Number(data?.total || 0)
+    collectionBoundary.persistence_notice = data?.persistence_notice || boundary?.persistence_notice || ''
+    collectionBoundary.persistence_status = data?.persistence_status || boundary?.persistence_status || ''
+  } catch (error) {
+    collections.items = []
+    collections.total = 0
+  } finally {
+    loading.collections = false
+  }
+}
+
+function openCollectionDialog(row = null) {
+  const acl = row?.acl || {}
+  Object.assign(collectionDialog, {
+    visible: true,
+    saving: false,
+    id: row?.id || '',
+    code: row?.code || '',
+    name: row?.name || '',
+    description: row?.description || '',
+    status: row?.status === 'archived' ? 'disabled' : (row?.status || 'draft'),
+    allowedRoles: [...(acl.allowed_roles || [])],
+    allowedSites: [...(acl.allowed_site_ids || [])],
+    modelRefs: [...(row?.catalog_model_refs || [])],
+    expectedUpdatedAt: row?.updated_at || '',
+    updatedAt: row?.updated_at || '',
+  })
+}
+
+async function saveCollection() {
+  const code = collectionDialog.code.trim()
+  const name = collectionDialog.name.trim()
+  if (!collectionDialog.id && !code) {
+    ElMessage.warning('请填写集合编码')
+    return
+  }
+  if (!name) {
+    ElMessage.warning('请填写集合名称')
+    return
+  }
+  collectionDialog.saving = true
+  try {
+    const acl = {
+      allowed_roles: collectionDialog.allowedRoles,
+      allowed_site_ids: collectionDialog.allowedSites,
+    }
+    if (collectionDialog.id) {
+      const data = { name, description: collectionDialog.description, acl, catalog_model_refs: collectionDialog.modelRefs, status: collectionDialog.status }
+      if (collectionDialog.expectedUpdatedAt.trim()) data.expected_updated_at = collectionDialog.expectedUpdatedAt.trim()
+      await updateKnowledgeCollection(collectionDialog.id, data)
+      ElMessage.success('集合已更新')
+    } else {
+      await createKnowledgeCollection({
+        code,
+        name,
+        description: collectionDialog.description,
+        acl,
+        catalog_model_refs: collectionDialog.modelRefs,
+      })
+      ElMessage.success('集合已创建')
+    }
+    collectionDialog.visible = false
+    await loadCollections()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    collectionDialog.saving = false
+  }
+}
+
+async function archiveCollection(row) {
+  try {
+    await ElMessageBox.confirm(`确认归档自定义集合「${row.name || row.code}」？归档后不可再编辑。`, '归档确认', { type: 'warning' })
+  } catch (error) {
+    return
+  }
+  try {
+    await archiveKnowledgeCollection(row.id, { confirm: true, expected_updated_at: row.updated_at || '' })
+    ElMessage.success('集合已归档')
+    await loadCollections()
+  } catch (error) {
+    // 错误提示由请求层统一处理
   }
 }
 
@@ -2837,7 +3051,10 @@ function onTabChange() {
   if (activeTab.value === 'directories' && !directories.items.length) loadDirectories()
   if (activeTab.value === 'bases' && !bases.items.length) loadBases()
   if (activeTab.value === 'sources' && !sources.items.length) loadSources()
-  if (activeTab.value === 'catalog' && !catalog.items.length) loadCatalog()
+  if (activeTab.value === 'catalog') {
+    if (!catalog.items.length) loadCatalog()
+    if (!collections.items.length) loadCollections()
+  }
   if (activeTab.value === 'assistant') {
     if (!conversations.items.length) loadConversations()
     loadAssistantContext()

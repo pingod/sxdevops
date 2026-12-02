@@ -51,6 +51,7 @@ class KnowledgeRouteTests(SimpleTestCase):
                 'knowledge/reindex-jobs',
                 'knowledge/sources',
                 'knowledge/catalog',
+                'knowledge/collections',
                 'knowledge/conversations',
                 'knowledge/assistant',
                 'knowledge/diagnostic-cases',
@@ -133,6 +134,18 @@ class KnowledgeRouteTests(SimpleTestCase):
         self.assertEqual(
             reverse('netops-knowledge-source-refresh-status', args=['s-1']),
             '/api/netops/knowledge/sources/s-1/refresh-status/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-collection-list'),
+            '/api/netops/knowledge/collections/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-collection-boundary'),
+            '/api/netops/knowledge/collections/boundary/',
+        )
+        self.assertEqual(
+            reverse('netops-knowledge-collection-archive', args=['col-1']),
+            '/api/netops/knowledge/collections/col-1/archive/',
         )
         self.assertEqual(
             reverse('netops-knowledge-catalog-aliases'),
