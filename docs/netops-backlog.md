@@ -18,7 +18,7 @@
 
 ## R7 · IP 诊断 / 连通性探测 / NSOT 同步 / 路由上下文
 
-- [ ] **IP 定位扩展动作** — 待完成。
+- [x] **IP 定位扩展动作** — 已完成（提交 0da5563）：`diagnose`/`probe`/`nsot-sync`/`routing-contexts` 四个 action 与三个页签落地；14 + 58 个 network 用例、check 与前端构建通过。
   范围：`IpLocatorViewSet` 增加 `diagnose`（POST）、`probe`（POST）、`nsot-sync`（POST）、`routing-contexts`（GET）四个 action，包装 `diagnose_service.run_diagnose_async`、`connectivity_service.run_probe_async`、`ip_locator_service.run_unified_nsot_sync`、`ipam_routing_context_service.list_device_routing_contexts`；页面增加「路径诊断」「连通性探测」「路由上下文」页签。
   验收：不新增 router 前缀（`network/tests.py` 集合断言不变）；诊断与探测需 `netops.locate.operate`，NSOT 同步需 `netops.ipam.manage` 并写事件墙，路由上下文需 `netops.locate.view`；参数缺失/协议或探测类型非法/端口越界返回 400；异步引擎函数经独立线程 `asyncio.run` 桥接；测试全部 mock 引擎函数。
 
