@@ -283,6 +283,8 @@ export const listTopologyIcons = () => request.get('/netops/topology/icons/')
 export const uploadTopologyIcon = (formData) => request.post('/netops/topology/icons/', formData)
 export const setTopologyIconDefault = (deviceType, iconId) => request.put(`/netops/topology/icons/defaults/${deviceType}/`, { icon_id: iconId })
 export const setTopologyDeviceIcon = (deviceId, data) => request.put(`/netops/topology/icons/devices/${deviceId}/`, data)
+export const listTopologyProtocolEvidence = (params = {}) => request.get('/netops/topology/protocol-evidence/', { params })
+export const collectTopologyProtocolEvidence = (deviceId) => request.post(`/netops/topology/protocol-evidence/collect/${encodeURIComponent(deviceId)}/`)
 
 export const listWanLinks = (params = {}) => request.get('/netops/wan-links/', { params })
 export const getWanLink = (id) => request.get(`/netops/wan-links/${id}/`)

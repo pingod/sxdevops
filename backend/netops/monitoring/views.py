@@ -586,6 +586,7 @@ class TopologyViewSet(NetopsServiceViewSet):
         'edge_relation': 'netops.topology.view',
         'search': 'netops.topology.view',
         'find_path': 'netops.topology.view',
+        'protocol_evidence': 'netops.topology.view',
     }
 
     def get_permissions(self):
@@ -836,6 +837,58 @@ class TopologyViewSet(NetopsServiceViewSet):
             resource_id=run_id,
         )
         return Response({'cancelled': bool(cancelled), 'run_id': run_id})
+
+    # ----- 协议证据 -----
+
+    @action(detail=False, methods=['get'], url_path='protocol-evidence')
+    def protocol_evidence(self, request):
+        from . import topology_protocol_ops
+
+        with engine_connection() as conn:
+            payload = _run(
+                topology_protocol_ops.list_evidence, request.query_params, conn=conn,
+            )
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'protocol-evidence/collect/(?P<device_id>[^/.]+)',
+    )
+    def collect_protocol_evidence(self, request, device_id=None):
+        _require_permission(
+            request, 'netops.topology.manage', '没有采集协议证据的权限。',
+        )
+        from . import topology_protocol_ops
+
+        try:
+            with engine_connection() as conn:
+                payload = _run(
+                    topology_protocol_ops.collect_evidence, device_id, conn=conn,
+                )
+        except Exception as exc:  # noqa: BLE001 - 失败写事件墙后继续抛出
+            mirror_failure(
+                request,
+                action='netops.topology.protocol_evidence',
+                title='采集拓扑协议证据失败',
+                error='协议证据采集失败，请检查设备凭据、平台类型与采集策略。',
+                resource_type='netops.topology.protocol_evidence',
+                resource_id=str(device_id or ''),
+            )
+            raise
+        device = payload.get('device') or {}
+        mirror_event(
+            request,
+            action='netops.topology.protocol_evidence',
+            title=f'采集拓扑协议证据：{device.get("hostname") or device.get("id") or device_id}',
+            summary=f'写入 {payload.get("observations_count", 0)} 条协议观测',
+            resource_type='netops.topology.protocol_evidence',
+            resource_id=str(device.get('id') or device_id or ''),
+            metadata={
+                'observations_count': payload.get('observations_count', 0),
+                'protocols': payload.get('protocols') or [],
+            },
+        )
+        return Response(payload)
 
     @action(detail=False, methods=['get'], url_path='generation-status')
     def generation_status(self, request):

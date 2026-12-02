@@ -57,6 +57,7 @@
           </el-button>
           <el-button v-if="canManage" type="primary" @click="openDiscoveryDialog">发起采集</el-button>
           <el-button @click="openRunsDrawer">采集记录</el-button>
+          <el-button @click="openProtocolDrawer">协议证据</el-button>
           <el-button v-if="canManage" @click="openIconsDialog">图标管理</el-button>
         </div>
       </div>
@@ -265,6 +266,107 @@
       </template>
     </el-drawer>
 
+    <el-drawer v-model="protocolDrawerVisible" title="拓扑协议证据" size="76%">
+      <div class="netops-detail-toolbar">
+        <el-select v-model="protocolFilters.protocol" style="width: 150px" @change="loadProtocolEvidence">
+          <el-option label="全部协议" value="" />
+          <el-option
+            v-for="item in protocolOptions"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
+        </el-select>
+        <el-input
+          v-model="protocolFilters.query"
+          clearable
+          placeholder="对端 / 设备 / IP"
+          style="width: 200px"
+          @keyup.enter="loadProtocolEvidence"
+        />
+        <el-checkbox v-model="protocolFilters.include_inactive" @change="loadProtocolEvidence">
+          包含失效
+        </el-checkbox>
+        <el-button :loading="protocolLoading" @click="loadProtocolEvidence">刷新</el-button>
+        <el-button v-if="canManage" type="primary" :loading="protocolCollecting" :disabled="!activeNode?.device_id" @click="collectProtocolEvidence">
+          采集当前节点
+        </el-button>
+        <span class="netops-device-sub">
+          仅展示拓扑节点选择后对应设备的协议观测；采集会通过设备凭据执行只读命令。
+        </span>
+      </div>
+
+      <div class="protocol-summary-grid">
+        <div class="audit-card audit-card--inline">
+          <div class="stat-value">{{ protocolSummary.active || 0 }}</div>
+          <div class="stat-label">活动观测</div>
+        </div>
+        <div class="audit-card audit-card--inline audit-card--warning">
+          <div class="stat-value">{{ protocolSummary.stale || 0 }}</div>
+          <div class="stat-label">失效观测</div>
+        </div>
+        <div class="audit-card audit-card--inline audit-card--success">
+          <div class="stat-value">{{ protocolSummary.total || 0 }}</div>
+          <div class="stat-label">观测总数</div>
+        </div>
+      </div>
+
+      <div v-if="protocolSummary.by_protocol?.length" class="protocol-tag-row">
+        <el-tag
+          v-for="item in protocolSummary.by_protocol"
+          :key="item.protocol"
+          size="small"
+          effect="plain"
+        >
+          {{ item.label }} · 活动 {{ item.active }} / 失效 {{ item.stale }}
+        </el-tag>
+      </div>
+
+      <el-table v-loading="protocolLoading" :data="protocolItems" size="small" stripe max-height="520">
+        <el-table-column label="协议" width="110">
+          <template #default="{ row }">{{ protocolLabel(row.protocol) }}</template>
+        </el-table-column>
+        <el-table-column label="源设备" min-width="150" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.source_hostname || row.source_device_id }}</template>
+        </el-table-column>
+        <el-table-column label="对端" min-width="160" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.target_hostname || row.target_identity || row.target_ip || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="接口" min-width="150" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.source_interface || '-' }} ↔ {{ row.target_interface || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="110">
+          <template #default="{ row }">{{ protocolState(row) }}</template>
+        </el-table-column>
+        <el-table-column prop="relation_type" label="关系" width="120" />
+        <el-table-column label="置信度" width="90">
+          <template #default="{ row }">{{ Math.round((row.confidence || 0) * 100) }}%</template>
+        </el-table-column>
+        <el-table-column label="最近观测" width="170">
+          <template #default="{ row }">{{ formatTime(row.last_seen) }}</template>
+        </el-table-column>
+        <el-table-column label="有效" width="80">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.is_active ? 'success' : 'info'">{{ row.is_active ? '活动' : '失效' }}</el-tag>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="暂无协议证据，请先对设备执行协议证据采集" :image-size="80" />
+        </template>
+      </el-table>
+
+      <div class="protocol-pagination">
+        <el-pagination
+          v-model:current-page="protocolFilters.page"
+          :page-size="protocolFilters.page_size"
+          :total="protocolTotal"
+          layout="total, prev, pager, next"
+          background
+          @current-change="loadProtocolEvidence"
+        />
+      </div>
+    </el-drawer>
+
     <el-dialog v-model="iconsDialogVisible" title="拓扑图标与布局" width="760px">
       <div class="netops-detail-toolbar">
         <el-select v-model="iconForm.device_type" style="width: 150px">
@@ -305,12 +407,14 @@ import { RefreshRight, Share } from '@element-plus/icons-vue'
 import echarts from '@/lib/echarts'
 import {
   cancelTopologyDiscoveryRun,
+  collectTopologyProtocolEvidence,
   findTopologyPath,
   getTopologyDiscoveryRun,
   getTopologyGraph,
   getTopologyNodeLayouts,
   listTopologyDiscoveryRuns,
   listTopologyIcons,
+  listTopologyProtocolEvidence,
   overrideTopologyEdgeRelation,
   saveTopologyNodeLayouts,
   searchTopologyGraph,
@@ -396,6 +500,21 @@ const runsDrawerVisible = ref(false)
 const runsLoading = ref(false)
 const runs = ref([])
 const activeRun = ref(null)
+
+const protocolDrawerVisible = ref(false)
+const protocolLoading = ref(false)
+const protocolCollecting = ref(false)
+const protocolItems = ref([])
+const protocolTotal = ref(0)
+const protocolOptions = ref([])
+const protocolSummary = ref({ active: 0, stale: 0, total: 0, by_protocol: [] })
+const protocolFilters = reactive({
+  protocol: '',
+  query: '',
+  include_inactive: false,
+  page: 1,
+  page_size: 20,
+})
 
 const iconsDialogVisible = ref(false)
 const iconUploading = ref(false)
@@ -668,6 +787,73 @@ async function cancelRun(row) {
     await loadRuns()
   } catch (error) {
     ElMessage.error(errorText(error, '取消采集失败'))
+  }
+}
+
+function openProtocolDrawer() {
+  protocolDrawerVisible.value = true
+  loadProtocolEvidence()
+}
+
+function protocolLabel(value) {
+  const found = protocolOptions.value.find(item => item.value === value)
+  return found ? found.label : (value || '-')
+}
+
+function protocolState(row) {
+  const metadata = row.metadata || {}
+  return metadata.state || metadata.role || metadata.session_type || metadata.area || '-'
+}
+
+async function loadProtocolEvidence() {
+  protocolLoading.value = true
+  try {
+    const params = {
+      protocol: protocolFilters.protocol || undefined,
+      query: protocolFilters.query.trim() || undefined,
+      include_inactive: protocolFilters.include_inactive ? 'true' : undefined,
+      page: protocolFilters.page,
+      page_size: protocolFilters.page_size,
+    }
+    if (activeNode.value?.device_id) params.device_id = activeNode.value.device_id
+    const data = await listTopologyProtocolEvidence(params)
+    protocolItems.value = data?.items || []
+    protocolTotal.value = data?.total || 0
+    protocolOptions.value = data?.protocols || protocolOptions.value
+    protocolSummary.value = data?.summary || { active: 0, stale: 0, total: 0, by_protocol: [] }
+  } catch (error) {
+    protocolItems.value = []
+    protocolTotal.value = 0
+    ElMessage.error(errorText(error, '读取协议证据失败'))
+  } finally {
+    protocolLoading.value = false
+  }
+}
+
+async function collectProtocolEvidence() {
+  const deviceId = activeNode.value?.device_id
+  if (!deviceId) {
+    ElMessage.warning('请先在拓扑图中选择一台设备节点')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      '将通过设备凭据执行只读 show 命令采集 OSPF / IS-IS / BGP / 路由表 / 接口描述 / STP 证据，可能耗时数十秒。',
+      '采集协议证据',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  protocolCollecting.value = true
+  try {
+    const data = await collectTopologyProtocolEvidence(deviceId)
+    ElMessage.success(`采集完成，写入 ${data?.observations_count ?? 0} 条协议观测`)
+    await loadProtocolEvidence()
+  } catch (error) {
+    ElMessage.error(errorText(error, '协议证据采集失败'))
+  } finally {
+    protocolCollecting.value = false
   }
 }
 
@@ -977,5 +1163,31 @@ onBeforeUnmount(() => {
   font-size: 12px;
   line-height: 1.5;
   margin-left: 100px;
+}
+
+.protocol-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.protocol-tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.protocol-pagination {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
+@media (max-width: 768px) {
+  .protocol-summary-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>
