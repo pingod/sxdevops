@@ -525,6 +525,8 @@ export const deleteDhcpLease = (id, expectedRevision) => request.delete(
   { params: { expected_revision: expectedRevision } },
 )
 export const listIpamSubnets = (params = {}) => request.get('/netops/ipam-subnets/', { params })
+export const getIpamClassificationSummary = (params = {}) => request.get('/netops/ipam-subnets/classification-summary/', { params })
+export const batchSetIpamNetworkType = (data) => request.post('/netops/ipam-subnets/batch-network-type/', data)
 export const getIpamSubnet = (id) => request.get(`/netops/ipam-subnets/${id}/`)
 export const getIpamSubnetTree = () => request.get('/netops/ipam-subnets/tree/')
 export const createIpamSubnet = (data) => request.post('/netops/ipam-subnets/', data)

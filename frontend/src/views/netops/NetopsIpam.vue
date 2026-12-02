@@ -40,7 +40,8 @@
             刷新
           </el-button>
           <el-button v-if="canManage" @click="openSpaceDialog()">新建地址空间</el-button>
-          <el-button v-if="canManage" :disabled="!subnetSelection.length" @click="openBatchSpaceDialog">批量归位</el-button>
+          <el-button v-if="canManage" :disabled="!pendingSelection.length" @click="openBatchSpaceDialog">批量归位</el-button>
+          <el-button v-if="canManage" :disabled="!subnetSelection.length" @click="openBatchTypeDialog">批量分类</el-button>
           <el-button @click="openImportDialog">接口前缀导入</el-button>
           <el-button v-if="canManage" type="primary" @click="openSubnetDialog()">新建前缀</el-button>
         </div>
@@ -62,12 +63,23 @@
             <el-option label="IPv4" value="4" />
             <el-option label="IPv6" value="6" />
           </el-select>
+          <el-select v-model="filters.classification" clearable placeholder="分类" style="width: 130px" @change="applyFilters">
+            <el-option v-for="item in classificationOptions" :key="item.value" :label="item.label" :value="item.value" />
+          </el-select>
           <el-button type="primary" @click="applyFilters">查询</el-button>
         </div>
       </div>
 
+      <div class="classification-strip">
+        <span class="classification-strip-title">分类统计</span>
+        <el-tag v-for="item in classificationStats" :key="item.key" size="small" :type="item.type">
+          {{ item.label }} {{ item.value }}
+        </el-tag>
+        <span v-if="classification.scope_limited" class="netops-device-sub">仅统计当前账号可见前缀</span>
+      </div>
+
       <el-table v-loading="loading.subnets" :data="subnets" row-key="id" stripe @row-click="openSubnetDrawer" @selection-change="onSubnetSelectionChange">
-        <el-table-column v-if="canManage" type="selection" width="44" :selectable="isPendingPrefix" />
+        <el-table-column v-if="canManage" type="selection" width="44" />
         <el-table-column label="前缀" min-width="220">
           <template #default="{ row }">
             <div class="netops-device-cell">
@@ -563,6 +575,34 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="typeDialog.visible" title="批量设置网络类型" width="560px">
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        title="批量设置会把所选前缀标记为人工分类，自动发现不再覆盖其网络类型。"
+        style="margin-bottom: 12px"
+      />
+      <el-form :model="typeDialog" label-width="110px">
+        <el-form-item label="所选前缀">
+          <span class="netops-device-sub">{{ typeDialog.rows.length }} 个</span>
+        </el-form-item>
+        <el-form-item label="网络类型">
+          <el-select v-model="typeDialog.networkType" filterable style="width: 100%">
+            <el-option v-for="item in networkTypeOptions" :key="item.value" :label="item.label" :value="item.value" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="并发控制">
+          <el-switch v-model="typeDialog.useRevision" />
+          <span class="netops-device-sub" style="margin-left: 8px">携带各行修订号，任一过期则整批回滚</span>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="typeDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="typeDialog.saving" @click="saveBatchNetworkType">保存</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="importDialog.visible" title="从接口预览导入前缀" width="920px" top="5vh">
       <div class="netops-drawer-toolbar">
         <el-select v-model="importDialog.status" style="width: 140px" @change="applyImportFilters">
@@ -710,6 +750,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { LocationInformation, RefreshRight } from '@element-plus/icons-vue'
 import {
   allocateSubnetAddress,
+  batchSetIpamNetworkType,
+  getIpamClassificationSummary,
   applySubnetAddressSpace,
   applySubnetAddressSpaceBatch,
   createDhcpLease,
@@ -745,7 +787,35 @@ import { useAuthStore } from '@/stores/auth'
 const authStore = useAuthStore()
 const canManage = computed(() => authStore.hasPermission('netops.ipam.manage'))
 
-const networkTypes = ['business', 'management', 'storage', 'loopback', 'interconnect', 'unclassified']
+const networkTypeOptions = [
+  { value: 'management', label: '管理' },
+  { value: 'server', label: '服务器' },
+  { value: 'user', label: '用户' },
+  { value: 'user_access', label: '用户接入' },
+  { value: 'network_service', label: '网络服务' },
+  { value: 'wireless', label: '无线' },
+  { value: 'voice', label: '语音' },
+  { value: 'dmz', label: 'DMZ' },
+  { value: 'transit', label: '传输' },
+  { value: 'loopback', label: 'Loopback' },
+  { value: 'wan', label: '广域网' },
+  { value: 'vpn', label: 'VPN' },
+  { value: 'storage', label: '存储' },
+  { value: 'vip', label: '虚拟 IP' },
+  { value: 'p2p', label: '点对点' },
+  { value: 'container', label: '容器' },
+  { value: 'unclassified', label: '未分类' },
+]
+const networkTypes = networkTypeOptions.map((item) => item.value)
+const classificationOptions = [
+  { value: 'auto', label: '自动分类' },
+  { value: 'manual', label: '人工分类' },
+  { value: 'unclassified', label: '未分类' },
+  { value: 'mixed', label: '混合网络' },
+  { value: 'conflict', label: '冲突' },
+  { value: 'reuse', label: '跨站点复用' },
+  { value: 'stale', label: '已失效' },
+]
 
 const loading = reactive({ subnets: false, pools: false, leases: false, conflicts: false })
 const subnets = ref([])
@@ -753,7 +823,23 @@ const subnetTotal = ref(0)
 const spaces = ref([])
 const sites = ref([])
 const vrfs = ref([])
-const filters = reactive({ q: '', site: '', status: '', family: '', page: 1, page_size: 20 })
+const filters = reactive({ q: '', site: '', status: '', family: '', classification: '', page: 1, page_size: 20 })
+const classification = reactive({
+  total: 0, auto_count: 0, manual_count: 0, unclassified_count: 0,
+  mixed_count: 0, conflict_count: 0, reuse_count: 0,
+  address_space_pending_count: 0, pending_duplicate_group_count: 0,
+  pending_duplicate_record_count: 0, stale_count: 0, scope_limited: false,
+})
+const classificationStats = computed(() => [
+  { key: 'auto', label: '自动', value: classification.auto_count, type: 'success' },
+  { key: 'manual', label: '人工', value: classification.manual_count, type: 'primary' },
+  { key: 'unclassified', label: '未分类', value: classification.unclassified_count, type: 'info' },
+  { key: 'mixed', label: '混合', value: classification.mixed_count, type: 'warning' },
+  { key: 'conflict', label: '冲突', value: classification.conflict_count, type: 'danger' },
+  { key: 'reuse', label: '跨站点复用', value: classification.reuse_count, type: 'info' },
+  { key: 'space_pending', label: '待归属', value: classification.address_space_pending_count, type: 'warning' },
+  { key: 'stale', label: '已失效', value: classification.stale_count, type: 'info' },
+])
 const addressFilters = reactive({ q: '', status: '', page: 1, page_size: 20 })
 
 const subnetDrawer = reactive({
@@ -771,6 +857,13 @@ const addressDialog = reactive({ visible: false, saving: false, form: {} })
 const allocateDialog = reactive({ visible: false, saving: false, form: {} })
 
 const subnetSelection = ref([])
+const typeDialog = reactive({
+  visible: false,
+  saving: false,
+  rows: [],
+  networkType: 'unclassified',
+  useRevision: true,
+})
 const spaceMoveDialog = reactive({
   visible: false,
   mode: 'single',
@@ -1114,6 +1207,8 @@ function onSubnetSelectionChange(rows) {
   subnetSelection.value = rows
 }
 
+const pendingSelection = computed(() => subnetSelection.value.filter(isPendingPrefix))
+
 function spaceImpact(key) {
   const preview = spaceMoveDialog.preview
   if (!preview) return 0
@@ -1130,7 +1225,7 @@ function openSpaceMoveDialog(row) {
 }
 
 function openBatchSpaceDialog() {
-  if (!subnetSelection.value.length) return
+  if (!pendingSelection.value.length) return
   spaceMoveDialog.mode = 'batch'
   spaceMoveDialog.row = null
   spaceMoveDialog.targetSpaceId = ''
@@ -1145,7 +1240,7 @@ async function runSpacePreview() {
     if (spaceMoveDialog.mode === 'batch') {
       spaceMoveDialog.preview = await previewSubnetAddressSpaceBatch({
         address_space_id: spaceMoveDialog.targetSpaceId,
-        prefix_ids: subnetSelection.value.map((row) => row.id),
+        prefix_ids: pendingSelection.value.map((row) => row.id),
       })
     } else {
       const payload = { address_space_id: spaceMoveDialog.targetSpaceId }
@@ -1335,6 +1430,7 @@ async function loadSubnets() {
     if (!params.site) delete params.site
     if (!params.status) delete params.status
     if (!params.family) delete params.family
+    if (!params.classification) delete params.classification
     const data = await listIpamSubnets(params)
     subnets.value = data?.items || []
     subnetTotal.value = data?.total || 0
@@ -1342,6 +1438,54 @@ async function loadSubnets() {
     ElMessage.error(errorMessage(error, '加载前缀失败'))
   } finally {
     loading.subnets = false
+  }
+}
+
+async function loadClassification() {
+  try {
+    const params = { q: filters.q, site: filters.site, status: filters.status, family: filters.family }
+    Object.keys(params).forEach((key) => { if (!params[key]) delete params[key] })
+    const data = await getIpamClassificationSummary(params)
+    Object.assign(classification, data || {})
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载分类统计失败'))
+  }
+}
+
+function applyFilters() {
+  filters.page = 1
+  return Promise.all([loadSubnets(), loadClassification()])
+}
+
+function openBatchTypeDialog() {
+  if (!subnetSelection.value.length) return
+  typeDialog.rows = [...subnetSelection.value]
+  typeDialog.networkType = 'unclassified'
+  typeDialog.useRevision = true
+  typeDialog.visible = true
+}
+
+async function saveBatchNetworkType() {
+  if (!typeDialog.rows.length) return
+  typeDialog.saving = true
+  try {
+    const payload = {
+      ids: typeDialog.rows.map((row) => row.id),
+      network_type: typeDialog.networkType,
+    }
+    if (typeDialog.useRevision) {
+      payload.expected_revisions = {}
+      typeDialog.rows.forEach((row) => { payload.expected_revisions[row.id] = row.revision || 1 })
+    }
+    const result = await batchSetIpamNetworkType(payload)
+    ElMessage.success(`已更新 ${result?.updated || 0} 个前缀的网络类型`)
+    typeDialog.visible = false
+    subnetSelection.value = []
+    await Promise.all([loadSubnets(), loadClassification()])
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '批量设置网络类型失败'))
+  } finally {
+    typeDialog.saving = false
   }
 }
 
@@ -1354,11 +1498,6 @@ async function loadOptions() {
   if (results[0].status === 'fulfilled') spaces.value = results[0].value?.items || []
   if (results[1].status === 'fulfilled') sites.value = results[1].value?.items || []
   if (results[2].status === 'fulfilled') vrfs.value = results[2].value?.items || []
-}
-
-function applyFilters() {
-  filters.page = 1
-  loadSubnets()
 }
 
 async function openSubnetDrawer(row) {
@@ -1548,11 +1687,28 @@ async function removeAddress(row) {
 }
 
 onMounted(async () => {
-  await Promise.all([loadOptions(), loadSubnets(), loadPools(), loadPoolPrefixes()])
+  await Promise.all([loadOptions(), loadSubnets(), loadClassification(), loadPools(), loadPoolPrefixes()])
 })
 </script>
 
 <style scoped>
+.classification-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  border-radius: 6px;
+  background: var(--el-fill-color-lighter);
+}
+
+.classification-strip-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--el-text-color-regular);
+}
+
 .netops-device-cell {
   display: flex;
   flex-direction: column;

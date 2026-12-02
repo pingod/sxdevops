@@ -22,6 +22,7 @@ from . import locator_ops_service
 from . import mac_locate_ops
 from . import odf_ops
 from . import panorama_ops
+from . import prefix_classification_ops
 from . import rack_ops_service
 from . import rack_quality_ops
 from . import rack_type_ops
@@ -1851,6 +1852,8 @@ class SubnetViewSet(NetopsServiceViewSet):
         'address_space_batch_preview': 'netops.ipam.view',
         'address_space_batch_apply': 'netops.ipam.manage',
         'gateway_candidates': 'netops.ipam.view',
+        'classification_summary': 'netops.ipam.view',
+        'batch_network_type': 'netops.ipam.manage',
     }
 
     def get_permissions(self):
@@ -1892,6 +1895,44 @@ class SubnetViewSet(NetopsServiceViewSet):
     def tree(self, request):
         payload = self.call_service('ipam_service', 'get_subnets_tree')
         return Response({'items': payload, 'total': len(payload)})
+
+    @action(detail=False, methods=['get'], url_path='classification-summary')
+    def classification_summary(self, request):
+        with engine_connection() as conn:
+            payload = _run(
+                prefix_classification_ops.classification_summary, conn,
+                self.netops_user(),
+                site=_query(request, 'site', 'all') or 'all',
+                status=_query(request, 'status', 'all') or 'all',
+                q=_query(request, 'q') or _query(request, 'search'),
+                family=_query(request, 'family', 'all') or 'all',
+            )
+        return Response(payload)
+
+    @action(detail=False, methods=['post'], url_path='batch-network-type')
+    def batch_network_type(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        with engine_connection() as conn:
+            payload = _run(
+                prefix_classification_ops.batch_set_network_type, conn,
+                self.netops_user(), request.user.get_username(),
+                data.get('ids'), data.get('network_type'),
+                data.get('expected_revisions'),
+            )
+        mirror_event(
+            request,
+            action='netops.ipam.prefix.batch_network_type',
+            title=f"批量设置前缀网络类型 {payload.get('network_type') or ''}",
+            summary=f"更新 {payload.get('updated') or 0} 个前缀",
+            resource_type='prefix',
+            resource_id='batch',
+            metadata={
+                'network_type': payload.get('network_type'),
+                'updated': payload.get('updated'),
+                'ids': payload.get('ids') or [],
+            },
+        )
+        return Response(payload)
 
     @action(detail=True, methods=['get', 'post'])
     def addresses(self, request, pk=None):
