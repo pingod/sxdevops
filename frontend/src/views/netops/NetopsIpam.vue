@@ -441,6 +441,97 @@
       </el-tabs>
     </div>
 
+    <div class="workbench-card release-content-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
+          <span class="toolbar-title">事件增量刷新</span>
+          <span class="toolbar-desc">syslog / SNMP Trap 事件按设备触发定向失效与增量刷新；同一设备同类事件在去抖窗口内只生效一次。</span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-button :loading="loading.events" @click="loadEvents"><el-icon><RefreshRight /></el-icon>刷新</el-button>
+        </div>
+      </div>
+
+      <div class="netops-hint-strip">
+        <span class="netops-hint-dot"></span>
+        配置变更会失效前缀索引并排队接口刷新；链路变化、LLDP 变化与设备重启会排队拓扑刷新。此处用于人工补投或联调，设备需在当前账号资源范围内。
+      </div>
+
+      <div v-if="canManage" class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+        <div class="workbench-toolbar-left">
+          <el-select v-model="eventForm.event_type" style="width: 170px">
+            <el-option label="自动识别" value="auto" />
+            <el-option label="配置变更" value="config_change" />
+            <el-option label="链路状态变化" value="link_state_change" />
+            <el-option label="LLDP 邻居变化" value="lldp_change" />
+            <el-option label="设备重启" value="device_reboot" />
+          </el-select>
+          <el-select
+            v-model="eventForm.device_id"
+            filterable
+            remote
+            reserve-keyword
+            clearable
+            :remote-method="searchEventDevices"
+            :loading="eventDeviceLoading"
+            placeholder="搜索主机名 / IP 选择设备"
+            style="width: 260px"
+          >
+            <el-option
+              v-for="device in eventDevices"
+              :key="device.id"
+              :label="`${device.hostname || device.id}（${device.ip_address || '-'}）`"
+              :value="device.id"
+            />
+          </el-select>
+          <el-input v-model="eventForm.raw_message" clearable placeholder="原始日志（自动识别时必填）" style="width: 300px" />
+          <el-input-number v-model="eventForm.debounce_seconds" :min="0" :max="300" :step="5" controls-position="right" style="width: 130px" />
+          <span class="netops-device-sub">秒</span>
+          <el-button type="primary" :loading="eventSubmitting" @click="submitEvent">注入事件</el-button>
+        </div>
+      </div>
+
+      <div v-if="eventResult" class="event-result-strip" :class="{ 'event-result-strip--muted': !eventResult.accepted || eventResult.debounced }">
+        <el-tag size="small" :type="eventResult.accepted && !eventResult.debounced ? 'success' : 'info'">
+          {{ eventResult.accepted ? (eventResult.debounced ? '去抖跳过' : '已生效') : '未生效' }}
+        </el-tag>
+        <span>{{ eventResult.event_type_label || '-' }}</span>
+        <span v-if="eventResult.device?.hostname" class="netops-device-sub">{{ eventResult.device.hostname }}</span>
+        <span v-if="eventResult.action_labels?.length" class="netops-device-sub">{{ eventResult.action_labels.join('、') }}</span>
+        <span v-else-if="eventResult.reason" class="netops-device-sub">{{ eventResult.reason }}</span>
+      </div>
+
+      <el-table v-loading="loading.events" :data="eventData.items" size="small" stripe max-height="320">
+        <el-table-column prop="created_at" label="时间" width="180" />
+        <el-table-column label="设备" min-width="180">
+          <template #default="{ row }">
+            <div class="netops-device-cell">
+              <span class="netops-device-name">{{ row.device_name || row.device_id || '-' }}</span>
+              <span class="netops-device-sub">{{ row.device_id }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column prop="event_type_label" label="事件类型" width="140" />
+        <el-table-column label="触发动作" min-width="280">
+          <template #default="{ row }">{{ (row.action_labels || []).join('、') || '-' }}</template>
+        </el-table-column>
+        <el-table-column prop="actor" label="操作人" width="140" />
+        <template #empty><el-empty description="暂无事件触发记录" :image-size="60" /></template>
+      </el-table>
+
+      <div class="netops-pagination">
+        <el-pagination
+          v-model:current-page="eventFilters.page"
+          v-model:page-size="eventFilters.page_size"
+          :total="eventData.total"
+          :page-sizes="[10, 20, 50, 100]"
+          layout="total, sizes, prev, pager, next"
+          @current-change="loadEvents"
+          @size-change="onEventSizeChange"
+        />
+      </div>
+    </div>
+
     <el-dialog v-model="nativeDialogs.vlanGroup.visible" title="新建 VLAN 分组" width="520px">
       <el-form label-width="100px">
         <el-form-item label="名称"><el-input v-model="nativeDialogs.vlanGroup.form.name" maxlength="120" /></el-form-item>
@@ -998,11 +1089,14 @@ import {
   generateInterfacePrefixes,
   getSubnetGatewayCandidates,
   getVrfRouteTargets,
+  ingestIpamEvent,
   listCmdbSites,
   listCmdbVrfs,
   listDhcpLeases,
+  listDevices,
   listInterfacePrefixCandidates,
   listIpamAddressSpaces,
+  listIpamEvents,
   listIpamAggregates,
   listIpamAsns,
   listIpamPools,
@@ -1055,7 +1149,7 @@ const classificationOptions = [
   { value: 'stale', label: '已失效' },
 ]
 
-const loading = reactive({ subnets: false, pools: false, leases: false, conflicts: false, native: false })
+const loading = reactive({ subnets: false, pools: false, leases: false, conflicts: false, native: false, events: false })
 const subnets = ref([])
 const subnetTotal = ref(0)
 const spaces = ref([])
@@ -1168,6 +1262,19 @@ const vrfTargetForm = reactive({
   export_target_ids: [],
   saving: false,
 })
+const eventFilters = reactive({ page: 1, page_size: 20 })
+const eventData = reactive({ items: [], total: 0 })
+const eventForm = reactive({
+  event_type: 'auto',
+  device_id: '',
+  raw_message: '',
+  debounce_seconds: 30,
+})
+const eventDevices = ref([])
+const eventDeviceLoading = ref(false)
+const eventSubmitting = ref(false)
+const eventResult = ref(null)
+
 const nativeDialogs = reactive({
   vlanGroup: { visible: false, saving: false, form: {} },
   routeTarget: { visible: false, saving: false, form: {} },
@@ -2239,15 +2346,121 @@ async function removeAddress(row) {
   }
 }
 
+async function searchEventDevices(keyword = '') {
+  eventDeviceLoading.value = true
+  try {
+    const data = await listDevices({ search: keyword, page_size: 50 })
+    eventDevices.value = data?.items || []
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载设备列表失败'))
+  } finally {
+    eventDeviceLoading.value = false
+  }
+}
+
+async function loadEvents() {
+  loading.events = true
+  try {
+    const params = { page: eventFilters.page, page_size: eventFilters.page_size }
+    if (eventForm.device_id) params.device_id = eventForm.device_id
+    eventData.items = []
+    eventData.total = 0
+    const data = await listIpamEvents(params)
+    eventData.items = data?.items || []
+    eventData.total = data?.total || 0
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载事件触发记录失败'))
+  } finally {
+    loading.events = false
+  }
+}
+
+function onEventSizeChange() {
+  eventFilters.page = 1
+  loadEvents()
+}
+
+async function submitEvent() {
+  if (!eventForm.device_id) {
+    ElMessage.warning('请先选择设备')
+    return
+  }
+  if (eventForm.event_type === 'auto' && !eventForm.raw_message.trim()) {
+    ElMessage.warning('自动识别事件类型时必须填写原始日志')
+    return
+  }
+  eventSubmitting.value = true
+  try {
+    const payload = {
+      device_id: eventForm.device_id,
+      debounce_seconds: eventForm.debounce_seconds,
+    }
+    if (eventForm.event_type !== 'auto') payload.event_type = eventForm.event_type
+    if (eventForm.raw_message.trim()) payload.raw_message = eventForm.raw_message.trim()
+    const result = await ingestIpamEvent(payload)
+    eventResult.value = result
+    if (!result?.accepted) {
+      ElMessage.warning(result?.reason || '事件未生效')
+    } else if (result.debounced) {
+      ElMessage.info('去抖窗口内，本次事件已跳过')
+    } else {
+      ElMessage.success('事件已生效并触发增量刷新')
+    }
+    eventFilters.page = 1
+    await loadEvents()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '注入事件失败'))
+  } finally {
+    eventSubmitting.value = false
+  }
+}
+
 onMounted(async () => {
   await Promise.all([
     loadOptions(), loadSubnets(), loadClassification(), loadPools(), loadPoolPrefixes(),
-    loadVlanGroups(),
+    loadVlanGroups(), loadEvents(),
   ])
 })
 </script>
 
 <style scoped>
+.netops-hint-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.netops-hint-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--el-color-primary);
+}
+
+.event-result-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  border-radius: 6px;
+  background: var(--el-color-success-light-9);
+  font-size: 12px;
+}
+
+.event-result-strip--muted {
+  background: var(--el-fill-color-lighter);
+}
+
 .classification-strip {
   display: flex;
   flex-wrap: wrap;

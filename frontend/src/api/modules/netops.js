@@ -537,6 +537,8 @@ export const deleteIpamPool = (id, expectedRevision) => request.delete(
   { params: { expected_revision: expectedRevision } },
 )
 export const detectIpamConflicts = () => request.get('/netops/ipam-pools/conflicts/')
+export const ingestIpamEvent = (data) => request.post('/netops/ipam/events/ingest/', data)
+export const listIpamEvents = (params = {}) => request.get('/netops/ipam/events/', { params })
 export const listDhcpLeases = (params = {}) => request.get('/netops/ipam-leases/', { params })
 export const createDhcpLease = (data) => request.post('/netops/ipam-leases/', data)
 export const updateDhcpLease = (id, data) => request.put(`/netops/ipam-leases/${id}/`, data)
