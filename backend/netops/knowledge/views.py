@@ -12,6 +12,7 @@ from . import (
     ai_config,
     assistant,
     catalog,
+    catalog_versions,
     collections,
     diagnostics,
     services,
@@ -266,6 +267,10 @@ class KnowledgeCatalogViewSet(NetopsServiceViewSet):
         'list': 'netops.knowledge.view',
         'aliases': 'netops.knowledge.view',
         'resolve': 'netops.knowledge.view',
+        'versions': 'netops.knowledge.view',
+        'version_preview': 'netops.knowledge.view',
+        'version_import': 'netops.knowledge.manage',
+        'version_rollback': 'netops.knowledge.manage',
         'create': 'netops.knowledge.manage',
         'update': 'netops.knowledge.manage',
         'partial_update': 'netops.knowledge.manage',
@@ -333,6 +338,66 @@ class KnowledgeCatalogViewSet(NetopsServiceViewSet):
         return Response(
             _run(catalog.resolve_alias, request.query_params, self.netops_user())
         )
+
+    def _version_writer(self, request):
+        def writer(operation, details):
+            details = details if isinstance(details, dict) else {}
+            event = mirror_event(
+                request=request,
+                action=f'knowledge.catalog.version.{operation}',
+                title=f'目录版本 {operation} {details.get("after_version_id") or ""}'.strip(),
+                summary=(
+                    f'{details.get("before_version_id") or "-"} → '
+                    f'{details.get("after_version_id") or "-"}'
+                ),
+                resource_type='netops_knowledge_catalog_version',
+                resource_id=str(details.get('after_version_id') or ''),
+                metadata={
+                    'total_changes': details.get('total_changes'),
+                    'persistence_status': details.get('persistence_status'),
+                },
+            )
+            return str(getattr(event, 'id', '') or '')
+
+        return writer
+
+    @action(detail=False, methods=['get'], url_path='versions')
+    def versions(self, request):
+        return Response(_run(catalog_versions.list_versions, self.netops_user()))
+
+    @action(detail=False, methods=['post'], url_path='versions/preview')
+    def version_preview(self, request):
+        return Response(
+            _run(
+                catalog_versions.preview_version,
+                request.data or {},
+                self.netops_user(),
+            )
+        )
+
+    @action(detail=False, methods=['post'], url_path='versions/import')
+    def version_import(self, request):
+        payload = _run(
+            catalog_versions.import_version,
+            request.data or {},
+            self.netops_user(),
+            audit_writer=self._version_writer(request),
+        )
+        return Response(payload, status=201)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'versions/(?P<version_id>[^/]+)/rollback',
+    )
+    def version_rollback(self, request, version_id=None):
+        payload = _run(
+            catalog_versions.rollback_version,
+            version_id,
+            request.data or {},
+            self.netops_user(),
+            audit_writer=self._version_writer(request),
+        )
+        return Response(payload)
 
 
 class KnowledgeCollectionViewSet(NetopsServiceViewSet):

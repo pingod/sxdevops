@@ -434,6 +434,105 @@
               </template>
             </el-table-column>
           </el-table>
+
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar" style="margin-top: 18px">
+            <div class="workbench-toolbar-left">
+              <span class="netops-device-name">目录版本</span>
+              <el-button :loading="loading.catalogVersions" @click="loadCatalogVersions">刷新</el-button>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button v-if="canManage" type="primary" plain @click="openVersionPreviewDialog">预览导入</el-button>
+            </div>
+          </div>
+
+          <el-alert
+            v-if="catalogVersions.persistence_notice"
+            type="warning"
+            :closable="false"
+            show-icon
+            class="netops-ai-alert"
+            :title="catalogVersions.persistence_notice"
+          >
+            <span class="netops-device-sub">
+              当前版本 {{ catalogVersions.activeVersionId || '-' }}；导入与回滚都会切换租户的生效目录。
+            </span>
+          </el-alert>
+
+          <el-table v-loading="loading.catalogVersions" :data="catalogVersions.items" stripe empty-text="暂无目录版本">
+            <el-table-column label="版本" min-width="220">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.version }}</span>
+                  <span class="netops-device-sub">{{ row.version_id }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="型号 / 别名" width="130">
+              <template #default="{ row }">{{ row.model_count }} / {{ row.alias_count }}</template>
+            </el-table-column>
+            <el-table-column label="来源" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.is_seed ? 'info' : 'success'">{{ row.is_seed ? '种子' : '导入' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.active ? 'success' : 'info'">{{ row.active ? '当前' : '历史' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="创建时间" min-width="160">
+              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+            </el-table-column>
+            <el-table-column v-if="canManage" label="操作" width="110" fixed="right">
+              <template #default="{ row }">
+                <el-button
+                  v-if="!row.active"
+                  link type="primary" size="small"
+                  @click="rollbackCatalogVersion(row)"
+                >回滚</el-button>
+                <span v-else class="netops-device-sub">生效中</span>
+              </template>
+            </el-table-column>
+          </el-table>
+
+          <el-dialog v-model="catalogVersionDialog.visible" title="预览目录版本导入" width="720px">
+            <el-form label-width="90px">
+              <el-form-item label="版本标签">
+                <el-input v-model="catalogVersionDialog.version" maxlength="64" placeholder="1–64 位字母、数字、点、下划线或连字符" />
+              </el-form-item>
+              <el-form-item label="版本包">
+                <el-input
+                  v-model="catalogVersionDialog.bundle"
+                  type="textarea" :rows="10"
+                  placeholder='JSON：{"version":"...","models":[...],"aliases":[...]}'
+                />
+              </el-form-item>
+            </el-form>
+            <el-alert
+              v-if="catalogVersionDialog.result"
+              :type="catalogVersionDialog.result.valid ? 'success' : 'error'"
+              :closable="false"
+              show-icon
+              :title="catalogVersionDialog.result.valid
+                ? `校验通过，变更 ${catalogVersionDialog.result.diff.total_changes} 项`
+                : '版本包校验未通过'"
+            >
+              <div v-for="item in catalogVersionDialog.result.validation.errors" :key="item.code">
+                {{ item.message }}
+              </div>
+            </el-alert>
+            <template #footer>
+              <el-button @click="catalogVersionDialog.visible = false">取消</el-button>
+              <el-button :loading="catalogVersionDialog.previewing" @click="previewCatalogVersion">校验</el-button>
+              <el-button
+                v-if="canManage"
+                type="primary"
+                :disabled="!catalogVersionDialog.result?.can_import"
+                :loading="catalogVersionDialog.importing"
+                @click="importCatalogVersion"
+              >导入</el-button>
+            </template>
+          </el-dialog>
         </el-tab-pane>
       <el-tab-pane v-if="canManage" label="智能问答" name="assistant">
           <el-alert
@@ -1556,6 +1655,10 @@ import {
   enableKnowledgeSource,
   getKnowledgeCatalog,
   getKnowledgeCollectionBoundary,
+  listKnowledgeCatalogVersions,
+  previewKnowledgeCatalogVersion,
+  importKnowledgeCatalogVersion,
+  rollbackKnowledgeCatalogVersion,
   listKnowledgeCollections,
   createKnowledgeCollection,
   updateKnowledgeCollection,
@@ -1630,6 +1733,7 @@ const loading = reactive({
   sources: false,
   catalog: false,
   collections: false,
+  catalogVersions: false,
   alias: false,
   conversations: false,
   messages: false,
@@ -1666,6 +1770,12 @@ const catalogSearch = ref('')
 const catalogStatus = ref('all')
 const collections = reactive({ items: [], total: 0 })
 const collectionStatus = ref('all')
+const catalogVersions = reactive({
+  items: [], activeVersionId: '', persistence_notice: '', rollback_supported: false,
+})
+const catalogVersionDialog = reactive({
+  visible: false, version: '', bundle: '', previewing: false, importing: false, result: null,
+})
 const collectionBoundary = reactive({ persistence_notice: '', persistence_status: '' })
 const collectionDialog = reactive({
   visible: false, saving: false, id: '', code: '', name: '', description: '',
@@ -2024,6 +2134,99 @@ async function loadCollections() {
     collections.total = 0
   } finally {
     loading.collections = false
+  }
+}
+
+async function loadCatalogVersions() {
+  loading.catalogVersions = true
+  try {
+    const data = await listKnowledgeCatalogVersions()
+    catalogVersions.items = Array.isArray(data?.versions) ? data.versions : []
+    catalogVersions.activeVersionId = data?.active_version_id || ''
+    catalogVersions.persistence_notice = data?.persistence_notice || ''
+    catalogVersions.rollback_supported = Boolean(data?.rollback_supported)
+  } catch (error) {
+    catalogVersions.items = []
+  } finally {
+    loading.catalogVersions = false
+  }
+}
+
+function openVersionPreviewDialog() {
+  Object.assign(catalogVersionDialog, {
+    visible: true, version: '', bundle: '', previewing: false, importing: false, result: null,
+  })
+}
+
+function parseVersionBundle() {
+  const text = catalogVersionDialog.bundle.trim()
+  if (!text) {
+    ElMessage.warning('请填写版本包 JSON')
+    return null
+  }
+  try {
+    const parsed = JSON.parse(text)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      ElMessage.warning('版本包必须是 JSON 对象')
+      return null
+    }
+    return parsed
+  } catch (error) {
+    ElMessage.warning('版本包不是合法 JSON')
+    return null
+  }
+}
+
+async function previewCatalogVersion() {
+  const bundle = parseVersionBundle()
+  if (!bundle) return
+  const version = catalogVersionDialog.version.trim()
+  if (version) bundle.version = version
+  catalogVersionDialog.previewing = true
+  try {
+    catalogVersionDialog.result = await previewKnowledgeCatalogVersion(bundle)
+  } catch (error) {
+    catalogVersionDialog.result = null
+  } finally {
+    catalogVersionDialog.previewing = false
+  }
+}
+
+async function importCatalogVersion() {
+  const bundle = parseVersionBundle()
+  if (!bundle) return
+  const version = catalogVersionDialog.version.trim()
+  if (version) bundle.version = version
+  bundle.confirm = true
+  bundle.expected_active_version_id = catalogVersions.activeVersionId
+  catalogVersionDialog.importing = true
+  try {
+    await importKnowledgeCatalogVersion(bundle)
+    ElMessage.success('目录版本已导入')
+    catalogVersionDialog.visible = false
+    await Promise.all([loadCatalogVersions(), loadCatalog()])
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    catalogVersionDialog.importing = false
+  }
+}
+
+async function rollbackCatalogVersion(row) {
+  try {
+    await ElMessageBox.confirm(`确认回滚到目录版本「${row.version}」？`, '回滚确认', { type: 'warning' })
+  } catch (error) {
+    return
+  }
+  try {
+    await rollbackKnowledgeCatalogVersion(row.version_id, {
+      confirm: true,
+      expected_active_version_id: catalogVersions.activeVersionId,
+    })
+    ElMessage.success('目录版本已回滚')
+    await Promise.all([loadCatalogVersions(), loadCatalog()])
+  } catch (error) {
+    // 错误提示由请求层统一处理
   }
 }
 
@@ -3054,6 +3257,7 @@ function onTabChange() {
   if (activeTab.value === 'catalog') {
     if (!catalog.items.length) loadCatalog()
     if (!collections.items.length) loadCollections()
+    if (!catalogVersions.items.length) loadCatalogVersions()
   }
   if (activeTab.value === 'assistant') {
     if (!conversations.items.length) loadConversations()
