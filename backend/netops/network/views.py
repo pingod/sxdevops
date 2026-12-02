@@ -22,6 +22,7 @@ from . import endpoint_history_ops
 from . import fhrp_ops
 from . import ipam_native_ops
 from . import ipam_pool_lease_ops
+from . import ipam_prefix_ops
 from . import ipam_utilization_ops
 from . import locator_ops_service
 from . import mac_locate_ops
@@ -1973,6 +1974,10 @@ class SubnetViewSet(NetopsServiceViewSet):
         'analytics': 'netops.ipam.view',
         'summary': 'netops.ipam.view',
         'batch_network_type': 'netops.ipam.manage',
+        'next_available_ip': 'netops.ipam.view',
+        'next_available_prefix': 'netops.ipam.view',
+        'delete_preview': 'netops.ipam.view',
+        'scope_integrity': 'netops.ipam.view',
     }
 
     def get_permissions(self):
@@ -2054,6 +2059,43 @@ class SubnetViewSet(NetopsServiceViewSet):
             'ipam_service', 'ipam_summary', allowed_prefix_ids=visible_ids,
         )
         return Response(ipam_utilization_ops.project_summary(payload))
+
+    @action(detail=True, methods=['get'], url_path='next-available-ip')
+    def next_available_ip(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = _run(
+                ipam_prefix_ops.load_next_available_ip, conn,
+                self.netops_user(), pk,
+                pool_id=_query(request, 'pool_id'),
+            )
+        return Response(payload)
+
+    @action(detail=True, methods=['get'], url_path='next-available-prefix')
+    def next_available_prefix(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = _run(
+                ipam_prefix_ops.load_next_available_prefix, conn,
+                self.netops_user(), pk,
+                _query(request, 'prefix_len'),
+            )
+        return Response(payload)
+
+    @action(detail=True, methods=['get'], url_path='delete-preview')
+    def delete_preview(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = _run(
+                ipam_prefix_ops.load_delete_preview, conn,
+                self.netops_user(), pk,
+            )
+        return Response(payload)
+
+    @action(detail=False, methods=['get'], url_path='scope-integrity')
+    def scope_integrity(self, request):
+        with engine_connection() as conn:
+            payload = _run(
+                ipam_prefix_ops.load_scope_integrity, conn, self.netops_user(),
+            )
+        return Response(payload)
 
     @action(detail=False, methods=['post'], url_path='batch-network-type')
     def batch_network_type(self, request):

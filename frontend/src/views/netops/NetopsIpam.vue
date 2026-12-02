@@ -238,6 +238,96 @@
     <div class="workbench-card release-content-card">
       <div class="section-toolbar">
         <div class="toolbar-head">
+          <span class="toolbar-title">范围完整性</span>
+          <span class="toolbar-desc">审计地址、地址池与 VIP 的地址空间归属，以及尚未归属地址空间的历史前缀与重复网段；只读检查，不自动修复。</span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-tag v-if="integrity.summary.healthy" type="success" size="small">未发现不一致</el-tag>
+          <el-tag v-else type="warning" size="small">存在待处理项</el-tag>
+          <el-button :loading="loading.integrity" @click="loadIntegrity">
+            <el-icon><RefreshRight /></el-icon>
+            重新审计
+          </el-button>
+        </div>
+      </div>
+
+      <div class="integrity-stats">
+        <div class="integrity-stat">
+          <span class="integrity-stat-label">地址空间不一致</span>
+          <span class="integrity-stat-value">{{ integrity.summary.prefix_ip_space_mismatch_count || 0 }}</span>
+        </div>
+        <div class="integrity-stat">
+          <span class="integrity-stat-label">地址池空间不一致</span>
+          <span class="integrity-stat-value">{{ integrity.summary.prefix_pool_space_mismatch_count || 0 }}</span>
+        </div>
+        <div class="integrity-stat">
+          <span class="integrity-stat-label">VIP 空间不一致</span>
+          <span class="integrity-stat-value">{{ integrity.summary.prefix_vip_space_mismatch_count || 0 }}</span>
+        </div>
+        <div class="integrity-stat">
+          <span class="integrity-stat-label">未归属历史前缀</span>
+          <span class="integrity-stat-value">{{ integrity.summary.unmapped_legacy_prefix_count || 0 }}</span>
+        </div>
+        <div class="integrity-stat">
+          <span class="integrity-stat-label">重复历史网段</span>
+          <span class="integrity-stat-value">{{ integrity.summary.duplicate_legacy_cidr_count || 0 }}</span>
+        </div>
+      </div>
+      <div v-if="integrity.scope_limited" class="netops-hint-strip">
+        <span class="netops-hint-dot"></span>
+        仅审计当前账号可见前缀；明细单类最多展示 200 条。
+      </div>
+
+      <el-tabs v-model="integrityTab">
+        <el-tab-pane label="地址不一致" name="ip">
+          <el-table :data="integrity.ip_mismatches" size="small" stripe max-height="260">
+            <el-table-column prop="address" label="地址" width="160" />
+            <el-table-column prop="prefix" label="前缀" min-width="160" />
+            <el-table-column prop="id" label="地址 ID" min-width="150" />
+            <template #empty><el-empty description="地址空间归属一致" :image-size="60" /></template>
+          </el-table>
+        </el-tab-pane>
+        <el-tab-pane label="地址池不一致" name="pool">
+          <el-table :data="integrity.pool_mismatches" size="small" stripe max-height="260">
+            <el-table-column prop="name" label="地址池" min-width="180" />
+            <el-table-column prop="prefix" label="前缀" min-width="160" />
+            <el-table-column prop="id" label="地址池 ID" min-width="150" />
+            <template #empty><el-empty description="地址池空间归属一致" :image-size="60" /></template>
+          </el-table>
+        </el-tab-pane>
+        <el-tab-pane label="VIP 不一致" name="vip">
+          <el-table :data="integrity.vip_mismatches" size="small" stripe max-height="260">
+            <el-table-column prop="address" label="VIP 地址" width="160" />
+            <el-table-column prop="prefix" label="前缀" min-width="160" />
+            <el-table-column prop="id" label="VIP ID" min-width="150" />
+            <template #empty><el-empty description="VIP 空间归属一致" :image-size="60" /></template>
+          </el-table>
+        </el-tab-pane>
+        <el-tab-pane label="未归属历史前缀" name="unmapped">
+          <el-table :data="integrity.unmapped_legacy_prefixes" size="small" stripe max-height="260">
+            <el-table-column prop="prefix" label="前缀" min-width="180" />
+            <el-table-column prop="name" label="名称" min-width="160" />
+            <el-table-column prop="status" label="状态" width="100" />
+            <el-table-column prop="id" label="前缀 ID" min-width="150" />
+            <template #empty><el-empty description="没有未归属地址空间的历史前缀" :image-size="60" /></template>
+          </el-table>
+        </el-tab-pane>
+        <el-tab-pane label="重复历史网段" name="duplicate">
+          <el-table :data="integrity.duplicate_legacy_cidrs" size="small" stripe max-height="260">
+            <el-table-column prop="prefix" label="重复网段" min-width="180" />
+            <el-table-column prop="count" label="次数" width="80" />
+            <el-table-column label="前缀 ID" min-width="240">
+              <template #default="{ row }">{{ (row.prefix_ids || []).join('、') || '-' }}</template>
+            </el-table-column>
+            <template #empty><el-empty description="没有重复的历史网段" :image-size="60" /></template>
+          </el-table>
+        </el-tab-pane>
+      </el-tabs>
+    </div>
+
+    <div class="workbench-card release-content-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
           <span class="toolbar-title">地址池与 DHCP 租约</span>
           <span class="toolbar-desc">地址池归属前缀并限定可分配范围；DHCP 租约只登记到 external_dhcp 类型地址池。</span>
         </div>
@@ -803,6 +893,8 @@
           </el-select>
           <el-button @click="loadAddresses">查询</el-button>
           <el-button @click="openGatewayDialog">网关候选</el-button>
+          <el-button @click="openAdviceDialog">可用建议</el-button>
+          <el-button @click="openDeletePreview">删除预检</el-button>
           <div class="netops-drawer-toolbar-spacer" />
           <el-button v-if="canManage" @click="openAllocateDialog">自动分配</el-button>
           <el-button v-if="canManage" type="primary" @click="openAddressDialog">登记地址</el-button>
@@ -927,6 +1019,73 @@
       <template #footer>
         <el-button @click="allocateDialog.visible = false">取消</el-button>
         <el-button type="primary" :loading="allocateDialog.saving" @click="allocateAddress">分配</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="adviceDialog.visible" title="可用地址与子前缀建议" width="560px">
+      <el-form label-width="110px">
+        <el-form-item label="地址池">
+          <el-select v-model="adviceDialog.poolId" clearable filterable placeholder="不限定地址池" style="width: 100%">
+            <el-option
+              v-for="item in prefixPools"
+              :key="item.id"
+              :label="`${item.name} · ${item.start_ip || '-'} — ${item.end_ip || '-'}`"
+              :value="item.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="子前缀长度">
+          <el-input-number v-model="adviceDialog.prefixLen" :min="1" :max="128" :step="1" controls-position="right" />
+        </el-form-item>
+      </el-form>
+      <div class="netops-drawer-toolbar">
+        <el-button :loading="adviceDialog.loading" @click="loadAddressAdvice">查询可用地址</el-button>
+        <el-button :loading="adviceDialog.loading" @click="loadPrefixAdvice">查询可用子前缀</el-button>
+      </div>
+      <el-descriptions v-if="adviceDialog.ipResult" :column="1" border size="small" class="netops-space-table">
+        <el-descriptions-item label="下一个可用地址">{{ adviceDialog.ipResult.next_available_ip || '无可用地址' }}</el-descriptions-item>
+        <el-descriptions-item label="待复核发现">{{ adviceDialog.ipResult.pending_discovery_count || 0 }} 条</el-descriptions-item>
+      </el-descriptions>
+      <el-descriptions v-if="adviceDialog.prefixResult" :column="1" border size="small" class="netops-space-table">
+        <el-descriptions-item label="可用子前缀">{{ adviceDialog.prefixResult.next_available_prefix || '无可用子前缀' }}</el-descriptions-item>
+        <el-descriptions-item label="父前缀">{{ adviceDialog.prefixResult.parent_prefix }} · /{{ adviceDialog.prefixResult.prefix_len }}</el-descriptions-item>
+        <el-descriptions-item v-if="adviceDialog.prefixResult.reason" label="说明">{{ adviceDialog.prefixResult.reason }}</el-descriptions-item>
+      </el-descriptions>
+      <template #footer>
+        <el-button @click="adviceDialog.visible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="deletePreviewDialog.visible" title="删除预检" width="560px">
+      <div v-loading="deletePreviewDialog.loading">
+        <el-alert
+          v-if="deletePreviewDialog.result"
+          :title="deletePreviewDialog.result.can_delete ? '该前缀可以删除' : '该前缀仍被引用，暂不可删除'"
+          :type="deletePreviewDialog.result.can_delete ? 'success' : 'warning'"
+          :closable="false"
+          show-icon
+        />
+        <el-descriptions v-if="deletePreviewDialog.result" :column="2" border size="small" class="netops-space-table">
+          <el-descriptions-item label="前缀">{{ deletePreviewDialog.result.prefix }}</el-descriptions-item>
+          <el-descriptions-item label="修订号">{{ deletePreviewDialog.result.revision }}</el-descriptions-item>
+          <el-descriptions-item label="在用地址">{{ deletePreviewDialog.result.active_ip_count }}</el-descriptions-item>
+          <el-descriptions-item label="已释放地址">{{ deletePreviewDialog.result.released_ip_count }}</el-descriptions-item>
+          <el-descriptions-item label="地址池">{{ deletePreviewDialog.result.pool_count }}</el-descriptions-item>
+          <el-descriptions-item label="VIP">{{ deletePreviewDialog.result.vip_count }}</el-descriptions-item>
+          <el-descriptions-item label="DHCP 租约">{{ deletePreviewDialog.result.lease_count }}</el-descriptions-item>
+          <el-descriptions-item label="子前缀">{{ deletePreviewDialog.result.child_prefix_count }}</el-descriptions-item>
+        </el-descriptions>
+        <ul v-if="deletePreviewDialog.result?.blockers?.length" class="integrity-blockers">
+          <li v-for="item in deletePreviewDialog.result.blockers" :key="item">{{ item }}</li>
+        </ul>
+      </div>
+      <template #footer>
+        <el-button @click="deletePreviewDialog.visible = false">关闭</el-button>
+        <el-button
+          v-if="canManage && deletePreviewDialog.result?.can_delete"
+          type="danger"
+          @click="deleteAfterPreview"
+        >继续删除</el-button>
       </template>
     </el-dialog>
 
@@ -1193,7 +1352,11 @@ import {
   deleteIpamAddress,
   detectIpamConflicts,
   generateInterfacePrefixes,
+  getIpamScopeIntegrity,
+  getSubnetDeletePreview,
   getSubnetGatewayCandidates,
+  getSubnetNextAvailableIp,
+  getSubnetNextAvailablePrefix,
   getVrfRouteTargets,
   ingestIpamEvent,
   listCmdbSites,
@@ -1255,7 +1418,7 @@ const classificationOptions = [
   { value: 'stale', label: '已失效' },
 ]
 
-const loading = reactive({ subnets: false, pools: false, leases: false, conflicts: false, native: false, events: false, utilization: false })
+const loading = reactive({ subnets: false, pools: false, leases: false, conflicts: false, native: false, events: false, utilization: false, integrity: false })
 const subnets = ref([])
 const utilizationScope = ref('all')
 const summary = ref({})
@@ -1293,6 +1456,43 @@ const subnetDrawer = reactive({
   addresses: [],
   addressTotal: 0,
 })
+
+const prefixPools = computed(() => pools.value.filter(
+  (row) => row.prefix_id === subnetDrawer.subnet?.id && row.status === 'active',
+))
+const adviceDialog = reactive({
+  visible: false,
+  loading: false,
+  poolId: '',
+  prefixLen: 25,
+  ipResult: null,
+  prefixResult: null,
+})
+const deletePreviewDialog = reactive({
+  visible: false,
+  loading: false,
+  row: null,
+  result: null,
+})
+const integrityTab = ref('ip')
+const emptyIntegrity = () => ({
+  summary: {
+    prefix_ip_space_mismatch_count: 0,
+    prefix_pool_space_mismatch_count: 0,
+    prefix_vip_space_mismatch_count: 0,
+    unmapped_legacy_prefix_count: 0,
+    duplicate_legacy_cidr_count: 0,
+    healthy: false,
+  },
+  ip_mismatches: [],
+  pool_mismatches: [],
+  vip_mismatches: [],
+  unmapped_legacy_prefixes: [],
+  duplicate_legacy_cidrs: [],
+  truncated: {},
+  scope_limited: false,
+})
+const integrity = reactive(emptyIntegrity())
 
 const spaceDialog = reactive({ visible: false, saving: false, form: {} })
 const subnetDialog = reactive({ visible: false, id: '', saving: false, form: {} })
@@ -2367,6 +2567,90 @@ function resetSpaceForm() {
   spaceDialog.form = { name: '', kind: 'global', vrf_id: '' }
 }
 
+function openAdviceDialog() {
+  if (!subnetDrawer.subnet) return
+  adviceDialog.poolId = ''
+  adviceDialog.ipResult = null
+  adviceDialog.prefixResult = null
+  const prefixLen = Number(String(subnetDrawer.subnet.prefix || '').split('/')[1] || 24)
+  adviceDialog.prefixLen = Math.min(128, prefixLen + 1)
+  adviceDialog.visible = true
+}
+
+async function loadAddressAdvice() {
+  if (!subnetDrawer.subnet) return
+  adviceDialog.loading = true
+  try {
+    const params = {}
+    if (adviceDialog.poolId) params.pool_id = adviceDialog.poolId
+    adviceDialog.ipResult = await getSubnetNextAvailableIp(subnetDrawer.subnet.id, params)
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '查询可用地址失败'))
+  } finally {
+    adviceDialog.loading = false
+  }
+}
+
+async function loadPrefixAdvice() {
+  if (!subnetDrawer.subnet) return
+  adviceDialog.loading = true
+  try {
+    adviceDialog.prefixResult = await getSubnetNextAvailablePrefix(subnetDrawer.subnet.id, {
+      prefix_len: adviceDialog.prefixLen,
+    })
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '查询可用子前缀失败'))
+  } finally {
+    adviceDialog.loading = false
+  }
+}
+
+async function openDeletePreview() {
+  if (!subnetDrawer.subnet) return
+  deletePreviewDialog.row = subnetDrawer.subnet
+  deletePreviewDialog.result = null
+  deletePreviewDialog.visible = true
+  deletePreviewDialog.loading = true
+  try {
+    deletePreviewDialog.result = await getSubnetDeletePreview(subnetDrawer.subnet.id)
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '删除预检失败'))
+  } finally {
+    deletePreviewDialog.loading = false
+  }
+}
+
+async function deleteAfterPreview() {
+  const row = deletePreviewDialog.row
+  if (!row) return
+  try {
+    await ElMessageBox.confirm(`确认删除前缀「${row.prefix}」？`, '删除前缀', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteIpamSubnet(row.id)
+    ElMessage.success('前缀已删除')
+    deletePreviewDialog.visible = false
+    subnetDrawer.visible = false
+    await loadSubnets()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '删除前缀失败'))
+  }
+}
+
+async function loadIntegrity() {
+  loading.integrity = true
+  try {
+    const data = await getIpamScopeIntegrity()
+    Object.assign(integrity, emptyIntegrity(), data || {})
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载范围完整性失败'))
+  } finally {
+    loading.integrity = false
+  }
+}
+
 function openSpaceDialog() {
   resetSpaceForm()
   spaceDialog.visible = true
@@ -2595,7 +2879,7 @@ onMounted(async () => {
   window.addEventListener('resize', resizeUtilizationTrend)
   await Promise.all([
     loadOptions(), loadSubnets(), loadClassification(), loadPools(), loadPoolPrefixes(),
-    loadVlanGroups(), loadEvents(), loadUtilization(),
+    loadVlanGroups(), loadEvents(), loadUtilization(), loadIntegrity(),
   ])
 })
 
@@ -2692,6 +2976,53 @@ onBeforeUnmount(() => {
 
 @media (max-width: 768px) {
   .utilization-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.integrity-stats {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+  padding: 4px 16px 12px;
+}
+
+.integrity-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--el-border-color-lighter);
+  background: var(--el-fill-color-blank);
+}
+
+.integrity-stat-label {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.integrity-stat-value {
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.integrity-blockers {
+  margin: 12px 0 0;
+  padding-left: 18px;
+  color: var(--el-color-warning);
+  font-size: 13px;
+  line-height: 1.8;
+}
+
+@media (max-width: 1200px) {
+  .integrity-stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 768px) {
+  .integrity-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
