@@ -3,6 +3,7 @@ from django.urls import path
 from rest_framework.routers import DefaultRouter
 
 from .asset_views import (
+    AssetSummaryView,
     ServerAssetDetailView,
     ServerAssetListView,
     ServerAssetOptionsView,
@@ -25,6 +26,11 @@ router.register('stack-members', StackMemberViewSet, basename='netops-stack-memb
 router.register('tags', TagViewSet, basename='netops-tag')
 
 urlpatterns = [
+    path(
+        'assets/summary/',
+        AssetSummaryView.as_view(),
+        name='netops-asset-summary',
+    ),
     path(
         'assets/servers/',
         ServerAssetListView.as_view(),

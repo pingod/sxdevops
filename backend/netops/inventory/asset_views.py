@@ -12,7 +12,7 @@ from rest_framework.response import Response
 from netops.core.db import engine_connection
 from netops.core.views import NetopsAPIView, translate_engine_exception
 
-from . import asset_ops
+from . import asset_ops, asset_summary
 
 PERMISSION = 'netops.device.view'
 
@@ -64,6 +64,24 @@ class ServerAssetDetailView(NetopsAPIView):
         if not item:
             raise NotFound('服务器资产不存在。')
         return Response(item)
+
+
+class AssetSummaryView(NetopsAPIView):
+    """物理资产概览：类型、状态、厂商、站点、部门、在线状态与严重度计数。"""
+
+    netops_module = 'inventory'
+    required_permissions = (PERMISSION,)
+
+    def get(self, request):
+        try:
+            soon_days = asset_summary.normalize_soon_days(
+                request.query_params.get('soon_days'),
+            )
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        with engine_connection() as conn:
+            payload = _run(asset_summary.build_summary, conn, soon_days)
+        return Response(payload)
 
 
 class ServerAssetOptionsView(NetopsAPIView):

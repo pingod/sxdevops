@@ -11,20 +11,20 @@
 
     <div class="audit-grid">
       <div class="audit-card audit-card--inline">
-        <div class="stat-value">{{ total }}</div>
+        <div class="stat-value">{{ summary.total || 0 }}</div>
         <div class="stat-label">资产总数</div>
       </div>
       <div class="audit-card audit-card--inline audit-card--success">
-        <div class="stat-value">{{ managedCount }}</div>
-        <div class="stat-label">已纳管</div>
-      </div>
-      <div class="audit-card audit-card--inline audit-card--warning">
-        <div class="stat-value">{{ siteCount }}</div>
-        <div class="stat-label">覆盖站点</div>
+        <div class="stat-value">{{ summary.by_type?.server || 0 }}</div>
+        <div class="stat-label">服务器</div>
       </div>
       <div class="audit-card audit-card--inline">
-        <div class="stat-value">{{ vendorCount }}</div>
-        <div class="stat-label">厂商数量</div>
+        <div class="stat-value">{{ summary.by_type?.network_device || 0 }}</div>
+        <div class="stat-label">网络设备</div>
+      </div>
+      <div class="audit-card audit-card--inline" :class="{ 'audit-card--danger': (summary.warranty_expiring_soon || 0) > 0 }">
+        <div class="stat-value">{{ summary.warranty_expiring_soon || 0 }}</div>
+        <div class="stat-label">保修临期（{{ summary.warranty_soon_days || 90 }} 天）</div>
       </div>
     </div>
 
@@ -36,11 +36,70 @@
     <div class="workbench-card release-content-card">
       <div class="section-toolbar">
         <div class="toolbar-head">
+          <span class="toolbar-title">资产概览</span>
+          <span class="toolbar-desc">按在线状态、严重度、厂商与站点聚合，数据来自物理资产台账。</span>
+        </div>
+      </div>
+
+      <div class="asset-summary-grid">
+        <div class="asset-summary-panel">
+          <div class="asset-summary-title">在线状态</div>
+          <div class="asset-summary-chips">
+            <span v-for="(count, key) in summary.by_online_status || {}" :key="`online-${key}`" class="asset-summary-chip">
+              <span class="asset-summary-chip-label">{{ onlineStatusLabel(key) }}</span>
+              <span class="asset-summary-chip-count">{{ count }}</span>
+            </span>
+            <span v-if="!Object.keys(summary.by_online_status || {}).length" class="asset-summary-empty">暂无数据</span>
+          </div>
+        </div>
+
+        <div class="asset-summary-panel">
+          <div class="asset-summary-title">严重度</div>
+          <div class="asset-summary-chips">
+            <span
+              v-for="key in severityKeys"
+              :key="`severity-${key}`"
+              class="asset-summary-chip"
+              :class="`asset-summary-chip--${key}`"
+            >
+              <span class="asset-summary-chip-label">{{ severityLabel(key) }}</span>
+              <span class="asset-summary-chip-count">{{ summary.by_severity?.[key] || 0 }}</span>
+            </span>
+          </div>
+        </div>
+
+        <div class="asset-summary-panel">
+          <div class="asset-summary-title">厂商分布</div>
+          <div class="asset-summary-list">
+            <div v-for="item in (summary.by_vendor || []).slice(0, 6)" :key="`vendor-${item.value}`" class="asset-summary-row">
+              <span class="asset-summary-row-label">{{ item.value }}</span>
+              <span class="asset-summary-row-count">{{ item.count }}</span>
+            </div>
+            <span v-if="!(summary.by_vendor || []).length" class="asset-summary-empty">暂无数据</span>
+          </div>
+        </div>
+
+        <div class="asset-summary-panel">
+          <div class="asset-summary-title">站点分布</div>
+          <div class="asset-summary-list">
+            <div v-for="item in (summary.by_site || []).slice(0, 6)" :key="`site-${item.value}`" class="asset-summary-row">
+              <span class="asset-summary-row-label">{{ item.value }}</span>
+              <span class="asset-summary-row-count">{{ item.count }}</span>
+            </div>
+            <span v-if="!(summary.by_site || []).length" class="asset-summary-empty">暂无数据</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="workbench-card release-content-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
           <span class="toolbar-title">服务器台账</span>
           <span class="toolbar-desc">按资产类型、站点、生命周期与关键词检索物理服务器。</span>
         </div>
         <div class="workbench-card-actions">
-          <el-button :loading="loading" @click="load">
+          <el-button :loading="loading" @click="refresh">
             <el-icon><RefreshRight /></el-icon>
             刷新
           </el-button>
@@ -292,6 +351,7 @@ import { Cpu, Plus, RefreshRight } from '@element-plus/icons-vue'
 import {
   createServerWebProfile,
   deleteServerWebProfile,
+  getAssetSummary,
   getServerAsset,
   getServerAssetOptions,
   listServerAssets,
@@ -310,6 +370,8 @@ const page = ref(1)
 const pageSize = ref(20)
 const options = ref({ asset_types: [], statuses: [], lifecycle_statuses: [], vendors: [], sites: [] })
 const filters = ref({ keyword: '', asset_type: 'server', site_id: '', lifecycle_status: '', vendor: '' })
+const summary = ref({})
+const severityKeys = ['critical', 'major', 'warning', 'healthy']
 
 const detailVisible = ref(false)
 const detail = ref(null)
@@ -334,9 +396,27 @@ const profileForm = reactive({
   admin_password_set: false,
 })
 
-const managedCount = computed(() => rows.value.filter((row) => row.is_managed).length)
-const siteCount = computed(() => new Set(rows.value.map((row) => row.site_id).filter(Boolean)).size)
-const vendorCount = computed(() => new Set(rows.value.map((row) => row.vendor).filter(Boolean)).size)
+const ONLINE_STATUS_LABELS = {
+  online: '在线',
+  offline: '离线',
+  pending: '待确认',
+  unknown: '未知',
+}
+
+const SEVERITY_LABELS = {
+  critical: '严重',
+  major: '重要',
+  warning: '预警',
+  healthy: '健康',
+}
+
+function onlineStatusLabel(key) {
+  return ONLINE_STATUS_LABELS[key] || key || '未知'
+}
+
+function severityLabel(key) {
+  return SEVERITY_LABELS[key] || key || '未知'
+}
 
 function errorText(error, fallback) {
   const detailText = error?.response?.data?.detail
@@ -391,6 +471,16 @@ async function loadOptions() {
   }
 }
 
+async function loadSummary() {
+  try {
+    const data = await getAssetSummary()
+    summary.value = data || {}
+  } catch (error) {
+    summary.value = {}
+    ElMessage.error(errorText(error, '加载资产概览失败'))
+  }
+}
+
 async function load() {
   loading.value = true
   try {
@@ -419,6 +509,12 @@ async function load() {
 function reload() {
   page.value = 1
   load()
+  loadSummary()
+}
+
+function refresh() {
+  load()
+  loadSummary()
 }
 
 function profileUrl(row) {
@@ -564,6 +660,7 @@ async function openDetail(row) {
 onMounted(() => {
   loadOptions()
   load()
+  loadSummary()
 })
 </script>
 
@@ -652,5 +749,112 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.asset-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  padding: 16px;
+}
+
+.asset-summary-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--el-border-color-lighter);
+  background: var(--el-fill-color-blank);
+}
+
+.asset-summary-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+.asset-summary-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.asset-summary-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--el-fill-color-light);
+  font-size: 12px;
+  color: var(--el-text-color-regular);
+}
+
+.asset-summary-chip--critical {
+  background: var(--el-color-danger-light-9);
+  color: var(--el-color-danger);
+}
+
+.asset-summary-chip--major {
+  background: var(--el-color-warning-light-9);
+  color: var(--el-color-warning);
+}
+
+.asset-summary-chip--warning {
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+}
+
+.asset-summary-chip--healthy {
+  background: var(--el-color-success-light-9);
+  color: var(--el-color-success);
+}
+
+.asset-summary-chip-count {
+  font-weight: 600;
+}
+
+.asset-summary-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.asset-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--el-text-color-regular);
+}
+
+.asset-summary-row-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.asset-summary-row-count {
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+.asset-summary-empty {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+@media (max-width: 1200px) {
+  .asset-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 768px) {
+  .asset-summary-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>
