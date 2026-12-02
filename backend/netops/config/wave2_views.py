@@ -21,6 +21,7 @@ from . import (
     template_render_ops,
     template_profile_ops,
     template_service,
+    template_test_ops,
     textfsm_service,
 )
 
@@ -429,6 +430,9 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
         'parameter_profile': 'netops.config.manage',
         'delete_parameter_profile': 'netops.config.manage',
         'template_statistics': 'netops.config.view',
+        'template_tests': 'netops.config.view',
+        'add_template_test': 'netops.config.manage',
+        'run_template_test': 'netops.config.manage',
         'push': 'netops.config.manage',
         'push_runs': 'netops.config.view',
         'versions': 'netops.config.view',
@@ -643,6 +647,47 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
                 template_profile_ops.template_statistics,
                 conn, pk, user, request.query_params, can_view_all=can_view_all,
             )
+        return Response(result)
+
+    @action(detail=True, methods=['get'], url_path='tests')
+    def template_tests(self, request, pk=None):
+        with engine_connection() as conn:
+            result = _run(template_test_ops.list_tests, conn, pk)
+        return Response(result)
+
+    @action(detail=True, methods=['post'], url_path='tests')
+    def add_template_test(self, request, pk=None):
+        user = self.netops_user()
+        with engine_connection() as conn:
+            result = _run(
+                template_test_ops.create_test,
+                conn, pk, request.data or {}, user, actor=request.user.username,
+            )
+        mirror_event(
+            request,
+            action='netops.config.template.test.create',
+            title=f"新增配置模板测试用例 {request.data.get('name', '')}",
+            resource_type='netops.config.template.test',
+            resource_id=result.get('id', ''),
+            resource_name=str(request.data.get('name') or ''),
+        )
+        return Response(result, status=status.HTTP_201_CREATED)
+
+    @action(
+        detail=True, methods=['post'],
+        url_path=r'tests/(?P<test_id>[^/.]+)/run',
+    )
+    def run_template_test(self, request, pk=None, test_id=None):
+        with engine_connection() as conn:
+            result = _run(template_test_ops.run_test, conn, pk, test_id)
+        mirror_event(
+            request,
+            action='netops.config.template.test.run',
+            title=f"运行配置模板测试用例 {result.get('name') or test_id}",
+            resource_type='netops.config.template.test',
+            resource_id=test_id or '',
+            metadata={'success': bool(result.get('success'))},
+        )
         return Response(result)
 
     @action(detail=True, methods=['post'])

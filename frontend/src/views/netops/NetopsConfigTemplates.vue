@@ -103,6 +103,7 @@
             <el-button v-if="canManage" link type="primary" size="small" @click="openRender(row)">渲染</el-button>
             <el-button link type="primary" size="small" @click="openPerDevice(row)">按设备渲染</el-button>
             <el-button link type="primary" size="small" @click="openRenderHistory(row)">渲染历史</el-button>
+            <el-button link type="primary" size="small" @click="openTests(row)">测试用例</el-button>
             <el-button
               v-if="canManage && row.status === 'published'"
               link
@@ -324,6 +325,77 @@
         <el-button @click="profileSaveVisible = false">取消</el-button>
         <el-button type="primary" :loading="profileSaving" @click="saveRenderProfile">保存</el-button>
       </template>
+    </el-dialog>
+
+    <el-dialog v-model="testsVisible" :title="`测试用例 · ${testsTemplate?.name || ''}`" width="880px" destroy-on-close>
+      <div class="netops-push-actions">
+        <el-button v-if="canManage" type="primary" @click="openTestForm">
+          <el-icon><Plus /></el-icon>
+          新增用例
+        </el-button>
+        <el-button :loading="testsLoading" @click="loadTests">
+          <el-icon><RefreshRight /></el-icon>
+          刷新
+        </el-button>
+        <span class="netops-form-hint">用例只保存参数与断言；运行只做渲染对比，不连接设备、不下发配置。</span>
+      </div>
+      <div v-if="testFormVisible" class="netops-test-form">
+        <el-form label-width="96px">
+          <el-form-item label="用例名称">
+            <el-input v-model="testForm.name" maxlength="80" placeholder="例如：VLAN 100 渲染" />
+          </el-form-item>
+          <el-form-item label="参数 JSON">
+            <el-input v-model="testForm.parameters" type="textarea" :rows="3" class="netops-code-input" placeholder='{"vlan_id": 100}' />
+          </el-form-item>
+          <el-form-item label="期望包含">
+            <el-input v-model="testForm.expected_contains" type="textarea" :rows="2" placeholder="每行一条，匹配渲染输出中的原文" />
+          </el-form-item>
+          <el-form-item label="不应包含">
+            <el-input v-model="testForm.expected_not_contains" type="textarea" :rows="2" placeholder="每行一条" />
+          </el-form-item>
+          <el-form-item label="期望风险">
+            <el-select v-model="testForm.expected_risk_level" style="width: 200px">
+              <el-option value="" label="不校验" />
+              <el-option v-for="item in RISK_LEVELS" :key="item" :value="item" :label="riskLabel(item)" />
+            </el-select>
+          </el-form-item>
+        </el-form>
+        <div class="netops-push-actions">
+          <el-button type="primary" :loading="testSaving" @click="saveTest">保存用例</el-button>
+          <el-button @click="testFormVisible = false">取消</el-button>
+        </div>
+      </div>
+      <el-table v-loading="testsLoading" :data="testItems" size="small" stripe max-height="360">
+        <el-table-column prop="name" label="用例" min-width="160" />
+        <el-table-column prop="template_version" label="版本" width="80" />
+        <el-table-column label="断言" width="120">
+          <template #default="{ row }">{{ (row.expected_contains || []).length + (row.expected_not_contains || []).length + (row.expected_risk_level ? 1 : 0) }} 条</template>
+        </el-table-column>
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="testStatusType(row.last_status)">{{ testStatusLabel(row.last_status) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="最近运行" width="160">
+          <template #default="{ row }">{{ row.last_run_at ? formatTime(row.last_run_at) : '-' }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="90">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" :loading="testRunningId === row.id" @click="runTest(row)">运行</el-button>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="暂无测试用例" :image-size="60" />
+        </template>
+      </el-table>
+      <el-alert
+        v-for="failure in testFailures"
+        :key="failure"
+        type="warning"
+        :closable="false"
+        :title="failure"
+        style="margin-top: 6px"
+      />
     </el-dialog>
 
     <el-dialog v-model="perDeviceVisible" :title="`按设备渲染 · ${perDeviceTemplate?.name || ''}`" width="980px" destroy-on-close>
@@ -754,9 +826,12 @@ import {
   createConfigTemplateVersion,
   deleteConfigTemplate,
   deleteConfigTemplateParameterProfile,
+  createConfigTemplateTest,
   getConfigTemplate,
   getConfigTemplateStatistics,
   listConfigTemplates,
+  listConfigTemplateTests,
+  runConfigTemplateTest,
   listConfigTemplateParameterProfiles,
   listConfigTemplatePushRuns,
   listConfigTemplateRenderHistory,
@@ -822,6 +897,16 @@ const perDeviceDevicesLoading = ref(false)
 const perDeviceResult = ref({})
 const perDeviceActive = ref(null)
 
+const testsVisible = ref(false)
+const testsLoading = ref(false)
+const testsTemplate = ref(null)
+const testItems = ref([])
+const testFormVisible = ref(false)
+const testSaving = ref(false)
+const testForm = ref(defaultTestForm())
+const testRunningId = ref('')
+const testFailures = ref([])
+
 const historyVisible = ref(false)
 const historyLoading = ref(false)
 const historyTemplate = ref(null)
@@ -862,6 +947,8 @@ const versionsTemplate = ref(null)
 const versions = ref([])
 
 const RISK_LABELS = { critical: '严重', high: '高', medium: '中', low: '低', none: '无' }
+const RISK_LEVELS = ['none', 'low', 'medium', 'high', 'critical']
+const TEST_STATUS_LABELS = { passed: '通过', failed: '失败', never: '未运行' }
 const STATUS_LABELS = {
   draft: '草稿',
   pending_review: '待审批',
@@ -898,6 +985,14 @@ function riskLabel(value) {
 
 function riskTagType(value) {
   return { critical: 'danger', high: 'danger', medium: 'warning', low: 'info', none: 'info' }[value] || 'info'
+}
+
+function testStatusLabel(value) {
+  return TEST_STATUS_LABELS[value] || value || '未运行'
+}
+
+function testStatusType(value) {
+  return { passed: 'success', failed: 'danger' }[value] || 'info'
 }
 
 function statusLabel(value) {
@@ -960,6 +1055,16 @@ function formatTime(value) {
 
 function defaultProfileForm() {
   return { name: '', description: '', scope: 'private', is_default: false }
+}
+
+function defaultTestForm() {
+  return {
+    name: '',
+    parameters: '{}',
+    expected_contains: '',
+    expected_not_contains: '',
+    expected_risk_level: '',
+  }
 }
 
 function defaultForm() {
@@ -1437,6 +1542,93 @@ function showPerDeviceOutput(row) {
   perDeviceActive.value = row
 }
 
+async function openTests(row) {
+  testsVisible.value = true
+  testsTemplate.value = row
+  testItems.value = []
+  testFailures.value = []
+  testFormVisible.value = false
+  await loadTests()
+}
+
+async function loadTests() {
+  if (!testsTemplate.value) return
+  testsLoading.value = true
+  try {
+    const data = await listConfigTemplateTests(testsTemplate.value.id)
+    testItems.value = data?.items || []
+  } finally {
+    testsLoading.value = false
+  }
+}
+
+function openTestForm() {
+  testForm.value = defaultTestForm()
+  testFormVisible.value = true
+}
+
+function splitPatterns(value) {
+  return String(value || '')
+    .split(/[\n;；]/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+}
+
+async function saveTest() {
+  if (!testsTemplate.value) return
+  if (!String(testForm.value.name || '').trim()) {
+    ElMessage.error('请输入用例名称')
+    return
+  }
+  let parameters = {}
+  const raw = String(testForm.value.parameters || '').trim()
+  if (raw) {
+    try {
+      parameters = JSON.parse(raw)
+    } catch (error) {
+      ElMessage.error('参数 JSON 格式不正确')
+      return
+    }
+    if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters)) {
+      ElMessage.error('参数必须是 JSON 对象')
+      return
+    }
+  }
+  testSaving.value = true
+  try {
+    await createConfigTemplateTest(testsTemplate.value.id, {
+      name: testForm.value.name,
+      parameters,
+      expected_contains: splitPatterns(testForm.value.expected_contains),
+      expected_not_contains: splitPatterns(testForm.value.expected_not_contains),
+      expected_risk_level: testForm.value.expected_risk_level,
+    })
+    testFormVisible.value = false
+    ElMessage.success('测试用例已保存')
+    await loadTests()
+  } finally {
+    testSaving.value = false
+  }
+}
+
+async function runTest(row) {
+  if (!testsTemplate.value) return
+  testRunningId.value = row.id
+  testFailures.value = []
+  try {
+    const result = await runConfigTemplateTest(testsTemplate.value.id, row.id)
+    testFailures.value = result?.failures || []
+    if (result?.success) {
+      ElMessage.success(`用例「${row.name}」通过`)
+    } else {
+      ElMessage.warning(`用例「${row.name}」未通过`)
+    }
+    await loadTests()
+  } finally {
+    testRunningId.value = ''
+  }
+}
+
 async function openRenderHistory(row) {
   historyVisible.value = true
   historyTemplate.value = row
@@ -1617,6 +1809,13 @@ onMounted(load)
 
 .netops-version-expand .netops-template-pre {
   max-height: 240px;
+}
+
+.netops-test-form {
+  margin-bottom: 12px;
+  padding: 12px 12px 2px;
+  border-radius: 8px;
+  background: var(--el-fill-color-lighter);
 }
 
 @media (max-width: 960px) {
