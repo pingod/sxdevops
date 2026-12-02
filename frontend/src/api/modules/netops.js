@@ -327,6 +327,9 @@ export const generateWanReport = (data) => request.post('/netops/wan-reports/', 
 export const markWanReportExported = (id) => request.post(`/netops/wan-reports/${id}/exported/`)
 
 export const getCapacityOverview = () => request.get('/netops/capacity/')
+export const listMetricCatalog = () => request.get('/netops/metrics/')
+export const getMetricLatest = (params = {}) => request.get('/netops/metrics/latest/', { params })
+export const getMetricRange = (params = {}) => request.get('/netops/metrics/range/', { params })
 export const getOutboundStatus = (params = {}) => request.get('/netops/outbound-probes/', { params })
 export const listOutboundTargets = () => request.get('/netops/outbound-probes/targets/')
 export const createOutboundTarget = (data) => request.post('/netops/outbound-probes/targets/', data)

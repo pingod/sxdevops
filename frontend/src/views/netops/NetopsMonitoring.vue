@@ -380,6 +380,31 @@
           </el-table-column>
         </el-table>
 
+        <h4 class="netops-drawer-title">指标</h4>
+        <div class="netops-detail-toolbar">
+          <el-select v-model="metricKey" style="width: 220px" @change="loadMetric">
+            <el-option v-for="item in metricOptions" :key="item" :label="metricLabel(item)" :value="item" />
+          </el-select>
+          <el-select v-model="metricHours" style="width: 130px" @change="loadMetric">
+            <el-option label="最近 1 小时" :value="1" />
+            <el-option label="最近 6 小时" :value="6" />
+            <el-option label="最近 24 小时" :value="24" />
+          </el-select>
+          <el-tag size="small" type="info">后端 {{ metricProvider || '-' }}</el-tag>
+          <span class="netops-device-sub">
+            最新值 {{ metricLatestText }}
+          </span>
+        </div>
+        <el-alert
+          v-if="metricError"
+          type="info"
+          :closable="false"
+          show-icon
+          :title="metricError"
+          style="margin-bottom: 12px"
+        />
+        <div v-show="!metricError" ref="metricChartRef" class="netops-metric-canvas" />
+
         <h4 class="netops-drawer-title">健康趋势</h4>
         <el-table :data="(detail.trend?.series || []).slice(-24)" size="small" stripe max-height="260">
           <el-table-column label="时间" width="170">
@@ -399,8 +424,9 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Monitor, RefreshRight } from '@element-plus/icons-vue'
+import echarts from '@/lib/echarts'
 import { ElMessage } from 'element-plus'
 import {
   exportMonitoringReport,
@@ -408,7 +434,10 @@ import {
   getHostResources,
   getMonitoringCollectionHealth,
   getMonitoringDevice,
+  getMetricLatest,
+  getMetricRange,
   getMonitoringOverview,
+  listMetricCatalog,
   recordHealthSample,
   recordHostResource,
 } from '@/api/modules/netops'
@@ -437,6 +466,100 @@ const diagDevice = ref({})
 const reportVisible = ref(false)
 const reportKeyword = ref('')
 const detail = ref({ device: null, interfaces: [], trend: { series: [] } })
+const metricOptions = ref([])
+const metricKey = ref('cpu_usage_percent')
+const metricHours = ref(6)
+const metricProvider = ref('')
+const metricLatest = ref(null)
+const metricError = ref('')
+const metricChartRef = ref(null)
+let metricChart = null
+
+const metricLatestText = computed(() => {
+  const items = metricLatest.value?.items || []
+  const first = items[0]?.data?.[0]
+  if (!first || first.value == null) return '-'
+  return `${Number(first.value).toFixed(2)}`
+})
+
+function metricLabel(key) {
+  return {
+    cpu_usage_percent: 'CPU 使用率 (%)',
+    memory_usage_percent: '内存使用率 (%)',
+    temperature_celsius: '温度 (°C)',
+    interface_rx_bps: '接口入向速率 (bps)',
+    interface_tx_bps: '接口出向速率 (bps)',
+    in_bps: '接口入向速率 (bps)',
+    out_bps: '接口出向速率 (bps)',
+    bw_in_pct: '入向利用率 (%)',
+    bw_out_pct: '出向利用率 (%)',
+    interface_oper_status: '接口运行状态',
+    interface_admin_status: '接口管理状态',
+    device_uptime_seconds: '运行时长 (s)',
+  }[key] || key
+}
+
+async function loadMetricCatalog() {
+  try {
+    const data = await listMetricCatalog()
+    metricOptions.value = data?.metrics || []
+    metricProvider.value = data?.provider || ''
+  } catch {
+    metricOptions.value = []
+  }
+}
+
+async function loadMetric() {
+  const deviceId = detail.value.device?.id
+  if (!deviceId) return
+  metricError.value = ''
+  try {
+    const [latest, range] = await Promise.all([
+      getMetricLatest({ asset_id: deviceId, metric_keys: metricKey.value }),
+      getMetricRange({
+        asset_id: deviceId,
+        metric_key: metricKey.value,
+        hours: metricHours.value,
+        step_seconds: 300,
+      }),
+    ])
+    metricLatest.value = latest || null
+    await nextTick()
+    renderMetric(range)
+  } catch (error) {
+    metricLatest.value = null
+    metricError.value = error?.response?.data?.detail || '当前指标后端不可用或暂无数据。'
+    metricChart?.clear()
+  }
+}
+
+function renderMetric(payload) {
+  if (!metricChartRef.value) return
+  if (!metricChart) metricChart = echarts.init(metricChartRef.value)
+  const rows = payload?.data || []
+  metricChart.setOption({
+    tooltip: { trigger: 'axis' },
+    grid: { left: 56, right: 24, top: 20, bottom: 32 },
+    xAxis: {
+      type: 'category',
+      data: rows.map(item => formatTime(item.timestamp)),
+      boundaryGap: false,
+    },
+    yAxis: { type: 'value' },
+    series: [{
+      name: metricLabel(metricKey.value),
+      type: 'line',
+      smooth: true,
+      showSymbol: false,
+      data: rows.map(item => item.value == null ? null : Number(item.value)),
+    }],
+  }, true)
+}
+
+function handleResize() {
+  metricChart?.resize()
+}
+
 
 const healthSamples = ref({ latest_ts: null, samples_24h: 0, sample_interval_seconds: null })
 const healthRecording = ref(false)
@@ -736,6 +859,7 @@ async function openDevice(row) {
   try {
     const data = await getMonitoringDevice(row.id)
     detail.value = data || detail.value
+    await loadMetric()
   } finally {
     detailLoading.value = false
   }
@@ -746,10 +870,24 @@ onMounted(() => {
   loadHealthSamples()
   loadCollectionHealth()
   loadHostResources()
+  loadMetricCatalog()
+  window.addEventListener('resize', handleResize)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', handleResize)
+  metricChart?.dispose()
+  metricChart = null
 })
 </script>
 
 <style scoped>
+.netops-metric-canvas {
+  width: 100%;
+  height: 240px;
+  margin-bottom: 8px;
+}
+
 .netops-device-cell {
   display: flex;
   flex-direction: column;
