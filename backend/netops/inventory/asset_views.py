@@ -1,18 +1,20 @@
-"""服务器资产只读接口。
+"""服务器资产查询与连通性验证接口。
 
 ``physical_assets`` 里既有网络设备也有服务器；这里提供按 ``asset_type``
-过滤的只读列表、详情与筛选选项。写操作不在本波范围内（引擎没有服务器
-资产写入函数），也不返回任何密码、community 或指纹字段。
+过滤的只读列表、详情、筛选选项与连通性验证。除连通性验证会按资产管理地址
+做 ICMP 与管理端口 TCP 探测外，其余操作只读；资产写入不在本波范围内
+（引擎没有服务器资产写入函数），也不返回任何密码、community 或指纹字段。
 """
 from __future__ import annotations
 
-from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.exceptions import NotFound, Throttled, ValidationError
 from rest_framework.response import Response
 
+from netops.core.audit import mirror_event, mirror_failure
 from netops.core.db import engine_connection
 from netops.core.views import NetopsAPIView, translate_engine_exception
 
-from . import asset_ops, asset_summary, asset_tree, inventory_summary
+from . import asset_ops, asset_summary, asset_tree, asset_verify_ops, inventory_summary
 
 PERMISSION = 'netops.device.view'
 
@@ -64,6 +66,62 @@ class ServerAssetDetailView(NetopsAPIView):
         if not item:
             raise NotFound('服务器资产不存在。')
         return Response(item)
+
+
+class ServerAssetVerifyView(NetopsAPIView):
+    """物理资产连通性验证：ICMP + 管理端口 TCP，不使用任何凭据。"""
+
+    netops_module = 'inventory'
+    required_permissions = (PERMISSION,)
+
+    def post(self, request, asset_id):
+        try:
+            with engine_connection() as conn:
+                result = asset_verify_ops.verify_asset(conn, asset_id)
+        except asset_verify_ops.AssetVerifyBusy as exc:
+            raise Throttled(detail=str(exc)) from exc
+        except LookupError as exc:
+            raise NotFound(str(exc)) from exc
+        except ValueError as exc:
+            mirror_failure(
+                request,
+                action='netops.asset.connectivity',
+                title='资产连通性验证',
+                error=str(exc),
+                resource_type='netops.server_asset',
+                resource_id=str(asset_id or ''),
+            )
+            raise ValidationError(str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+            mirror_failure(
+                request,
+                action='netops.asset.connectivity',
+                title='资产连通性验证',
+                error='资产连通性验证失败。',
+                resource_type='netops.server_asset',
+                resource_id=str(asset_id or ''),
+            )
+            raise translate_engine_exception(exc) from exc
+
+        mirror_event(
+            request,
+            action='netops.asset.connectivity',
+            title=f"资产连通性验证 {result.get('hostname') or result.get('asset_id')}",
+            summary=result.get('message') or '',
+            result='success' if result.get('success') else 'failure',
+            severity='info' if result.get('success') else 'warning',
+            resource_type='netops.server_asset',
+            resource_id=result.get('asset_id') or str(asset_id or ''),
+            metadata={
+                'success': bool(result.get('success')),
+                'port': result.get('port'),
+                'stages': [
+                    {'key': stage.get('key'), 'ok': stage.get('ok')}
+                    for stage in result.get('stages') or []
+                ],
+            },
+        )
+        return Response(result)
 
 
 class AssetSummaryView(NetopsAPIView):

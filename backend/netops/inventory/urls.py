@@ -9,6 +9,7 @@ from .asset_views import (
     ServerAssetDetailView,
     ServerAssetListView,
     ServerAssetOptionsView,
+    ServerAssetVerifyView,
 )
 from .views import (
     CredentialViewSet,
@@ -52,6 +53,11 @@ urlpatterns = [
         'assets/servers/options/',
         ServerAssetOptionsView.as_view(),
         name='netops-server-asset-options',
+    ),
+    path(
+        'assets/servers/<str:asset_id>/verify/',
+        ServerAssetVerifyView.as_view(),
+        name='netops-server-asset-verify',
     ),
     path(
         'assets/servers/<str:asset_id>/web-profiles/',

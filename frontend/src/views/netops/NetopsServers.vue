@@ -30,7 +30,7 @@
 
     <div class="netops-hint-strip">
       <span class="netops-hint-dot"></span>
-      服务器台账来自物理资产，只读展示；详情抽屉可维护 Web 访问入口，密码仅回显是否已设置，凭据、指纹字段不会在此页面返回。
+      服务器台账来自物理资产，只读展示；详情抽屉可做连通性验证并维护 Web 访问入口，密码仅回显是否已设置，凭据、指纹字段不会在此页面返回。
     </div>
 
     <div class="workbench-card release-content-card">
@@ -270,6 +270,38 @@
         <div class="server-detail-section">
           <div class="server-detail-section-head">
             <div>
+              <div class="server-detail-section-title">连通性验证</div>
+              <div class="server-detail-muted">按资产管理地址做 ICMP 与管理端口 TCP 探测，不使用凭据。</div>
+            </div>
+            <el-button size="small" :loading="verifyLoading" @click="runVerify">验证连通性</el-button>
+          </div>
+          <template v-if="verifyResult">
+            <el-alert
+              :type="verifyResult.success ? 'success' : 'warning'"
+              :closable="false"
+              show-icon
+              :title="verifyResult.message || '-'"
+            />
+            <el-table :data="verifyResult.stages || []" size="small" style="margin-top: 8px">
+              <el-table-column prop="label" label="步骤" width="120" />
+              <el-table-column label="结果" width="90">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="row.ok ? 'success' : 'danger'">{{ row.ok ? '通过' : '失败' }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="detail" label="说明" min-width="180" />
+              <el-table-column label="耗时" width="90">
+                <template #default="{ row }">{{ row.latency_ms != null ? `${row.latency_ms} ms` : '-' }}</template>
+              </el-table-column>
+            </el-table>
+            <div class="server-detail-muted" style="margin-top: 6px">检测时间：{{ formatTime(verifyResult.checked_at) }}</div>
+          </template>
+          <div v-else class="server-detail-muted">尚未验证。</div>
+        </div>
+
+        <div class="server-detail-section">
+          <div class="server-detail-section-head">
+            <div>
               <div class="server-detail-section-title">Web 访问入口</div>
               <div class="server-detail-muted">维护 BMC / iDRAC / iLO 等带外管理入口，密码只显示是否已设置。</div>
             </div>
@@ -397,6 +429,7 @@ import {
   listServerAssets,
   listServerWebProfiles,
   updateServerWebProfile,
+  verifyServerAsset,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
 
@@ -420,6 +453,8 @@ const treeActiveLabel = ref('')
 
 const detailVisible = ref(false)
 const detail = ref(null)
+const verifyLoading = ref(false)
+const verifyResult = ref(null)
 
 const profiles = ref([])
 const profileLoading = ref(false)
@@ -726,10 +761,28 @@ async function removeProfile(row) {
   }
 }
 
+async function runVerify() {
+  if (!detail.value?.id) return
+  verifyLoading.value = true
+  try {
+    verifyResult.value = await verifyServerAsset(detail.value.id)
+    if (verifyResult.value?.success) {
+      ElMessage.success('连通性验证通过')
+    } else {
+      ElMessage.warning(verifyResult.value?.message || '连通性验证未通过')
+    }
+  } catch (error) {
+    ElMessage.error(errorText(error, '连通性验证失败'))
+  } finally {
+    verifyLoading.value = false
+  }
+}
+
 async function openDetail(row) {
   if (!row?.id) return
   detail.value = row
   detailVisible.value = true
+  verifyResult.value = null
   profiles.value = []
   try {
     const data = await getServerAsset(row.id)
