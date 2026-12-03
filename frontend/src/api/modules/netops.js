@@ -160,6 +160,7 @@ export const diffConfigTemplateVersions = (id, params = {}) => request.get(`/net
 export const copyConfigTemplate = (id, data = {}) => request.post(`/netops/config-templates/${id}/copy/`, data)
 export const toggleConfigTemplateFavorite = (id, favorite = true) => request.put(`/netops/config-templates/${id}/favorite/`, { favorite })
 export const exportConfigTemplate = (id) => request.get(`/netops/config-templates/${id}/export/`, { responseType: 'blob' })
+export const listConfigTemplateReviews = (id, params = {}) => request.get(`/netops/config-templates/${id}/reviews/`, { params })
 export const importConfigTemplate = (data = {}) => request.post('/netops/config-templates/import/', data)
 export const listConfigTemplateTests = (id) => request.get(`/netops/config-templates/${id}/tests/`)
 export const createConfigTemplateTest = (id, data) => request.post(`/netops/config-templates/${id}/tests/`, data)

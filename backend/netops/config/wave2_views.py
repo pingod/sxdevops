@@ -22,6 +22,7 @@ from . import (
     search_service,
     template_render_ops,
     template_profile_ops,
+    template_review_ops,
     template_service,
     template_test_ops,
     template_transfer_ops,
@@ -446,6 +447,7 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
         'favorite': 'netops.config.view',
         'export': 'netops.config.view',
         'import_template': 'netops.config.manage',
+        'reviews': 'netops.config.view',
         'submit': 'netops.config.manage',
         'review': 'netops.config.manage',
         'publish': 'netops.config.manage',
@@ -841,6 +843,15 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
     def version_detail(self, request, pk=None, version=None):
         with engine_connection() as conn:
             result = _run(template_service.get_version, conn, pk, version)
+        return Response(result)
+
+    @action(detail=True, methods=['get'])
+    def reviews(self, request, pk=None):
+        with engine_connection() as conn:
+            result = _run(
+                template_review_ops.list_reviews,
+                conn, pk, request.query_params,
+            )
         return Response(result)
 
     @action(detail=True, methods=['post'])

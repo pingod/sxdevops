@@ -111,13 +111,14 @@
         <el-table-column label="更新时间" width="170">
           <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="300" fixed="right">
+        <el-table-column label="操作" width="340" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openDetail(row)">详情</el-button>
             <el-button v-if="canManage" link type="primary" size="small" @click="openRender(row)">渲染</el-button>
             <el-button link type="primary" size="small" @click="openPerDevice(row)">按设备渲染</el-button>
             <el-button link type="primary" size="small" @click="openRenderHistory(row)">渲染历史</el-button>
             <el-button link type="primary" size="small" @click="openTests(row)">测试用例</el-button>
+            <el-button link type="primary" size="small" @click="openReviews(row)">审核记录</el-button>
             <el-button link type="primary" size="small" @click="exportTemplateRow(row)">导出</el-button>
             <el-button v-if="canManage" link type="primary" size="small" @click="copyTemplate(row)">复制</el-button>
             <el-button
@@ -843,6 +844,32 @@
         </el-table>
       </div>
     </el-drawer>
+
+    <el-drawer v-model="reviewsVisible" :title="`审核记录 · ${reviewsTemplate?.name || ''}`" size="46%">
+      <div v-loading="reviewsLoading">
+        <div class="netops-detail-meta">
+          <el-tag size="small" :type="statusTagType(reviewsTemplate?.status)">{{ statusLabel(reviewsTemplate?.status) }}</el-tag>
+          <span>当前版本 {{ reviewsTemplate?.current_version || '-' }}</span>
+          <span>共 {{ reviewTotal }} 条记录</span>
+        </div>
+        <el-table :data="reviewItems" size="small" stripe>
+          <el-table-column label="时间" width="170">
+            <template #default="{ row }">{{ formatTime(row.reviewed_at) }}</template>
+          </el-table-column>
+          <el-table-column prop="template_version" label="版本" width="90" />
+          <el-table-column label="动作" width="100">
+            <template #default="{ row }">
+              <el-tag size="small" :type="reviewActionType(row.action)">{{ reviewActionLabel(row.action) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="reviewer" label="审核人" width="120" />
+          <el-table-column prop="note" label="备注" min-width="200" show-overflow-tooltip />
+          <template #empty>
+            <el-empty description="暂无审核记录" :image-size="70" />
+          </template>
+        </el-table>
+      </div>
+    </el-drawer>
   </div>
 </template>
 
@@ -870,6 +897,7 @@ import {
   listConfigTemplateParameterProfiles,
   listConfigTemplatePushRuns,
   listConfigTemplateRenderHistory,
+  listConfigTemplateReviews,
   listConfigTemplateVersions,
   listDevices,
   publishConfigTemplate,
@@ -987,8 +1015,25 @@ const diffTo = ref('')
 const diffLoading = ref(false)
 const diffResult = ref(null)
 
+const reviewsVisible = ref(false)
+const reviewsLoading = ref(false)
+const reviewsTemplate = ref(null)
+const reviewItems = ref([])
+const reviewTotal = ref(0)
+
 const RISK_LABELS = { critical: '严重', high: '高', medium: '中', low: '低', none: '无' }
 const RISK_LEVELS = ['none', 'low', 'medium', 'high', 'critical']
+const REVIEW_ACTION_LABELS = { approved: '通过', rejected: '驳回' }
+
+function reviewActionLabel(action) {
+  return REVIEW_ACTION_LABELS[action] || action || '-'
+}
+
+function reviewActionType(action) {
+  if (action === 'approved') return 'success'
+  if (action === 'rejected') return 'danger'
+  return 'info'
+}
 const TEST_STATUS_LABELS = { passed: '通过', failed: '失败', never: '未运行' }
 const STATUS_LABELS = {
   draft: '草稿',
@@ -1334,6 +1379,21 @@ async function openVersions(row) {
     diffFrom.value = other?.version || diffTo.value
   } finally {
     versionsLoading.value = false
+  }
+}
+
+async function openReviews(row) {
+  reviewsVisible.value = true
+  reviewsLoading.value = true
+  reviewsTemplate.value = row
+  reviewItems.value = []
+  reviewTotal.value = 0
+  try {
+    const data = await listConfigTemplateReviews(row.id, { limit: 50 })
+    reviewItems.value = data?.items || []
+    reviewTotal.value = data?.total || 0
+  } finally {
+    reviewsLoading.value = false
   }
 }
 
