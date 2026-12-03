@@ -14,6 +14,7 @@ from netops.core.db import engine_connection
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
 from . import (
+    compliance_rule_ops,
     diff_reports,
     diff_workflow_ops,
     diff_service,
@@ -66,6 +67,8 @@ class ConfigDiffViewSet(NetopsServiceViewSet):
         'confirm': 'netops.config.manage',
         'source_links': 'netops.config.manage',
         'workflows': 'netops.config.view',
+        'compliance_rules': 'netops.config.view',
+        'compliance_rule': 'netops.config.manage',
     }
 
     @action(detail=False, methods=['post'])
@@ -352,6 +355,98 @@ class ConfigDiffViewSet(NetopsServiceViewSet):
         response = HttpResponse(content, content_type=content_type)
         response['Content-Disposition'] = f'attachment; filename="{filename}"'
         return response
+
+    @action(detail=False, methods=['get', 'post'], url_path='compliance/rules')
+    def compliance_rules(self, request):
+        if request.method == 'POST':
+            self._require_manage(request)
+            payload = request.data if isinstance(request.data, dict) else {}
+            try:
+                with engine_connection() as conn:
+                    result = _run(
+                        compliance_rule_ops.save_rule,
+                        conn, payload, request.user,
+                    )
+            except Exception:
+                mirror_failure(
+                    request,
+                    action='netops.config.compliance_rule.create',
+                    title='新增配置合规规则',
+                    error='合规规则保存失败，请检查参数。',
+                    resource_type='netops.config.compliance_rule',
+                    resource_id=str(payload.get('id') or ''),
+                )
+                raise
+            mirror_event(
+                request,
+                action='netops.config.compliance_rule.create',
+                title=f"新增配置合规规则 {result.get('name') or payload.get('name', '')}",
+                summary=f"{payload.get('rule_type', '')} · {payload.get('severity', '')}",
+                resource_type='netops.config.compliance_rule',
+                resource_id=result.get('id'),
+                resource_name=str(payload.get('name') or ''),
+                metadata={
+                    'rule_type': payload.get('rule_type'),
+                    'severity': payload.get('severity'),
+                },
+            )
+            return Response(result, status=status.HTTP_201_CREATED)
+
+        with engine_connection() as conn:
+            data = _run(compliance_rule_ops.list_rules, conn)
+        return Response({
+            **data,
+            'permissions': _permissions_map(request.user),
+        })
+
+    @action(
+        detail=False, methods=['put', 'delete'],
+        url_path=r'compliance/rules/(?P<rule_id>[^/.]+)',
+    )
+    def compliance_rule(self, request, rule_id=None):
+        if request.method == 'DELETE':
+            with engine_connection() as conn:
+                _run(compliance_rule_ops.delete_rule, conn, rule_id)
+            mirror_event(
+                request,
+                action='netops.config.compliance_rule.delete',
+                title=f'删除配置合规规则 {rule_id}',
+                resource_type='netops.config.compliance_rule',
+                resource_id=rule_id,
+            )
+            return Response(status=status.HTTP_204_NO_CONTENT)
+
+        payload = request.data if isinstance(request.data, dict) else {}
+        try:
+            with engine_connection() as conn:
+                result = _run(
+                    compliance_rule_ops.save_rule,
+                    conn, payload, request.user, rule_id=rule_id,
+                )
+        except Exception:
+            mirror_failure(
+                request,
+                action='netops.config.compliance_rule.update',
+                title='更新配置合规规则',
+                error='合规规则更新失败，请检查参数。',
+                resource_type='netops.config.compliance_rule',
+                resource_id=str(rule_id or ''),
+            )
+            raise
+        mirror_event(
+            request,
+            action='netops.config.compliance_rule.update',
+            title=f"更新配置合规规则 {payload.get('name', '')}",
+            summary=f"{payload.get('rule_type', '')} · {payload.get('severity', '')}",
+            resource_type='netops.config.compliance_rule',
+            resource_id=result.get('id'),
+            resource_name=str(payload.get('name') or ''),
+            metadata={
+                'rule_type': payload.get('rule_type'),
+                'severity': payload.get('severity'),
+            },
+        )
+        return Response(result)
 
 
 class ConfigGoldenBaselineViewSet(NetopsServiceViewSet):

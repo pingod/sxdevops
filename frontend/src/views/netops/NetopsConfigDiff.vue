@@ -183,7 +183,10 @@
             </template>
           </el-table>
 
-          <div class="netops-section-title">合规检查</div>
+          <div class="netops-section-title netops-section-title--actions">
+            <span>合规检查</span>
+            <el-button size="small" @click="openRulesDialog">规则管理</el-button>
+          </div>
           <el-table :data="result.compliance?.findings || []" stripe size="small" max-height="260">
             <el-table-column prop="name" label="规则" min-width="180" />
             <el-table-column prop="severity" label="级别" width="90" />
@@ -391,6 +394,64 @@
         </el-table-column>
         <template #empty>
           <el-empty description="暂无黄金基线" :image-size="80" />
+        </template>
+      </el-table>
+    </el-dialog>
+
+    <el-dialog v-model="rulesVisible" title="合规规则" width="920px">
+      <div v-if="canManage" class="netops-baseline-toolbar">
+        <el-input v-model="ruleForm.name" maxlength="160" placeholder="规则名称" style="width: 190px" />
+        <el-select v-model="ruleForm.rule_type" style="width: 118px">
+          <el-option label="要求存在" value="require" />
+          <el-option label="禁止出现" value="forbid" />
+        </el-select>
+        <el-select v-model="ruleForm.severity" style="width: 108px">
+          <el-option v-for="item in ruleSeverityOptions" :key="item.value" :label="item.label" :value="item.value" />
+        </el-select>
+        <el-input v-model="ruleForm.pattern" maxlength="2000" placeholder="匹配内容（正则）" style="width: 220px" />
+        <el-input-number v-model="ruleForm.minimum_count" :min="1" :max="1000" controls-position="right" style="width: 110px" />
+        <el-button
+          type="primary"
+          :loading="ruleSaving"
+          :disabled="!ruleForm.name.trim() || !ruleForm.pattern.trim()"
+          @click="saveRule"
+        >
+          {{ ruleForm.id ? '保存修改' : '新增规则' }}
+        </el-button>
+        <el-button v-if="ruleForm.id" @click="resetRuleForm">取消编辑</el-button>
+      </div>
+      <div v-if="canManage" class="netops-baseline-toolbar">
+        <el-input v-model="ruleForm.description" maxlength="2000" placeholder="说明（可选）" style="width: 330px" />
+        <el-input v-model="ruleForm.remediation" maxlength="2000" placeholder="整改建议（可选）" style="width: 330px" />
+      </div>
+      <el-table v-loading="rulesLoading" :data="rules" stripe size="small" max-height="420">
+        <el-table-column prop="name" label="规则" min-width="170" show-overflow-tooltip />
+        <el-table-column label="类型" width="96">
+          <template #default="{ row }">{{ row.rule_type === 'forbid' ? '禁止出现' : '要求存在' }}</template>
+        </el-table-column>
+        <el-table-column label="级别" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="ruleSeverityTag(row.severity)" effect="plain">{{ ruleSeverityLabel(row.severity) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="pattern" label="匹配内容" min-width="200" show-overflow-tooltip />
+        <el-table-column prop="minimum_count" label="最少次数" width="88" />
+        <el-table-column label="启用" width="76">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '启用' : '停用' }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="更新时间" width="160">
+          <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
+        </el-table-column>
+        <el-table-column v-if="canManage" label="操作" width="120" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="editRule(row)">编辑</el-button>
+            <el-button link type="danger" size="small" @click="removeRule(row)">删除</el-button>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="暂无合规规则" :image-size="80" />
         </template>
       </el-table>
     </el-dialog>
@@ -605,18 +666,22 @@ import {
   analyzeConfigDiff,
   approveConfigDiffReport,
   confirmConfigDiff,
+  createConfigComplianceRule,
   createConfigDiffWorkflow,
   createGoldenBaseline,
+  deleteConfigComplianceRule,
   deleteGoldenBaseline,
   exportConfigDiffReport,
   generateConfigDiffReport,
   getConfigDiffReport,
+  listConfigComplianceRules,
   listConfigDiffReports,
   listConfigDiffWorkflows,
   listGoldenBaselines,
   linkConfigDiffSource,
   listSnapshots,
   rejectConfigDiffReport,
+  updateConfigComplianceRule,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
 
@@ -652,6 +717,35 @@ const baselineVisible = ref(false)
 const baselineLoading = ref(false)
 const baselineSaving = ref(false)
 const baselineForm = ref({ name: '', description: '', snapshot_id: '' })
+
+const rulesVisible = ref(false)
+const rulesLoading = ref(false)
+const ruleSaving = ref(false)
+const rules = ref([])
+const ruleForm = ref(emptyRuleForm())
+
+const ruleSeverityOptions = [
+  { value: 'critical', label: '严重' },
+  { value: 'high', label: '高' },
+  { value: 'medium', label: '中' },
+  { value: 'low', label: '低' },
+  { value: 'info', label: '提示' },
+]
+
+function emptyRuleForm() {
+  return {
+    id: '',
+    name: '',
+    pattern: '',
+    rule_type: 'require',
+    severity: 'medium',
+    minimum_count: 1,
+    description: '',
+    remediation: '',
+    scope: {},
+    enabled: true,
+  }
+}
 
 const canExport = computed(() => Boolean(result.value.device && result.value.snapshot_a && result.value.snapshot_b))
 
@@ -693,6 +787,14 @@ const CHANGE_LABELS = { added: '新增', deleted: '删除', modified: '修改' }
 
 function riskLabel(value) {
   return RISK_LABELS[value] || value || '提示'
+}
+
+function ruleSeverityLabel(value) {
+  return ruleSeverityOptions.find(item => item.value === value)?.label || value || '-'
+}
+
+function ruleSeverityTag(value) {
+  return { critical: 'danger', high: 'danger', medium: 'warning', low: 'info', info: 'info' }[value] || 'info'
 }
 
 function riskTagType(value) {
@@ -950,6 +1052,78 @@ async function removeBaseline(row) {
   await loadBaselines()
 }
 
+async function loadRules() {
+  rulesLoading.value = true
+  try {
+    const data = await listConfigComplianceRules()
+    rules.value = data?.items || []
+  } finally {
+    rulesLoading.value = false
+  }
+}
+
+function openRulesDialog() {
+  resetRuleForm()
+  rulesVisible.value = true
+  loadRules()
+}
+
+function resetRuleForm() {
+  ruleForm.value = emptyRuleForm()
+}
+
+function editRule(row) {
+  ruleForm.value = {
+    id: row.id,
+    name: row.name || '',
+    pattern: row.pattern || '',
+    rule_type: row.rule_type || 'require',
+    severity: row.severity || 'medium',
+    minimum_count: row.minimum_count || 1,
+    description: row.description || '',
+    remediation: row.remediation || '',
+    scope: row.scope || {},
+    enabled: row.enabled !== false,
+  }
+}
+
+async function saveRule() {
+  if (!canManage.value || ruleSaving.value) return
+  ruleSaving.value = true
+  try {
+    const payload = {
+      name: ruleForm.value.name.trim(),
+      pattern: ruleForm.value.pattern,
+      rule_type: ruleForm.value.rule_type,
+      severity: ruleForm.value.severity,
+      minimum_count: ruleForm.value.minimum_count,
+      description: ruleForm.value.description,
+      remediation: ruleForm.value.remediation,
+      scope: ruleForm.value.scope || {},
+      enabled: ruleForm.value.enabled,
+    }
+    if (ruleForm.value.id) {
+      await updateConfigComplianceRule(ruleForm.value.id, payload)
+      ElMessage.success('合规规则已更新')
+    } else {
+      await createConfigComplianceRule(payload)
+      ElMessage.success('合规规则已创建')
+    }
+    resetRuleForm()
+    await loadRules()
+  } finally {
+    ruleSaving.value = false
+  }
+}
+
+async function removeRule(row) {
+  await ElMessageBox.confirm(`确认删除合规规则「${row.name}」？`, '删除规则', { type: 'warning' })
+  await deleteConfigComplianceRule(row.id)
+  ElMessage.success('合规规则已删除')
+  if (ruleForm.value.id === row.id) resetRuleForm()
+  await loadRules()
+}
+
 function errorMessage(error, fallback) {
   return error?.response?.data?.detail
     || error?.response?.data?.message
@@ -1149,6 +1323,13 @@ onMounted(loadDevices)
   margin: 18px 0 10px;
   font-weight: 600;
   color: var(--el-text-color-primary);
+}
+
+.netops-section-title--actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .netops-object-columns {
