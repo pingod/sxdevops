@@ -8,6 +8,7 @@ from .views import (
     ConfigBackupPolicyViewSet,
     ConfigBackupRunViewSet,
     ConfigBackupStatsView,
+    ConfigRetentionView,
     ConfigRunNowView,
     ConfigSnapshotViewSet,
 )
@@ -36,6 +37,7 @@ router.register('textfsm-templates', TextfsmTemplateViewSet, basename='netops-te
 router.register('compliance', ComplianceViewSet, basename='netops-compliance')
 
 urlpatterns = [
+    path('retention/', ConfigRetentionView.as_view(), name='netops-config-retention'),
     path('run-now/', ConfigRunNowView.as_view(), name='netops-config-run-now'),
     path(
         'backup-stats/', ConfigBackupStatsView.as_view(),

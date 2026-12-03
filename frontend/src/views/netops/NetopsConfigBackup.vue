@@ -43,6 +43,7 @@
             <el-icon><VideoPlay /></el-icon>
             立即备份
           </el-button>
+          <el-button v-if="canManage" @click="openRetention">保留策略</el-button>
         </div>
       </div>
 
@@ -354,6 +355,28 @@
       </el-tabs>
     </div>
 
+    <el-dialog v-model="retention.visible" title="配置快照保留策略" width="480px">
+      <div v-loading="retention.loading">
+        <el-form label-width="130px">
+          <el-form-item label="保留天数">
+            <el-input-number v-model="retention.max_days" :min="1" :max="3650" style="width: 160px" />
+            <span class="netops-stat-label" style="margin-left: 8px">超过天数的快照会被清理</span>
+          </el-form-item>
+          <el-form-item label="每设备保留份数">
+            <el-input-number v-model="retention.max_per_device" :min="1" :max="5000" style="width: 160px" />
+            <span class="netops-stat-label" style="margin-left: 8px">超出份数的旧快照会被清理</span>
+          </el-form-item>
+        </el-form>
+        <div class="workbench-inline-tip">
+          保留策略对后续备份的过期清理生效，不会立刻删除现有快照；单策略的 `retention_days` 仍可在策略内单独设置。
+        </div>
+      </div>
+      <template #footer>
+        <el-button @click="retention.visible = false">取消</el-button>
+        <el-button type="primary" :loading="retention.saving" :disabled="retention.loading" @click="saveRetention">保存</el-button>
+      </template>
+    </el-dialog>
+
     <el-drawer v-model="contentVisible" :title="`配置内容 · ${contentMeta.hostname || ''}`" size="720px">
       <pre class="netops-config-content">{{ contentText }}</pre>
     </el-drawer>
@@ -376,7 +399,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { DocumentCopy, RefreshRight, VideoPlay } from '@element-plus/icons-vue'
 import {
@@ -386,17 +409,20 @@ import {
   getBackupCoverage,
   getBackupRun,
   getBackupStats,
+  getConfigRetention,
   getSnapshotContent,
   listBackupPolicies,
   listBackupRuns,
   listSnapshots,
   runBackupNow,
+  updateConfigRetention,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
 const canBackup = computed(() => authStore.hasPermission('netops.config.backup'))
 const canManage = computed(() => authStore.hasPermission('netops.config.manage'))
+const retention = reactive({ visible: false, loading: false, saving: false, max_days: 90, max_per_device: 30 })
 
 const activeTab = ref('overview')
 const loading = ref(false)
@@ -650,6 +676,53 @@ async function removeSnapshot(row) {
 async function openRun(row) {
   currentRun.value = await getBackupRun(row.id)
   runVisible.value = true
+}
+
+function retentionError(error, fallback) {
+  const data = error?.response?.data
+  if (typeof data === 'string' && data) return data
+  if (data?.detail) return data.detail
+  return fallback
+}
+
+async function openRetention() {
+  retention.visible = true
+  retention.loading = true
+  try {
+    const data = await getConfigRetention()
+    retention.max_days = data?.max_days || 90
+    retention.max_per_device = data?.max_per_device || 30
+  } catch (error) {
+    ElMessage.error(retentionError(error, '加载保留策略失败'))
+  } finally {
+    retention.loading = false
+  }
+}
+
+async function saveRetention() {
+  if (!Number.isInteger(retention.max_days) || retention.max_days < 1 || retention.max_days > 3650) {
+    ElMessage.warning('保留天数必须是 1–3650 的整数')
+    return
+  }
+  if (!Number.isInteger(retention.max_per_device) || retention.max_per_device < 1 || retention.max_per_device > 5000) {
+    ElMessage.warning('每设备保留份数必须是 1–5000 的整数')
+    return
+  }
+  retention.saving = true
+  try {
+    const data = await updateConfigRetention({
+      max_days: retention.max_days,
+      max_per_device: retention.max_per_device,
+    })
+    retention.max_days = data?.max_days || retention.max_days
+    retention.max_per_device = data?.max_per_device || retention.max_per_device
+    ElMessage.success('保留策略已保存')
+    retention.visible = false
+  } catch (error) {
+    ElMessage.error(retentionError(error, '保存保留策略失败'))
+  } finally {
+    retention.saving = false
+  }
 }
 
 onMounted(reloadAll)

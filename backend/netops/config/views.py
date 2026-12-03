@@ -6,14 +6,14 @@ import re
 from django.http import HttpResponse
 from rest_framework import status
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.response import Response
 
 from netops.core.audit import mirror_event
 from netops.core.db import engine_connection
 from netops.core.views import NetopsAPIView, NetopsServiceViewSet, translate_engine_exception
 
-from . import backup_stats, coverage, service
+from . import backup_stats, coverage, retention_ops, service
 from .runner import cancel_backup_run, enqueue_backup_run, new_run_id
 
 POLICY_FIELDS = (
@@ -381,6 +381,40 @@ class ConfigBackupCoverageView(NetopsAPIView):
                 )
             except Exception as exc:  # noqa: BLE001 - 统一映射为 DRF 异常
                 raise translate_engine_exception(exc) from exc
+        return Response(payload)
+
+
+class ConfigRetentionView(NetopsAPIView):
+    """配置快照全局保留策略：按天数与每设备份数清理过期快照。"""
+
+    required_permissions = ('netops.config.view',)
+    netops_module = 'config'
+
+    def get(self, request):
+        try:
+            payload = retention_ops.get_retention()
+        except Exception as exc:  # noqa: BLE001 - 统一映射为 DRF 异常
+            raise translate_engine_exception(exc) from exc
+        return Response(payload)
+
+    def put(self, request):
+        from rbac.services import user_has_permissions
+
+        if not user_has_permissions(request.user, ['netops.config.manage']):
+            raise PermissionDenied('没有管理配置保留策略的权限。')
+        data = request.data if isinstance(request.data, dict) else {}
+        try:
+            payload = retention_ops.update_retention(data)
+        except Exception as exc:  # noqa: BLE001 - 统一映射为 DRF 异常
+            raise translate_engine_exception(exc) from exc
+        mirror_event(
+            request,
+            action='netops.config.retention.update',
+            title='更新配置快照保留策略',
+            summary=f"保留 {payload.get('max_days')} 天 / 每设备 {payload.get('max_per_device')} 份",
+            resource_type='config_retention',
+            metadata=payload,
+        )
         return Response(payload)
 
 
