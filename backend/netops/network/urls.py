@@ -3,6 +3,7 @@ from django.urls import path
 from rest_framework.routers import DefaultRouter
 
 from .ipam_event_views import IpamEventIngestView, IpamEventListView
+from .routing_context_views import IpamRoutingContextViewSet
 from .views import (
     AddressSpaceViewSet,
     AddressViewSet,
@@ -77,6 +78,10 @@ router.register(
     basename='netops-ipam-interface-prefix',
 )
 router.register('ipam-inventory', IpInventoryViewSet, basename='netops-ipam-inventory')
+router.register(
+    'ipam-routing-contexts', IpamRoutingContextViewSet,
+    basename='netops-ipam-routing-context',
+)
 router.register('reconciliation', ReconciliationViewSet, basename='netops-reconciliation')
 router.register('ip-locator', IpLocatorViewSet, basename='netops-ip-locator')
 

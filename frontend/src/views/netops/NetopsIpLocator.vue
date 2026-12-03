@@ -309,21 +309,66 @@
         <el-tab-pane label="路由上下文" name="routing-contexts">
           <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
             <div class="workbench-toolbar-left">
-              <el-input v-model="routingContextDevice" placeholder="设备 ID（可空表示全部）" style="width: 260px" @keyup.enter="loadRoutingContexts" />
+              <el-input v-model="routingContextDevice" placeholder="设备 ID（可空表示全部）" style="width: 240px" @keyup.enter="loadRoutingContexts" />
               <el-button @click="loadRoutingContexts">查询</el-button>
+              <el-button :disabled="!routingContextDevice.trim()" :loading="routingCandidatesLoading" @click="loadRoutingCandidates">查看候选</el-button>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button v-if="canIpamManage" type="primary" :disabled="!routingContextDevice.trim()" @click="openRoutingContextDialog()">新增映射</el-button>
+              <el-button :loading="routingContextsLoading" @click="loadRoutingContexts">刷新</el-button>
             </div>
           </div>
-          <el-table v-loading="routingContextsLoading" :data="routingContexts" size="small" stripe max-height="560">
+          <el-table v-loading="routingContextsLoading" :data="routingContexts" size="small" stripe max-height="520">
             <el-table-column prop="device_name" label="设备" min-width="170" />
-            <el-table-column prop="context_source" label="来源" width="140" />
-            <el-table-column prop="context_type" label="类型" width="120" />
+            <el-table-column prop="context_source" label="来源" width="100" />
+            <el-table-column prop="context_type" label="类型" width="100" />
             <el-table-column prop="local_context_key" label="本地上下文" width="170" />
             <el-table-column prop="address_space_name" label="地址空间" min-width="170" />
-            <el-table-column prop="address_space_kind" label="空间类型" width="120" />
-            <el-table-column prop="status" label="状态" width="110" />
-            <el-table-column prop="revision" label="版本" width="90" />
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.status === 'active' ? 'success' : 'info'">{{ row.status === 'active' ? '启用' : '停用' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="revision" label="版本" width="80" />
+            <el-table-column label="更新时间" width="170">
+              <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
+            </el-table-column>
+            <el-table-column v-if="canIpamManage" label="操作" width="90" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" @click="editRoutingContext(row)">编辑</el-button>
+              </template>
+            </el-table-column>
             <template #empty><el-empty description="暂无路由上下文映射" :image-size="70" /></template>
           </el-table>
+
+          <template v-if="routingCandidatesVisible">
+            <div class="section-toolbar" style="margin-top: 16px">
+              <div class="toolbar-head">
+                <span class="toolbar-title">候选上下文</span>
+                <span class="toolbar-desc">来自最新 ARP/ND 与接口地址快照，确认后写入映射。</span>
+              </div>
+            </div>
+            <el-table v-loading="routingCandidatesLoading" :data="routingCandidates" size="small" stripe max-height="360">
+              <el-table-column prop="device_name" label="设备" min-width="160" />
+              <el-table-column prop="context_source" label="来源" width="90" />
+              <el-table-column prop="context_type" label="类型" width="90" />
+              <el-table-column prop="local_context_key" label="本地上下文" width="150" />
+              <el-table-column prop="local_context_name" label="名称" min-width="150" />
+              <el-table-column prop="observation_count" label="观测数" width="90" />
+              <el-table-column label="映射状态" width="120">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="candidateStatusType(row)">{{ candidateStatusLabel(row) }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" width="120">
+                <template #default="{ row }">
+                  <el-button v-if="canIpamManage && row.can_confirm && row.mapping_status !== 'mapped'" link type="primary" @click="openRoutingContextDialog(row)">确认映射</el-button>
+                  <span v-else class="netops-device-sub">{{ candidateActionText(row) }}</span>
+                </template>
+              </el-table-column>
+              <template #empty><el-empty description="该设备暂无候选上下文" :image-size="70" /></template>
+            </el-table>
+          </template>
         </el-tab-pane>
 
         <el-tab-pane label="终端清单" name="endpoints">
@@ -686,6 +731,47 @@
         </el-tab-pane>
       </el-tabs>
     </div>
+
+    <el-dialog v-model="routingContextDialogVisible" :title="routingContextForm.id ? '编辑路由上下文映射' : '新增路由上下文映射'" width="560px">
+      <el-form label-width="110px">
+        <el-form-item label="设备 ID">
+          <el-input v-model="routingContextForm.device_id" :disabled="Boolean(routingContextForm.id)" placeholder="网络设备 ID" />
+        </el-form-item>
+        <el-form-item label="上下文来源">
+          <el-select v-model="routingContextForm.context_source" :disabled="Boolean(routingContextForm.id)" style="width: 100%">
+            <el-option label="CLI" value="cli" />
+            <el-option label="SNMP" value="snmp" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="上下文类型">
+          <el-select v-model="routingContextForm.context_type" :disabled="Boolean(routingContextForm.id)" style="width: 100%">
+            <el-option label="VRF" value="vrf" />
+            <el-option label="全局路由表" value="global" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="本地上下文">
+          <el-input v-model="routingContextForm.local_context_key" :disabled="Boolean(routingContextForm.id)" placeholder="VRF 名或 default" />
+        </el-form-item>
+        <el-form-item label="显示名称">
+          <el-input v-model="routingContextForm.local_context_name" placeholder="可选" />
+        </el-form-item>
+        <el-form-item label="地址空间">
+          <el-select v-model="routingContextForm.address_space_id" filterable placeholder="选择地址空间" style="width: 100%">
+            <el-option v-for="space in addressSpaces" :key="space.id" :label="space.name || space.id" :value="space.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="routingContextForm.id" label="状态">
+          <el-select v-model="routingContextForm.status" style="width: 100%">
+            <el-option label="启用" value="active" />
+            <el-option label="停用" value="disabled" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="routingContextDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="routingContextSaving" @click="submitRoutingContext">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -705,7 +791,11 @@ import {
   listCmdbSites,
   listDevices,
   listNetworkEndpoints,
-  listRoutingContexts,
+  listIpamRoutingContexts,
+  listIpamRoutingContextCandidates,
+  createIpamRoutingContext,
+  updateIpamRoutingContext,
+  listIpamAddressSpaces,
   locateIp,
   locateMac,
   probeConnectivity,
@@ -736,6 +826,23 @@ const probeResult = ref(null)
 const routingContexts = ref([])
 const routingContextsLoading = ref(false)
 const routingContextDevice = ref('')
+const routingCandidates = ref([])
+const routingCandidatesLoading = ref(false)
+const routingCandidatesVisible = ref(false)
+const addressSpaces = ref([])
+const routingContextDialogVisible = ref(false)
+const routingContextSaving = ref(false)
+const routingContextForm = reactive({
+  id: '',
+  device_id: '',
+  context_source: 'cli',
+  context_type: 'vrf',
+  local_context_key: '',
+  local_context_name: '',
+  address_space_id: '',
+  status: 'active',
+  expected_revision: null,
+})
 
 const probeRows = computed(() => {
   const tests = probeResult.value?.tests || {}
@@ -942,12 +1049,129 @@ async function loadRoutingContexts() {
   try {
     const params = {}
     if (routingContextDevice.value.trim()) params.device_id = routingContextDevice.value.trim()
-    const data = await listRoutingContexts(params)
+    const data = await listIpamRoutingContexts(params)
     routingContexts.value = data?.items || []
   } catch (error) {
     ElMessage.error(errorMessage(error, '加载路由上下文失败'))
   } finally {
     routingContextsLoading.value = false
+  }
+}
+
+async function loadRoutingCandidates() {
+  const deviceId = routingContextDevice.value.trim()
+  if (!deviceId) {
+    ElMessage.warning('请先填写设备 ID')
+    return
+  }
+  routingCandidatesLoading.value = true
+  routingCandidatesVisible.value = true
+  try {
+    const data = await listIpamRoutingContextCandidates(deviceId)
+    routingCandidates.value = data?.items || []
+  } catch (error) {
+    routingCandidates.value = []
+    ElMessage.error(errorMessage(error, '加载候选上下文失败'))
+  } finally {
+    routingCandidatesLoading.value = false
+  }
+}
+
+function candidateStatusLabel(row) {
+  if (row.mapping_status === 'mapped') return '已映射'
+  if (row.mapping_status === 'pending') return '待确认'
+  if (row.mapping_status === 'unknown_context') return '上下文未知'
+  return row.mapping_status || '未知'
+}
+
+function candidateStatusType(row) {
+  if (row.mapping_status === 'mapped') return 'success'
+  if (row.mapping_status === 'pending') return 'warning'
+  return 'info'
+}
+
+function candidateActionText(row) {
+  if (row.mapping_status === 'mapped') return '已映射'
+  if (!row.can_confirm) return '不可确认'
+  return ''
+}
+
+async function ensureAddressSpaces() {
+  if (addressSpaces.value.length) return
+  try {
+    const data = await listIpamAddressSpaces({ page: 1, page_size: 200 })
+    addressSpaces.value = data?.items || []
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载地址空间失败'))
+  }
+}
+
+async function openRoutingContextDialog(candidate = null) {
+  await ensureAddressSpaces()
+  Object.assign(routingContextForm, {
+    id: '',
+    device_id: candidate?.device_id || routingContextDevice.value.trim(),
+    context_source: candidate?.context_source || 'cli',
+    context_type: candidate?.context_type || 'vrf',
+    local_context_key: candidate?.local_context_key || '',
+    local_context_name: candidate?.local_context_name || '',
+    address_space_id: '',
+    status: 'active',
+    expected_revision: null,
+  })
+  routingContextDialogVisible.value = true
+}
+
+async function editRoutingContext(row) {
+  await ensureAddressSpaces()
+  Object.assign(routingContextForm, {
+    id: row.id,
+    device_id: row.device_id,
+    context_source: row.context_source,
+    context_type: row.context_type,
+    local_context_key: row.local_context_key,
+    local_context_name: row.local_context_name || '',
+    address_space_id: row.address_space_id || '',
+    status: row.status || 'active',
+    expected_revision: row.revision,
+  })
+  routingContextDialogVisible.value = true
+}
+
+async function submitRoutingContext() {
+  const form = routingContextForm
+  if (!form.device_id.trim() || !form.local_context_key.trim() || !form.address_space_id) {
+    ElMessage.warning('请填写设备、本地上下文与地址空间')
+    return
+  }
+  routingContextSaving.value = true
+  try {
+    if (form.id) {
+      await updateIpamRoutingContext(form.id, {
+        expected_revision: Number(form.expected_revision || 0),
+        address_space_id: form.address_space_id,
+        local_context_name: form.local_context_name,
+        status: form.status,
+      })
+      ElMessage.success('路由上下文映射已更新')
+    } else {
+      await createIpamRoutingContext({
+        device_id: form.device_id.trim(),
+        context_source: form.context_source,
+        context_type: form.context_type,
+        local_context_key: form.local_context_key.trim(),
+        local_context_name: form.local_context_name,
+        address_space_id: form.address_space_id,
+      })
+      ElMessage.success('路由上下文映射已创建')
+    }
+    routingContextDialogVisible.value = false
+    await loadRoutingContexts()
+    if (routingCandidatesVisible.value) await loadRoutingCandidates()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, form.id ? '更新路由上下文失败' : '创建路由上下文失败'))
+  } finally {
+    routingContextSaving.value = false
   }
 }
 

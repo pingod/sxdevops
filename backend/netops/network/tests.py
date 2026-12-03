@@ -40,6 +40,7 @@ class NetworkRouteTests(SimpleTestCase):
             'rack-data-quality',
             'ipam-address-spaces', 'ipam-fhrp-groups', 'ipam-vips', 'ipam-subnets',
             'ipam-addresses', 'ipam-interface-prefixes', 'ipam-inventory',
+            'ipam-routing-contexts',
             'ipam-pools', 'ipam-leases',
             'ipam-vlan-groups', 'ipam-route-targets', 'ipam-rirs',
             'ipam-aggregates', 'ipam-asns',
