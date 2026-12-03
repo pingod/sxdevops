@@ -2,8 +2,9 @@
 
 引擎 ``cmdb_service.list_resource_search`` 以 ``devices`` 为资源总体、
 ``physical_assets`` 提供权威字段；本模块只做请求参数白名单、返回字段投影
-与设备标签补充。字段权威质量接口只读统计，不触发引擎的权威字段回填，
-避免在浏览页面时误改台账。
+与设备标签补充。字段权威质量接口只做只读统计；权威字段回填只由显式的
+``backfill-authority`` 接口触发，且仅回填引擎判定的唯一匹配项，避免在浏览
+页面时误改台账。
 """
 from __future__ import annotations
 
@@ -82,6 +83,15 @@ ISSUE_ADVICE = {
 }
 
 SUMMARY_KEYS = ('devices', 'interfaces', 'ip_addresses', 'topology_links', 'issue_count')
+
+# 引擎回填计数器到中文标签的映射；顺序与上游返回一致。
+BACKFILL_LABELS = (
+    ('devices_site_id', '设备补齐站点 ID'),
+    ('ip_addresses_interface_id', '地址补齐接口 ID'),
+    ('topology_source_interface_id', '链路源端补齐接口 ID'),
+    ('topology_target_interface_id', '链路目标端补齐接口 ID'),
+)
+
 MAX_KEYWORD_LENGTH = 128
 MAX_ID_LENGTH = 128
 MAX_SHORT_LENGTH = 64
@@ -228,7 +238,37 @@ def project_field_authority(payload):
         'summary': {key: int(summary.get(key) or 0) for key in SUMMARY_KEYS},
         'issues': issues,
         'recommendations': advice,
-        'backfill_exposed': False,
+        'backfill_exposed': True,
+    }
+
+
+def _as_int(value):
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def project_backfill_result(payload):
+    """把引擎回填结果投影为中文计数与回填后的权威质量。
+
+    只返回聚合计数与质量摘要，不返回任何被修改的台账行、主机名或地址，
+    因此调用方不会拿到敏感明细。
+    """
+    payload = payload if isinstance(payload, dict) else {}
+    updated = payload.get('updated') or {}
+    if not isinstance(updated, dict):
+        updated = {}
+    items = []
+    changed = 0
+    for key, label in BACKFILL_LABELS:
+        count = _as_int(updated.get(key))
+        changed += count
+        items.append({'key': key, 'label': label, 'count': count})
+    return {
+        'updated': items,
+        'changed': changed,
+        'quality': project_field_authority(payload.get('quality') or {}),
     }
 
 

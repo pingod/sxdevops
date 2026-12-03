@@ -249,6 +249,13 @@
             </div>
             <div class="workbench-card-actions">
               <el-button :loading="loading.fieldAuthority" @click="loadFieldAuthority">刷新字段权威</el-button>
+              <el-button
+                v-if="canManage"
+                type="primary"
+                plain
+                :loading="loading.fieldBackfill"
+                @click="runFieldBackfill"
+              >回填字段权威</el-button>
             </div>
           </div>
 
@@ -260,7 +267,7 @@
                 · 地址 {{ fieldAuthority.summary.ip_addresses || 0 }} · 链路 {{ fieldAuthority.summary.topology_links || 0 }}
                 · 问题 {{ fieldAuthority.summary.issue_count || 0 }}
               </span>
-              <el-tag size="small" type="info" effect="plain">只读统计，不触发回填</el-tag>
+              <el-tag size="small" type="info" effect="plain">{{ canManage ? '统计只读，回填需显式执行' : '只读统计' }}</el-tag>
             </div>
             <div v-if="fieldAuthority.issues?.length" class="resource-authority-issues">
               <el-tag
@@ -1437,6 +1444,7 @@ import { OfficeBuilding } from '@element-plus/icons-vue'
 import {
   auditRackQuality,
   auditRackQualityByRack,
+  backfillCmdbFieldAuthority,
   batchCreateCmdbRacks,
   batchRackDevices,
   createCmdbDeviceType,
@@ -1496,7 +1504,7 @@ const canManage = computed(() => authStore.hasPermission('netops.cmdb.manage'))
 
 const activeTab = ref('sites')
 const stats = reactive({ sites: 0, racks: 0, vlans: 0, vrfs: 0 })
-const loading = reactive({ sites: false, racks: false, vlans: false, vrfs: false, bindings: false, deviceTypes: false, rackTypes: false, rackQuality: false, resources: false, fieldAuthority: false, interfaces: false })
+const loading = reactive({ sites: false, racks: false, vlans: false, vrfs: false, bindings: false, deviceTypes: false, rackTypes: false, rackQuality: false, resources: false, fieldAuthority: false, fieldBackfill: false, interfaces: false })
 const loaded = reactive({ racks: false, vlans: false, vrfs: false, bindings: false, deviceTypes: false, rackTypes: false, rackQuality: false, resources: false, interfaces: false })
 
 const sites = ref([])
@@ -1958,6 +1966,36 @@ async function loadFieldAuthority() {
     ElMessage.error(errorMessage(error, '加载字段权威质量失败'))
   } finally {
     loading.fieldAuthority = false
+  }
+}
+
+async function runFieldBackfill() {
+  try {
+    await ElMessageBox.confirm(
+      '将按唯一匹配关系补齐设备站点 ID、地址接口 ID 与链路源/目标接口 ID；存在多义匹配的记录会跳过，不回写任何口令或地址字段。',
+      '回填字段权威',
+      { type: 'warning', confirmButtonText: '执行回填' },
+    )
+  } catch {
+    return
+  }
+  loading.fieldBackfill = true
+  try {
+    const payload = await backfillCmdbFieldAuthority()
+    const details = (payload?.updated || [])
+      .filter((item) => item.count > 0)
+      .map((item) => `${item.label} ${item.count}`)
+      .join('，')
+    ElMessage.success(
+      payload?.changed
+        ? `回填完成：变更 ${payload.changed} 条（${details}）`
+        : '回填完成：没有需要补齐的权威字段',
+    )
+    await loadFieldAuthority()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '回填字段权威失败'))
+  } finally {
+    loading.fieldBackfill = false
   }
 }
 

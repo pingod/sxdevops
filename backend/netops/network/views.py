@@ -595,13 +595,14 @@ class RackQualityViewSet(NetopsServiceViewSet):
 
 
 class CmdbResourceViewSet(NetopsServiceViewSet):
-    """CMDB 统一资源检索、租户目录与字段权威质量（全部只读）。"""
+    """CMDB 统一资源检索、租户目录、字段权威质量与权威字段回填。"""
 
     netops_module = 'cmdb'
     rbac_permissions = {
         'list': 'netops.cmdb.view',
         'tenants': 'netops.cmdb.view',
         'field_authority': 'netops.cmdb.view',
+        'backfill_authority': 'netops.cmdb.manage',
     }
 
     def list(self, request):
@@ -630,6 +631,40 @@ class CmdbResourceViewSet(NetopsServiceViewSet):
                 'cmdb_service', 'get_field_authority_quality', conn,
             )
         return Response(cmdb_resource_ops.project_field_authority(payload))
+
+    @action(
+        detail=False, methods=['post'],
+        url_path='backfill-authority', url_name='backfill-authority',
+    )
+    def backfill_authority(self, request):
+        try:
+            with engine_connection() as conn:
+                payload = self.call_service(
+                    'cmdb_service', 'backfill_field_authority', conn,
+                )
+        except Exception:
+            mirror_failure(
+                request,
+                action='netops.cmdb.backfill_authority',
+                title='CMDB 字段权威回填',
+                error='字段权威回填失败，请检查台账关联数据。',
+                resource_type='cmdb_data_quality',
+                resource_id='field-authority',
+            )
+            raise
+        result = cmdb_resource_ops.project_backfill_result(payload)
+        mirror_event(
+            request,
+            action='netops.cmdb.backfill_authority',
+            title='CMDB 字段权威回填',
+            summary=f"变更 {result['changed']} 条权威引用",
+            resource_type='cmdb_data_quality',
+            resource_id='field-authority',
+            metadata={
+                item['key']: item['count'] for item in result['updated']
+            },
+        )
+        return Response(result)
 
 
 class VrfViewSet(NetopsServiceViewSet):

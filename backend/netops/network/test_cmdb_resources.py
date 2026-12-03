@@ -102,14 +102,21 @@ class CmdbResourceRouteTests(SimpleTestCase):
             reverse('netops-cmdb-resource-field-authority'),
             '/api/netops/cmdb-resources/field-authority/',
         )
+        self.assertEqual(
+            reverse('netops-cmdb-resource-backfill-authority'),
+            '/api/netops/cmdb-resources/backfill-authority/',
+        )
 
-    def test_permissions_are_read_only_view(self):
+    def test_permissions_split_read_and_backfill(self):
         self.assertEqual(CmdbResourceViewSet.netops_module, 'cmdb')
         for action in ('list', 'tenants', 'field_authority'):
             self.assertEqual(
                 CmdbResourceViewSet.rbac_permissions[action], 'netops.cmdb.view',
             )
-        self.assertFalse(hasattr(CmdbResourceViewSet, 'backfill'))
+        self.assertEqual(
+            CmdbResourceViewSet.rbac_permissions['backfill_authority'],
+            'netops.cmdb.manage',
+        )
 
 
 class NormalizeSearchFiltersTests(SimpleTestCase):
@@ -279,7 +286,7 @@ class CmdbFieldAuthorityViewTests(SimpleTestCase):
         ):
             response = CmdbResourceViewSet().field_authority(_request())
         data = response.data
-        self.assertFalse(data['backfill_exposed'])
+        self.assertTrue(data['backfill_exposed'])
         labels = {item['code']: item for item in data['issues']}
         self.assertEqual(labels['site_id_missing']['label'], '设备缺少站点 ID')
         self.assertEqual(labels['site_id_missing']['count'], 2)
