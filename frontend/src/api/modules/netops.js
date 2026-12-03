@@ -433,6 +433,11 @@ export const listWanQualitySlots = (id, params = {}) => request.get(`/netops/wan
 export const listWanProbeSamples = (id, params = {}) => request.get(`/netops/wan-links/${id}/probe-samples/`, { params })
 export const runWanLineProbe = (id) => request.post(`/netops/wan-links/${id}/probe-run/`)
 export const getWanLinkOptions = (params = {}) => request.get('/netops/wan-links/options/', { params })
+export const refreshWanDeviceInterfaces = (deviceId, params = {}) => request.post(
+  `/netops/wan-links/options/devices/${encodeURIComponent(deviceId)}/interfaces/refresh/`,
+  null,
+  { params },
+)
 export const getWanCockpit = () => request.get('/netops/wan-links/cockpit/')
 export const listWanCorrelations = (params = {}) => request.get('/netops/wan-correlations/', { params })
 export const getWanCorrelation = (id) => request.get(`/netops/wan-correlations/${id}/`)

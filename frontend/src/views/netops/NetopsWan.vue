@@ -1142,19 +1142,29 @@
           </el-select>
         </el-form-item>
         <el-form-item label="接口" required>
-          <el-select
-            v-model="linkForm.interface_id"
-            filterable
-            style="width: 100%"
-            :disabled="Boolean(linkForm.id)"
-          >
-            <el-option
-              v-for="iface in availableInterfaces"
-              :key="iface.id"
-              :label="`${iface.interface_name} · ifIndex ${iface.if_index}`"
-              :value="iface.id"
-            />
-          </el-select>
+          <div class="netops-interface-picker">
+            <el-select
+              v-model="linkForm.interface_id"
+              filterable
+              style="flex: 1"
+              :disabled="Boolean(linkForm.id)"
+            >
+              <el-option
+                v-for="iface in availableInterfaces"
+                :key="iface.id"
+                :label="`${iface.interface_name} · ifIndex ${iface.if_index}`"
+                :value="iface.id"
+              />
+            </el-select>
+            <el-button
+              v-if="!linkForm.id"
+              :loading="interfaceRefreshing"
+              :disabled="!linkForm.device_id"
+              @click="refreshInterfaces"
+            >
+              刷新接口
+            </el-button>
+          </div>
         </el-form-item>
         <el-form-item label="链路名称" required>
           <el-input v-model="linkForm.link_name" maxlength="120" />
@@ -1248,6 +1258,7 @@ import {
   listWanQualitySlots,
   recomputeWanCorrelations,
   refreshWanCapacityRecommendations,
+  refreshWanDeviceInterfaces,
   runWanLineProbe,
   saveWanMaintenanceWindow,
   saveWanProbeBinding,
@@ -1338,6 +1349,7 @@ let historyChart = null
 
 const linkDialogVisible = ref(false)
 const linkSaving = ref(false)
+const interfaceRefreshing = ref(false)
 const linkOptions = ref({ devices: [], interfaces: [], sites: [] })
 const linkForm = reactive({
   id: '',
@@ -1779,6 +1791,33 @@ function onSiteChange() {
 
 function onDeviceChange() {
   if (!linkForm.id) linkForm.interface_id = ''
+}
+
+async function refreshInterfaces() {
+  const deviceId = linkForm.device_id
+  if (!deviceId) return
+  interfaceRefreshing.value = true
+  try {
+    const data = await refreshWanDeviceInterfaces(deviceId, {
+      action: linkForm.id ? 'update' : 'create',
+    })
+    const interfaces = Array.isArray(data?.interfaces) ? data.interfaces : []
+    linkOptions.value.interfaces = [
+      ...(linkOptions.value.interfaces || []).filter(item => item.device_id !== deviceId),
+      ...interfaces,
+    ]
+    if (linkForm.interface_id && !interfaces.some(item => item.id === linkForm.interface_id)) {
+      linkForm.interface_id = ''
+    }
+    const refreshInfo = data?.refresh || {}
+    ElMessage.success(
+      `接口清单已刷新：可用 ${data?.interface_count || interfaces.length} 个，更新 ${refreshInfo.updated_count || 0} 条`,
+    )
+  } catch (error) {
+    ElMessage.error(errorText(error, '刷新 WAN 设备接口失败'))
+  } finally {
+    interfaceRefreshing.value = false
+  }
 }
 
 async function openLinkDialog(row = null) {
@@ -2586,5 +2625,11 @@ onBeforeUnmount(() => {
   font-size: 12px;
   line-height: 1.5;
   margin-left: 110px;
+}
+
+.netops-interface-picker {
+  display: flex;
+  gap: 8px;
+  width: 100%;
 }
 </style>

@@ -12,7 +12,13 @@ from rest_framework.response import Response
 
 from netops.core.audit import mirror_event, mirror_failure
 from netops.core.db import engine_connection
-from netops.core.views import NetopsAPIView, NetopsServiceViewSet, translate_engine_exception
+from netops.core.views import (
+    NetopsAPIView,
+    NetopsConflict,
+    NetopsEngineError,
+    NetopsServiceViewSet,
+    translate_engine_exception,
+)
 
 from . import (
     alert_analysis,
@@ -28,6 +34,7 @@ from . import (
     host_resources,
     knowledge_graph,
     services,
+    wan_interface_ops,
     wan_line_ops,
     wan_ops,
 )
@@ -1267,6 +1274,7 @@ class WanLinkViewSet(NetopsServiceViewSet):
         'alert_events': 'netops.wan.view',
         'alert_workflow': 'netops.wan.view',
         'options': 'netops.wan.view',
+        'refresh_device_interfaces': 'netops.wan.view',
         'cockpit': 'netops.wan.view',
         'create': 'netops.wan.view',
         'update': 'netops.wan.view',
@@ -1594,6 +1602,50 @@ class WanLinkViewSet(NetopsServiceViewSet):
             )
 
         return Response(_run(_call))
+
+    @action(
+        detail=False,
+        methods=['post'],
+        url_path=r'options/devices/(?P<device_id>[^/.]+)/interfaces/refresh',
+        url_name='options-devices-interfaces-refresh',
+    )
+    def refresh_device_interfaces(self, request, device_id=None):
+        """按设备执行一次只读 SNMP 接口清单采集并落库，返回刷新后的接口。"""
+        _require_permission(
+            request, 'netops.wan.manage', '没有刷新 WAN 接口清单的权限。',
+        )
+        try:
+            payload = wan_interface_ops.refresh(
+                device_id,
+                action=str(request.query_params.get('action') or 'create'),
+            )
+        except wan_interface_ops.InterfaceRefreshError as exc:
+            if exc.conflict:
+                raise NetopsConflict(str(exc)) from exc
+            raise NetopsEngineError(str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+            raise translate_engine_exception(exc) from exc
+
+        device = payload.get('device') or {}
+        refresh_info = payload.get('refresh') or {}
+        mirror_event(
+            request,
+            action='netops.wan.interface_refresh',
+            title=f"刷新 WAN 设备接口 {device.get('hostname') or device_id}",
+            summary=(
+                f"接口 {payload.get('interface_count') or 0}，"
+                f"更新 {refresh_info.get('updated_count') or 0}"
+            ),
+            resource_type='netops.device',
+            resource_id=str(device_id),
+            resource_name=str(device.get('hostname') or ''),
+            metadata={
+                'action': refresh_info.get('action'),
+                'interface_count': payload.get('interface_count'),
+                'updated_count': refresh_info.get('updated_count'),
+            },
+        )
+        return Response(payload)
 
     @action(detail=False, methods=['get'])
     def cockpit(self, request):
