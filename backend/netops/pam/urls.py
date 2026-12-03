@@ -2,6 +2,7 @@
 from django.urls import path
 from rest_framework.routers import DefaultRouter
 
+from .approval_views import PamApprovalViewSet
 from .behavior_risk_views import PamBehaviorRiskView
 from .external_event_views import PamExternalEventView
 from .views import (
@@ -18,6 +19,7 @@ from .windows_views import PamWindowsViewSet
 
 router = DefaultRouter()
 router.register('pam/sessions', PamSessionViewSet, basename='netops-pam-session')
+router.register('pam/approvals', PamApprovalViewSet, basename='netops-pam-approval')
 router.register(
     'pam/remote-desktop',
     PamRemoteDesktopViewSet,

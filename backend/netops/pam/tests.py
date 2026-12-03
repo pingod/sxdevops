@@ -35,6 +35,7 @@ class PamRouteTests(SimpleTestCase):
             prefixes,
             {
                 'pam/sessions',
+                'pam/approvals',
                 'pam/access-requests',
                 'pam/assets',
                 'pam/jit-grants',

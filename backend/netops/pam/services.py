@@ -211,7 +211,8 @@ def list_session_commands(session_id):
         if not session:
             raise LookupError('PAM 会话不存在')
         rows = conn.execute(
-            'SELECT command_index, command_safe, risk_level, execution_status, created_at '
+            'SELECT id, command_index, command_safe, risk_level, policy_decision, '
+            'execution_status, created_at '
             'FROM pam_command_events WHERE session_id = ? ORDER BY command_index ASC',
             (session_id,),
         ).fetchall()
@@ -226,9 +227,11 @@ def list_session_commands(session_id):
             if start and event_time:
                 relative = max(0.0, (event_time - start).total_seconds())
             commands.append({
+                'id': str(row['id'] or ''),
                 'time': relative,
                 'text': text,
                 'risk_level': _numeric_risk(row['risk_level']),
+                'policy_decision': str(row['policy_decision'] or '').upper(),
                 'execution_status': str(row['execution_status'] or ''),
             })
         if len(commands) > int(session['command_count'] or 0):

@@ -42,6 +42,7 @@
           <el-button v-if="activeTab === 'sessions' && canRequest" type="primary" @click="openLaunchDialog">发起会话</el-button>
           <el-button v-if="activeTab === 'sessions'" :loading="exporting" @click="exportSessions">导出 CSV</el-button>
           <el-button v-if="activeTab === 'sessions' && canOperate" @click="openBehaviorRisk">行为风险</el-button>
+          <el-button v-if="activeTab === 'approvals' && canRequest" type="primary" @click="openApprovalRequest()">申请审批</el-button>
           <el-button v-if="activeTab === 'requests' && canRequest" type="primary" @click="openRequestDialog">申请访问</el-button>
           <el-button v-if="activeTab === 'jit' && canOperate" type="primary" @click="openJitDialog">新建授权</el-button>
         </div>
@@ -116,6 +117,66 @@
           </el-table>
           <div class="netops-pagination">
             <el-pagination v-model:current-page="sessionFilters.page" v-model:page-size="sessionFilters.page_size" :total="sessions.total" :page-sizes="[10, 20, 50]" layout="total, sizes, prev, pager, next" @current-change="loadSessions" @size-change="resetSessions" />
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane label="命令审批" name="approvals">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-select v-model="approvalFilters.state" placeholder="状态" style="width: 140px" @change="resetApprovals">
+                <el-option label="待审批" value="pending" />
+                <el-option label="已通过" value="approved" />
+                <el-option label="已拒绝" value="denied" />
+                <el-option label="已过期" value="expired" />
+                <el-option label="全部" value="" />
+              </el-select>
+              <el-switch v-model="approvalFilters.mine" active-text="仅本人申请" @change="resetApprovals" />
+              <el-button :loading="loading.approvals" @click="loadApprovals">
+                <el-icon><RefreshRight /></el-icon>
+                刷新
+              </el-button>
+            </div>
+          </div>
+          <el-table v-loading="loading.approvals" :data="approvals.items" stripe>
+            <el-table-column label="审批单" min-width="190">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.id }}</span>
+                  <span class="netops-device-sub">会话 {{ row.session_id || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="command_event_id" label="命令事件" min-width="150" />
+            <el-table-column prop="requester_id" label="申请人" width="130" />
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="approvalStateType(row.state)">{{ approvalStateLabel(row.state) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="有效期" min-width="170">
+              <template #default="{ row }">{{ formatTime(row.expires_at) }}</template>
+            </el-table-column>
+            <el-table-column label="决定" min-width="180">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-sub">{{ row.approver_id || '未决定' }}{{ row.mfa_verified ? ' · 已校验 MFA' : '' }}</span>
+                  <span class="netops-device-sub">{{ row.decision_note || formatTime(row.decided_at) }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="150" fixed="right">
+              <template #default="{ row }">
+                <div v-if="row.state === 'pending' && canOperate">
+                  <el-button link type="primary" @click="openApprovalDecision(row, true)">通过</el-button>
+                  <el-button link type="danger" @click="openApprovalDecision(row, false)">拒绝</el-button>
+                </div>
+                <span v-else class="netops-device-sub">-</span>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无命令审批记录" :image-size="80" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination v-model:current-page="approvalFilters.page" v-model:page-size="approvalFilters.page_size" :total="approvals.total" :page-sizes="[10, 20, 50]" layout="total, sizes, prev, pager, next" @current-change="loadApprovals" @size-change="resetApprovals" />
           </div>
         </el-tab-pane>
 
@@ -446,6 +507,14 @@
             >
               <span class="netops-pam-command">{{ command.text }}</span>
               <span class="netops-device-sub">{{ command.execution_status || '' }}</span>
+              <el-button
+                v-if="command.policy_decision === 'CONFIRM' && canRequest"
+                link
+                type="primary"
+                @click="openApprovalRequest({ id: command.id, session_id: detail.session?.id })"
+              >
+                申请审批
+              </el-button>
             </el-timeline-item>
           </el-timeline>
           <el-empty v-else description="暂无结构化命令流水" :image-size="60" />
@@ -577,6 +646,55 @@
       <template #footer>
         <el-button @click="behaviorRisk.visible = false">关闭</el-button>
         <el-button type="primary" :loading="behaviorRisk.saving" @click="submitBehaviorRisk">识别</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="approvalDialog.visible" title="申请命令审批" width="560px">
+      <el-form label-width="110px">
+        <el-form-item label="会话 ID">
+          <el-input v-model="approvalDialog.form.session_id" maxlength="128" placeholder="受控会话 ID" />
+        </el-form-item>
+        <el-form-item label="命令事件 ID">
+          <el-input v-model="approvalDialog.form.command_event_id" maxlength="128" placeholder="仅 CONFIRM 命令可申请" />
+        </el-form-item>
+        <el-form-item label="申请原因">
+          <el-input v-model="approvalDialog.form.reason" type="textarea" :rows="3" maxlength="500" placeholder="说明执行目的与影响范围" />
+        </el-form-item>
+        <el-form-item label="有效期">
+          <el-input-number v-model="approvalDialog.form.ttl_seconds" :min="60" :max="86400" :step="60" />
+          <span class="netops-form-hint">秒（60–86400）</span>
+        </el-form-item>
+      </el-form>
+      <div class="workbench-inline-tip">
+        审批单须由另一名已完成 MFA 校验的账号通过；申请人不能审批自己的命令。
+      </div>
+      <template #footer>
+        <el-button @click="approvalDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="approvalDialog.saving" @click="submitApprovalRequest">提交</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="approvalDecision.visible" :title="approvalDecision.approved ? '通过命令审批' : '拒绝命令审批'" width="480px">
+      <el-form label-width="100px">
+        <el-form-item label="审批单">{{ approvalDecision.row?.id }}</el-form-item>
+        <el-form-item label="会话">{{ approvalDecision.row?.session_id || '-' }}</el-form-item>
+        <el-form-item label="命令事件">{{ approvalDecision.row?.command_event_id || '-' }}</el-form-item>
+        <el-form-item v-if="approvalDecision.approved" label="MFA 校验">
+          <el-switch v-model="approvalDecision.mfa_verified" active-text="已完成" />
+        </el-form-item>
+        <el-form-item label="审批意见">
+          <el-input v-model="approvalDecision.note" type="textarea" :rows="2" maxlength="500" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="approvalDecision.visible = false">取消</el-button>
+        <el-button
+          :type="approvalDecision.approved ? 'primary' : 'danger'"
+          :loading="approvalDecision.saving"
+          @click="submitApprovalDecision"
+        >
+          {{ approvalDecision.approved ? '通过' : '拒绝' }}
+        </el-button>
       </template>
     </el-dialog>
 
@@ -959,12 +1077,15 @@ import {
   listPamSessionInterventions,
   listPamSessions,
   collectPamTacacs,
+  decidePamApproval,
   detectPamBehaviorRisk,
   getPamTacacsCollector,
+  listPamApprovals,
   listPamTacacs,
   listPamTacacsRecords,
   reconcilePamTacacs,
   rejectPamAccessRequest,
+  requestPamApproval,
   reviewPamBreakGlass,
   revokePamJitGrant,
   savePamRemoteDesktopProfile,
@@ -973,6 +1094,7 @@ import {
 import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
+const canView = computed(() => authStore.hasPermission('netops.pam.view'))
 const canRequest = computed(() => authStore.hasPermission('netops.pam.request'))
 const canOperate = computed(() => authStore.hasPermission('netops.pam.operate'))
 const externalDestinations = [
@@ -1033,7 +1155,28 @@ const statusOptions = [
 ]
 
 const activeTab = ref('sessions')
-const loading = reactive({ sessions: false, requests: false, jit: false, batch: false, tacacs: false })
+const loading = reactive({ sessions: false, requests: false, jit: false, batch: false, tacacs: false, approvals: false })
+const approvalStateLabels = {
+  pending: '待审批',
+  approved: '已通过',
+  denied: '已拒绝',
+  expired: '已过期',
+}
+const approvals = reactive({ items: [], total: 0 })
+const approvalFilters = reactive({ state: 'pending', mine: false, page: 1, page_size: 20 })
+const approvalDialog = reactive({
+  visible: false,
+  saving: false,
+  form: { session_id: '', command_event_id: '', reason: '', ttl_seconds: 900 },
+})
+const approvalDecision = reactive({
+  visible: false,
+  saving: false,
+  row: null,
+  approved: true,
+  mfa_verified: false,
+  note: '',
+})
 const exporting = ref(false)
 const sessionFilters = reactive({
   search: '', status: '', access_level: '', connect_method: '', risk_level: '', page: 1, page_size: 20,
@@ -1432,6 +1575,103 @@ async function submitBehaviorRisk() {
   }
 }
 
+function approvalStateLabel(state) {
+  return approvalStateLabels[state] || state || '-'
+}
+
+function approvalStateType(state) {
+  if (state === 'approved') return 'success'
+  if (state === 'denied') return 'danger'
+  if (state === 'expired') return 'info'
+  return 'warning'
+}
+
+async function loadApprovals() {
+  loading.approvals = true
+  try {
+    const params = { page: approvalFilters.page, page_size: approvalFilters.page_size }
+    if (approvalFilters.state) params.state = approvalFilters.state
+    if (approvalFilters.mine) params.mine = true
+    const data = await listPamApprovals(params)
+    approvals.items = data?.items || []
+    approvals.total = data?.total || 0
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载命令审批失败'))
+  } finally {
+    loading.approvals = false
+  }
+}
+
+function resetApprovals() {
+  approvalFilters.page = 1
+  loadApprovals()
+}
+
+function openApprovalRequest(command) {
+  approvalDialog.form = {
+    session_id: command?.session_id || detail.session?.id || '',
+    command_event_id: command?.id || '',
+    reason: '',
+    ttl_seconds: 900,
+  }
+  approvalDialog.visible = true
+}
+
+async function submitApprovalRequest() {
+  const form = approvalDialog.form
+  if (!form.session_id.trim() || !form.command_event_id.trim()) {
+    ElMessage.warning('会话 ID 与命令事件 ID 不能为空')
+    return
+  }
+  approvalDialog.saving = true
+  try {
+    await requestPamApproval({
+      session_id: form.session_id.trim(),
+      command_event_id: form.command_event_id.trim(),
+      reason: form.reason.trim(),
+      ttl_seconds: form.ttl_seconds,
+    })
+    ElMessage.success('审批请求已提交')
+    approvalDialog.visible = false
+    if (activeTab.value === 'approvals') loadApprovals()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '提交审批请求失败'))
+  } finally {
+    approvalDialog.saving = false
+  }
+}
+
+function openApprovalDecision(row, approved) {
+  approvalDecision.row = row
+  approvalDecision.approved = approved
+  approvalDecision.mfa_verified = false
+  approvalDecision.note = ''
+  approvalDecision.visible = true
+}
+
+async function submitApprovalDecision() {
+  if (!approvalDecision.row) return
+  if (approvalDecision.approved && !approvalDecision.mfa_verified) {
+    ElMessage.warning('通过前需确认已完成 MFA 校验')
+    return
+  }
+  approvalDecision.saving = true
+  try {
+    const result = await decidePamApproval(approvalDecision.row.id, {
+      approved: approvalDecision.approved,
+      mfa_verified: approvalDecision.mfa_verified,
+      decision_note: approvalDecision.note.trim(),
+    })
+    ElMessage.success(`审批已${result?.state === 'approved' ? '通过' : '拒绝'}`)
+    approvalDecision.visible = false
+    loadApprovals()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '提交审批决定失败'))
+  } finally {
+    approvalDecision.saving = false
+  }
+}
+
 function errorMessage(error, fallback) {
   return error?.response?.data?.detail || fallback
 }
@@ -1491,6 +1731,7 @@ function reloadActive() {
   loadRequests()
   loadJitGrants()
   if (activeTab.value === 'batch') loadBatchOperations()
+  if (activeTab.value === 'approvals') loadApprovals()
   if (activeTab.value === 'tacacs') {
     loadTacacs()
     loadTacacsCollector()
@@ -1501,6 +1742,7 @@ function onTabChange(name) {
   if (name === 'sessions' && !sessions.items.length) loadSessions()
   if (name === 'jit' && !jitGrants.items.length) loadJitGrants()
   if (name === 'batch' && !batchOperations.items.length) loadBatchOperations()
+  if (name === 'approvals' && !approvals.items.length) loadApprovals()
   if (name === 'tacacs' && !tacacs.items.length) {
     loadTacacs()
     loadTacacsCollector()
