@@ -43,6 +43,8 @@
             <el-icon><Files /></el-icon>
             黄金基线
           </el-button>
+          <el-button v-if="canManage" :disabled="!canExport" @click="openConfirmDialog">确认差异</el-button>
+          <el-button v-if="canManage" :disabled="!canExport" @click="openSourceLinkDialog">关联来源</el-button>
           <el-button @click="openReports">
             <el-icon><DocumentChecked /></el-icon>
             报告审批
@@ -212,8 +214,129 @@
             </template>
           </el-table>
         </el-tab-pane>
+
+        <el-tab-pane label="验证工作流" name="workflows">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <span class="toolbar-desc">按设备记录变更前后快照、预检结果与执行阶段。</span>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button :loading="workflowsLoading" @click="loadWorkflows">刷新</el-button>
+              <el-button v-if="canManage" type="primary" :disabled="!deviceId" @click="openWorkflowDialog">新建工作流</el-button>
+            </div>
+          </div>
+          <el-table v-loading="workflowsLoading" :data="workflows" size="small" stripe max-height="480">
+            <el-table-column label="设备" min-width="160">
+              <template #default="{ row }">{{ deviceLabel(row.device_id) }}</template>
+            </el-table-column>
+            <el-table-column label="变更工单" width="140">
+              <template #default="{ row }">{{ row.change_order_id || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="阶段" width="110">
+              <template #default="{ row }"><el-tag size="small">{{ stageLabel(row.stage) }}</el-tag></template>
+            </el-table-column>
+            <el-table-column label="状态" width="110">
+              <template #default="{ row }"><el-tag size="small" type="info">{{ stageLabel(row.status) }}</el-tag></template>
+            </el-table-column>
+            <el-table-column label="预演" min-width="190">
+              <template #default="{ row }">
+                <span v-if="row.dry_run && Object.keys(row.dry_run).length">
+                  变更 {{ row.dry_run.changed_objects ?? 0 }} 个对象 · {{ row.dry_run.has_changes ? '有差异' : '无差异' }}
+                </span>
+                <span v-else class="netops-device-sub">未预演</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="执行人" width="120">
+              <template #default="{ row }">{{ row.executed_by || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="更新时间" width="170">
+              <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无变更验证工作流" :image-size="80" /></template>
+          </el-table>
+        </el-tab-pane>
       </el-tabs>
     </div>
+
+    <el-dialog v-model="confirmVisible" title="确认差异" width="520px">
+      <el-form label-width="100px">
+        <el-form-item label="确认状态">
+          <el-select v-model="confirmForm.status" style="width: 100%">
+            <el-option label="确认变更" value="confirmed" />
+            <el-option label="预期内变更" value="expected" />
+            <el-option label="接受风险" value="accepted_risk" />
+            <el-option label="误报" value="false_positive" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="confirmForm.note" type="textarea" :rows="3" maxlength="2000" show-word-limit />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="confirmVisible = false">取消</el-button>
+        <el-button type="primary" :loading="confirmSaving" @click="submitConfirm">提交确认</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="sourceLinkVisible" title="关联变更来源" width="560px">
+      <el-form label-width="100px">
+        <el-form-item label="来源类型">
+          <el-select v-model="sourceLinkForm.source_type" style="width: 100%">
+            <el-option label="变更工单" value="change_order" />
+            <el-option label="自动化任务" value="automation_task" />
+            <el-option label="审计事件" value="audit_event" />
+            <el-option label="外部工单" value="external_ticket" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="来源 ID">
+          <el-input v-model="sourceLinkForm.source_id" placeholder="工单号 / 任务 ID / 事件 ID" />
+        </el-form-item>
+        <el-form-item label="来源说明">
+          <el-input v-model="sourceLinkForm.source_label" maxlength="240" placeholder="可选，展示给审计人员" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="sourceLinkVisible = false">取消</el-button>
+        <el-button type="primary" :loading="sourceLinkSaving" @click="submitSourceLink">保存关联</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="workflowVisible" title="新建变更验证工作流" width="600px">
+      <el-form label-width="110px">
+        <el-form-item label="设备">
+          <el-input :model-value="deviceLabel(workflowForm.device_id)" disabled />
+        </el-form-item>
+        <el-form-item label="变更工单">
+          <el-input v-model="workflowForm.change_order_id" placeholder="可选，关联变更工单号" />
+        </el-form-item>
+        <el-form-item label="变更前快照">
+          <el-select v-model="workflowForm.before_snapshot_id" clearable filterable style="width: 100%">
+            <el-option v-for="item in snapshots" :key="item.id" :label="snapshotLabel(item)" :value="item.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="期望快照">
+          <el-select v-model="workflowForm.expected_snapshot_id" clearable filterable style="width: 100%">
+            <el-option v-for="item in snapshots" :key="item.id" :label="snapshotLabel(item)" :value="item.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="执行阶段">
+          <el-select v-model="workflowForm.stage" style="width: 100%">
+            <el-option v-for="stage in stageOptions" :key="stage.value" :label="stage.label" :value="stage.value" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="差异预演">
+          <el-switch v-model="workflowForm.dry_run" />
+          <span class="netops-device-sub" style="margin-left: 10px">选择前后快照后立即比较一次</span>
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="workflowForm.note" type="textarea" :rows="2" maxlength="2000" show-word-limit />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="workflowVisible = false">取消</el-button>
+        <el-button type="primary" :loading="workflowSaving" @click="submitWorkflow">创建工作流</el-button>
+      </template>
+    </el-dialog>
 
     <el-drawer v-model="objectVisible" title="对象差异详情" size="62%">
       <template v-if="activeObject">
@@ -466,7 +589,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   ArrowDown,
@@ -481,13 +604,17 @@ import {
 import {
   analyzeConfigDiff,
   approveConfigDiffReport,
+  confirmConfigDiff,
+  createConfigDiffWorkflow,
   createGoldenBaseline,
   deleteGoldenBaseline,
   exportConfigDiffReport,
   generateConfigDiffReport,
   getConfigDiffReport,
   listConfigDiffReports,
+  listConfigDiffWorkflows,
   listGoldenBaselines,
+  linkConfigDiffSource,
   listSnapshots,
   rejectConfigDiffReport,
 } from '@/api/modules/netops'
@@ -527,6 +654,39 @@ const baselineSaving = ref(false)
 const baselineForm = ref({ name: '', description: '', snapshot_id: '' })
 
 const canExport = computed(() => Boolean(result.value.device && result.value.snapshot_a && result.value.snapshot_b))
+
+const confirmVisible = ref(false)
+const confirmSaving = ref(false)
+const confirmForm = ref({ status: 'confirmed', note: '' })
+
+const sourceLinkVisible = ref(false)
+const sourceLinkSaving = ref(false)
+const sourceLinkForm = ref({ source_type: 'external_ticket', source_id: '', source_label: '' })
+
+const workflowVisible = ref(false)
+const workflowSaving = ref(false)
+const workflows = ref([])
+const workflowsLoading = ref(false)
+const workflowForm = ref({
+  device_id: '',
+  change_order_id: '',
+  before_snapshot_id: '',
+  expected_snapshot_id: '',
+  after_snapshot_id: '',
+  stage: 'precheck',
+  dry_run: true,
+  note: '',
+})
+
+const stageOptions = [
+  { value: 'precheck', label: '预检' },
+  { value: 'dry_run', label: '差异预演' },
+  { value: 'approval', label: '审批' },
+  { value: 'executing', label: '执行中' },
+  { value: 'postcheck', label: '执行后检查' },
+  { value: 'rollback', label: '回滚' },
+  { value: 'closed', label: '已关闭' },
+]
 
 const RISK_LABELS = { critical: '严重', high: '高', medium: '中', low: '低', info: '提示', none: '无' }
 const CHANGE_LABELS = { added: '新增', deleted: '删除', modified: '修改' }
@@ -789,6 +949,138 @@ async function removeBaseline(row) {
   ElMessage.success('黄金基线已删除')
   await loadBaselines()
 }
+
+function errorMessage(error, fallback) {
+  return error?.response?.data?.detail
+    || error?.response?.data?.message
+    || error?.message
+    || fallback
+}
+
+function stageLabel(value) {
+  return stageOptions.find(item => item.value === value)?.label || value || '-'
+}
+
+function deviceLabel(id) {
+  const item = devices.value.find(device => device.id === id)
+  return item ? (item.hostname || item.ip_address || item.id) : (id || '-')
+}
+
+function currentPair() {
+  const device = result.value.device || {}
+  const a = result.value.snapshot_a || {}
+  const b = result.value.snapshot_b || {}
+  return {
+    device_id: device.id || deviceId.value || '',
+    snapshot_a_id: a.id || snapshotA.value || '',
+    snapshot_b_id: b.id || snapshotB.value || '',
+  }
+}
+
+function openConfirmDialog() {
+  const pair = currentPair()
+  if (!pair.device_id || !pair.snapshot_a_id || !pair.snapshot_b_id) {
+    ElMessage.warning('请先完成一次快照对比')
+    return
+  }
+  confirmForm.value = { status: 'confirmed', note: '' }
+  confirmVisible.value = true
+}
+
+async function submitConfirm() {
+  const pair = currentPair()
+  confirmSaving.value = true
+  try {
+    await confirmConfigDiff({ ...pair, ...confirmForm.value })
+    ElMessage.success('差异确认已记录')
+    confirmVisible.value = false
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '差异确认失败'))
+  } finally {
+    confirmSaving.value = false
+  }
+}
+
+function openSourceLinkDialog() {
+  const pair = currentPair()
+  if (!pair.device_id || !pair.snapshot_a_id || !pair.snapshot_b_id) {
+    ElMessage.warning('请先完成一次快照对比')
+    return
+  }
+  sourceLinkForm.value = { source_type: 'external_ticket', source_id: '', source_label: '' }
+  sourceLinkVisible.value = true
+}
+
+async function submitSourceLink() {
+  if (!sourceLinkForm.value.source_id.trim()) {
+    ElMessage.warning('请填写来源 ID')
+    return
+  }
+  const pair = currentPair()
+  sourceLinkSaving.value = true
+  try {
+    await linkConfigDiffSource({ ...pair, ...sourceLinkForm.value, source_id: sourceLinkForm.value.source_id.trim() })
+    ElMessage.success('变更来源已关联，后续对比会重新计算')
+    sourceLinkVisible.value = false
+    await analyze()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '关联变更来源失败'))
+  } finally {
+    sourceLinkSaving.value = false
+  }
+}
+
+function openWorkflowDialog() {
+  const pair = currentPair()
+  workflowForm.value = {
+    device_id: pair.device_id || deviceId.value || '',
+    change_order_id: '',
+    before_snapshot_id: pair.snapshot_a_id || '',
+    expected_snapshot_id: pair.snapshot_b_id || '',
+    after_snapshot_id: '',
+    stage: 'precheck',
+    dry_run: true,
+    note: '',
+  }
+  workflowVisible.value = true
+}
+
+async function submitWorkflow() {
+  if (!workflowForm.value.device_id) {
+    ElMessage.warning('请先选择设备')
+    return
+  }
+  workflowSaving.value = true
+  try {
+    const data = await createConfigDiffWorkflow(workflowForm.value)
+    const changed = data?.dry_run?.changed_objects
+    ElMessage.success(changed == null ? '变更验证工作流已创建' : `工作流已创建，预演变更 ${changed} 个对象`)
+    workflowVisible.value = false
+    await loadWorkflows()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '创建工作流失败'))
+  } finally {
+    workflowSaving.value = false
+  }
+}
+
+async function loadWorkflows() {
+  workflowsLoading.value = true
+  try {
+    const params = {}
+    if (deviceId.value) params.device_id = deviceId.value
+    const data = await listConfigDiffWorkflows(params)
+    workflows.value = data?.items || []
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载变更验证工作流失败'))
+  } finally {
+    workflowsLoading.value = false
+  }
+}
+
+watch(activeTab, (tab) => {
+  if (tab === 'workflows') loadWorkflows()
+})
 
 onMounted(loadDevices)
 </script>

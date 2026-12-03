@@ -9,12 +9,13 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.response import Response
 
-from netops.core.audit import mirror_event
+from netops.core.audit import mirror_event, mirror_failure
 from netops.core.db import engine_connection
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
 from . import (
     diff_reports,
+    diff_workflow_ops,
     diff_service,
     drift_notifications,
     drift_service,
@@ -61,6 +62,9 @@ class ConfigDiffViewSet(NetopsServiceViewSet):
         'report_approve': 'netops.config.manage',
         'report_reject': 'netops.config.manage',
         'report_export': 'netops.config.view',
+        'confirm': 'netops.config.manage',
+        'source_links': 'netops.config.manage',
+        'workflows': 'netops.config.view',
     }
 
     @action(detail=False, methods=['post'])
@@ -117,6 +121,123 @@ class ConfigDiffViewSet(NetopsServiceViewSet):
 
         if not user_has_permissions(request.user, ['netops.config.manage']):
             raise PermissionDenied('缺少 netops.config.manage 权限。')
+
+    @action(detail=False, methods=['post'], url_path='confirm')
+    def confirm(self, request):
+        self._require_manage(request)
+        data = request.data if isinstance(request.data, dict) else {}
+        try:
+            with engine_connection() as conn:
+                result = _run(
+                    diff_workflow_ops.confirm, conn, data,
+                    actor=request.user.username,
+                )
+        except Exception:
+            mirror_failure(
+                request,
+                action='netops.diff.confirm',
+                title='配置 Diff 人工确认',
+                error='差异确认失败，请检查快照与设备。',
+                resource_type='netops.config.diff_confirmation',
+                resource_id=str(data.get('device_id') or ''),
+            )
+            raise
+        mirror_event(
+            request,
+            action='netops.diff.confirm',
+            title='配置 Diff 人工确认',
+            summary=f"{data.get('device_id')} → {result.get('status')}",
+            resource_type='netops.config.diff_confirmation',
+            resource_id=result.get('id'),
+            resource_name=str(data.get('device_id') or ''),
+            metadata={
+                'snapshot_a_id': data.get('snapshot_a_id'),
+                'snapshot_b_id': data.get('snapshot_b_id'),
+                'status': result.get('status'),
+            },
+        )
+        return Response(result, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=['post'], url_path='source-links')
+    def source_links(self, request):
+        self._require_manage(request)
+        data = request.data if isinstance(request.data, dict) else {}
+        try:
+            with engine_connection() as conn:
+                result = _run(
+                    diff_workflow_ops.link_source, conn, data,
+                    actor=request.user.username,
+                )
+        except Exception:
+            mirror_failure(
+                request,
+                action='netops.diff.source_link',
+                title='关联配置 Diff 来源',
+                error='差异来源关联失败，请检查快照与来源。',
+                resource_type='netops.config.diff_source_link',
+                resource_id=str(data.get('device_id') or ''),
+            )
+            raise
+        mirror_event(
+            request,
+            action='netops.diff.source_link',
+            title='关联配置 Diff 来源',
+            summary=f"{data.get('device_id')} · {result.get('source_type')} "
+                    f"{data.get('source_id')}",
+            resource_type='netops.config.diff_source_link',
+            resource_id=result.get('id'),
+            resource_name=str(data.get('source_id') or ''),
+            metadata={
+                'source_type': result.get('source_type'),
+                'source_id': data.get('source_id'),
+                'snapshot_a_id': data.get('snapshot_a_id'),
+                'snapshot_b_id': data.get('snapshot_b_id'),
+            },
+        )
+        return Response(result, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=['get', 'post'], url_path='workflows')
+    def workflows(self, request):
+        if request.method == 'POST':
+            self._require_manage(request)
+            data = request.data if isinstance(request.data, dict) else {}
+            try:
+                with engine_connection() as conn:
+                    result = _run(
+                        diff_workflow_ops.create_workflow, conn, data,
+                        actor=request.user.username,
+                    )
+            except Exception:
+                mirror_failure(
+                    request,
+                    action='netops.diff.workflow.create',
+                    title='创建配置变更验证工作流',
+                    error='变更验证工作流创建失败，请检查设备与快照。',
+                    resource_type='netops.config.validation_workflow',
+                    resource_id=str(data.get('device_id') or ''),
+                )
+                raise
+            mirror_event(
+                request,
+                action='netops.diff.workflow.create',
+                title='创建配置变更验证工作流',
+                summary=f"{data.get('device_id')} · {result.get('stage')}",
+                resource_type='netops.config.validation_workflow',
+                resource_id=result.get('id'),
+                resource_name=str(data.get('device_id') or ''),
+                metadata={
+                    'stage': result.get('stage'),
+                    'dry_run': result.get('dry_run') or {},
+                    'risk_summary': result.get('risk_summary') or {},
+                },
+            )
+            return Response(result, status=status.HTTP_201_CREATED)
+
+        with engine_connection() as conn:
+            payload = _run(
+                diff_workflow_ops.list_workflows, conn, request.query_params,
+            )
+        return Response(payload)
 
     @action(detail=False, methods=['get', 'post'], url_path='reports')
     def reports(self, request):
