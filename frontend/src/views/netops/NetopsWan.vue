@@ -43,6 +43,10 @@
             <el-icon><RefreshRight /></el-icon>
             刷新
           </el-button>
+          <el-button v-if="canManage" :loading="collectionTriggering" @click="runWanCollection">
+            <el-icon><RefreshRight /></el-icon>
+            手动采集
+          </el-button>
           <el-button v-if="canManage && activeTab === 'windows'" type="primary" @click="openWindowDialog">
             <el-icon><Plus /></el-icon>
             新建维护窗口
@@ -972,6 +976,25 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="collectionResult.visible" title="WAN 采集结果" width="680px">
+      <el-descriptions :column="3" border size="small">
+        <el-descriptions-item label="链路总数">{{ collectionResult.total }}</el-descriptions-item>
+        <el-descriptions-item label="成功">{{ collectionResult.counts.success || 0 }}</el-descriptions-item>
+        <el-descriptions-item label="失败">{{ collectionResult.counts.failed || 0 }}</el-descriptions-item>
+      </el-descriptions>
+      <el-table :data="collectionResult.results" size="small" stripe max-height="360" style="margin-top: 12px">
+        <el-table-column prop="link_id" label="链路" min-width="180" />
+        <el-table-column prop="collection_status" label="采集状态" width="140" />
+        <el-table-column prop="health_status" label="健康状态" width="120" />
+        <el-table-column prop="error_message" label="错误" min-width="220">
+          <template #default="{ row }">{{ row.error_message || row.error_code || '-' }}</template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button type="primary" @click="collectionResult.visible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
     <el-drawer v-model="reportVisible" :title="`WAN 报表 · ${activeReport?.report_type || ''}`" size="60%">
       <div v-loading="reportDetailLoading">
         <template v-if="activeReport">
@@ -1265,6 +1288,7 @@ import {
   saveWanSla,
   testWanLinkCollection,
   testWanLinkConfig,
+  triggerWanCollection,
   updateWanAlertWorkflow,
   updateWanCapacityRecommendation,
   updateWanLink,
@@ -1277,6 +1301,8 @@ const canManage = computed(() => authStore.hasPermission('netops.wan.manage'))
 
 const activeTab = ref('links')
 const loading = ref(false)
+const collectionTriggering = ref(false)
+const collectionResult = reactive({ visible: false, total: 0, counts: {}, results: [] })
 const items = ref([])
 const total = ref(0)
 const page = ref(1)
@@ -2545,6 +2571,32 @@ async function markReportExported() {
     await loadReports()
   } catch (error) {
     ElMessage.error(errorText(error, '标记导出失败'))
+  }
+}
+
+async function runWanCollection() {
+  try {
+    await ElMessageBox.confirm(
+      '将立即对全部启用的 WAN 链路执行一次采集，可能持续数十秒。',
+      '手动触发 WAN 采集',
+      { type: 'warning', confirmButtonText: '开始采集' },
+    )
+  } catch {
+    return
+  }
+  collectionTriggering.value = true
+  try {
+    const result = await triggerWanCollection()
+    collectionResult.total = result?.total || 0
+    collectionResult.counts = result?.counts || {}
+    collectionResult.results = result?.results || []
+    collectionResult.visible = true
+    ElMessage.success(`已采集 ${collectionResult.total} 条 WAN 链路`)
+    if (activeTab.value === 'links') load()
+  } catch (error) {
+    ElMessage.error(errorText(error, '手动触发 WAN 采集失败'))
+  } finally {
+    collectionTriggering.value = false
   }
 }
 

@@ -34,6 +34,7 @@ from . import (
     host_resources,
     knowledge_graph,
     services,
+    wan_collection_ops,
     wan_interface_ops,
     wan_line_ops,
     wan_ops,
@@ -80,6 +81,12 @@ class WanLineProbeUnavailable(APIException):
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     default_detail = 'WAN 线路探测与 SLA 依赖 PostgreSQL，当前数据库不可用。'
     default_code = 'wan_line_probe_unavailable'
+
+
+class WanCollectionThrottled(APIException):
+    status_code = status.HTTP_429_TOO_MANY_REQUESTS
+    default_detail = 'WAN 采集触发过于频繁，请稍后重试。'
+    default_code = 'wan_collection_throttled'
 
 
 def _run_line(function, *args, **kwargs):
@@ -1287,6 +1294,7 @@ class WanLinkViewSet(NetopsServiceViewSet):
         'archive': 'netops.wan.view',
         'test_config': 'netops.wan.view',
         'test_collection': 'netops.wan.view',
+        'trigger': 'netops.wan.view',
         'line_sla': 'netops.wan.view',
         'quality_slots': 'netops.wan.view',
         'probe_samples': 'netops.wan.view',
@@ -1587,6 +1595,28 @@ class WanLinkViewSet(NetopsServiceViewSet):
         if result is None:
             raise NotFound('WAN 链路不存在')
         return Response(result)
+
+    @action(detail=False, methods=['post'])
+    def trigger(self, request):
+        _require_permission(request, 'netops.wan.manage', '没有手动触发 WAN 采集的权限。')
+        try:
+            with engine_connection() as conn:
+                payload = wan_collection_ops.trigger(conn, self.netops_user())
+        except wan_collection_ops.WanCollectionThrottled as exc:
+            raise WanCollectionThrottled(str(exc)) from exc
+        except wan_collection_ops.WanCollectionBusy as exc:
+            raise NetopsConflict(str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+            raise translate_engine_exception(exc) from exc
+        mirror_event(
+            request,
+            action='netops.wan.collection.trigger',
+            title='手动触发 WAN 采集',
+            summary=f"采集 {payload.get('total') or 0} 条链路",
+            resource_type='netops.wan.collection',
+            metadata={'counts': payload.get('counts') or {}},
+        )
+        return Response(payload)
 
     @action(detail=False, methods=['get'])
     def options(self, request):
