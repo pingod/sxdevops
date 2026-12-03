@@ -2015,6 +2015,7 @@ class SubnetViewSet(NetopsServiceViewSet):
         'analytics': 'netops.ipam.view',
         'summary': 'netops.ipam.view',
         'batch_network_type': 'netops.ipam.manage',
+        'batch_delete': 'netops.ipam.manage',
         'next_available_ip': 'netops.ipam.view',
         'next_available_prefix': 'netops.ipam.view',
         'delete_preview': 'netops.ipam.view',
@@ -2160,6 +2161,28 @@ class SubnetViewSet(NetopsServiceViewSet):
                 'updated': payload.get('updated'),
                 'ids': payload.get('ids') or [],
             },
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['post'], url_path='batch-delete')
+    def batch_delete(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        with engine_connection() as conn:
+            payload = _run(
+                ipam_prefix_ops.delete_batch, conn,
+                self.netops_user(),
+                data.get('ids'),
+                data.get('expected_revisions'),
+                audit_context=_auth_context(self, request),
+            )
+        mirror_event(
+            request,
+            action='netops.ipam.prefix.batch_delete',
+            title='批量删除 IP 前缀',
+            summary=f"删除 {payload.get('deleted') or 0} 个前缀",
+            resource_type='prefix',
+            resource_id='batch',
+            metadata={'deleted': payload.get('deleted'), 'ids': payload.get('ids') or []},
         )
         return Response(payload)
 

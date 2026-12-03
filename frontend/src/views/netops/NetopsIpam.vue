@@ -42,6 +42,7 @@
           <el-button v-if="canManage" @click="openSpaceDialog()">新建地址空间</el-button>
           <el-button v-if="canManage" :disabled="!pendingSelection.length" @click="openBatchSpaceDialog">批量归位</el-button>
           <el-button v-if="canManage" :disabled="!subnetSelection.length" @click="openBatchTypeDialog">批量分类</el-button>
+          <el-button v-if="canManage" type="danger" plain :disabled="!subnetSelection.length" @click="openBatchDeleteDialog">批量删除</el-button>
           <el-button @click="openImportDialog">接口前缀导入</el-button>
           <el-button v-if="canManage" type="primary" @click="openSubnetDialog()">新建前缀</el-button>
         </div>
@@ -1176,6 +1177,36 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="deleteDialog.visible" title="批量删除 IP 前缀" width="560px">
+      <el-alert
+        type="warning"
+        :closable="false"
+        show-icon
+        title="删除不可撤销。所选前缀下若仍有在用地址、地址池、VIP 或 DHCP 租约，整批删除会被拒绝。"
+        style="margin-bottom: 12px"
+      />
+      <el-form label-width="110px">
+        <el-form-item label="所选前缀">
+          <span class="netops-device-sub">{{ deleteDialog.rows.length }} 个</span>
+        </el-form-item>
+        <el-form-item label="前缀">
+          <div class="netops-device-sub" style="max-height: 120px; overflow: auto">
+            {{ deleteDialog.rows.map((row) => row.prefix).join('、') }}
+          </div>
+        </el-form-item>
+        <el-form-item label="并发控制">
+          <span class="netops-device-sub">携带各行修订号，任一过期则整批回滚</span>
+        </el-form-item>
+        <el-form-item label="确认">
+          <el-checkbox v-model="deleteDialog.confirmed">我已确认删除以上前缀及其关联数据</el-checkbox>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="deleteDialog.visible = false">取消</el-button>
+        <el-button type="danger" :loading="deleteDialog.saving" :disabled="!deleteDialog.confirmed" @click="saveBatchDelete">删除</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="importDialog.visible" title="从接口预览导入前缀" width="920px" top="5vh">
       <div class="netops-drawer-toolbar">
         <el-select v-model="importDialog.status" style="width: 140px" @change="applyImportFilters">
@@ -1325,6 +1356,7 @@ import echarts from '@/lib/echarts'
 import {
   allocateSubnetAddress,
   assignIpamVlanGroup,
+  batchDeleteIpamSubnets,
   batchSetIpamNetworkType,
   createIpamAggregate,
   createIpamAsn,
@@ -1506,6 +1538,12 @@ const typeDialog = reactive({
   rows: [],
   networkType: 'unclassified',
   useRevision: true,
+})
+const deleteDialog = reactive({
+  visible: false,
+  saving: false,
+  rows: [],
+  confirmed: false,
 })
 const spaceMoveDialog = reactive({
   visible: false,
@@ -2522,6 +2560,34 @@ async function saveBatchNetworkType() {
     ElMessage.error(errorMessage(error, '批量设置网络类型失败'))
   } finally {
     typeDialog.saving = false
+  }
+}
+
+function openBatchDeleteDialog() {
+  if (!subnetSelection.value.length) return
+  deleteDialog.rows = [...subnetSelection.value]
+  deleteDialog.confirmed = false
+  deleteDialog.visible = true
+}
+
+async function saveBatchDelete() {
+  if (!deleteDialog.rows.length || !deleteDialog.confirmed) return
+  deleteDialog.saving = true
+  try {
+    const payload = {
+      ids: deleteDialog.rows.map((row) => row.id),
+      expected_revisions: {},
+    }
+    deleteDialog.rows.forEach((row) => { payload.expected_revisions[row.id] = row.revision || 1 })
+    const result = await batchDeleteIpamSubnets(payload)
+    ElMessage.success(`已删除 ${result?.deleted || 0} 个前缀`)
+    deleteDialog.visible = false
+    subnetSelection.value = []
+    await Promise.all([loadSubnets(), loadClassification()])
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '批量删除前缀失败'))
+  } finally {
+    deleteDialog.saving = false
   }
 }
 

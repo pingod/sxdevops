@@ -347,3 +347,90 @@ def load_scope_integrity(conn, user, *, now=None) -> dict:
         'scope_limited': visible is not None,
         'generated_at': _timestamp(now),
     }
+
+
+MAX_BATCH_DELETE = 200
+
+_DELETE_ERROR_MESSAGES = (
+    ('revision is stale', '前缀版本已过期，请刷新后重试。'),
+    ('must include every selected', 'expected_revisions 必须覆盖全部所选前缀。'),
+    ('must not contain duplicates', 'ids 不能重复。'),
+    ('non-empty list', 'ids 不能为空。'),
+    ('active formal ip addresses', '所选前缀下仍有在用正式地址，请先释放、迁移或删除地址。'),
+    ('ip pools', '所选前缀下仍有地址池，请先删除地址池。'),
+    ('vip records', '所选前缀仍关联 VIP，请先迁移或删除 VIP。'),
+    ('dhcp lease', '所选前缀仍有 DHCP 租约，请先处理租约。'),
+)
+
+
+def normalize_batch_ids(ids) -> list[str]:
+    """校验批量删除的前缀 ID 列表。"""
+    if isinstance(ids, str) or not isinstance(ids, (list, tuple)):
+        raise ValueError('ids 必须是非空数组。')
+    normalized = [_text(value) for value in ids]
+    if not normalized or any(not value for value in normalized):
+        raise ValueError('ids 不能为空。')
+    if len(normalized) > MAX_BATCH_DELETE:
+        raise ValueError(f'单次最多删除 {MAX_BATCH_DELETE} 个前缀。')
+    if len(set(normalized)) != len(normalized):
+        raise ValueError('ids 不能重复。')
+    return normalized
+
+
+def normalize_expected_revisions(expected_revisions, ids) -> dict[str, int]:
+    """校验每个所选前缀都带有正整数修订号。"""
+    if not isinstance(expected_revisions, dict):
+        raise ValueError('expected_revisions 必须覆盖全部所选前缀。')
+    revisions: dict[str, int] = {}
+    for prefix_id in ids:
+        value = expected_revisions.get(prefix_id)
+        if value in (None, ''):
+            raise ValueError('expected_revisions 必须覆盖全部所选前缀。')
+        try:
+            revision = int(value)
+        except (TypeError, ValueError):
+            raise ValueError(
+                f'前缀 {prefix_id} 的 expected_revision 必须是整数。'
+            ) from None
+        if revision < 1:
+            raise ValueError(
+                f'前缀 {prefix_id} 的 expected_revision 必须是正整数。'
+            )
+        revisions[prefix_id] = revision
+    return revisions
+
+
+def _delete_message(text) -> str:
+    lowered = str(text or '').lower()
+    for marker, chinese in _DELETE_ERROR_MESSAGES:
+        if marker in lowered:
+            return chinese
+    return '批量删除前缀失败，请检查前缀状态与依赖后重试。'
+
+
+def delete_batch(conn, user, ids, expected_revisions=None, audit_context=None) -> dict:
+    """按修订号批量删除可见前缀；返回删除计数与规范化后的 ID 列表。"""
+    normalized = normalize_batch_ids(ids)
+    revisions = normalize_expected_revisions(expected_revisions, normalized)
+    visible = resource_scope(conn, user)
+    if visible is not None:
+        allowed = set(visible)
+        if any(prefix_id not in allowed for prefix_id in normalized):
+            raise PermissionError('当前账号没有部分所选前缀的删除权限。')
+    try:
+        result = _service().delete_subnets(
+            normalized,
+            expected_revisions=revisions,
+            audit_context=audit_context,
+        )
+    except LookupError:
+        raise LookupError('部分前缀不存在或不可见。') from None
+    except ValueError as exc:
+        raise ValueError(_delete_message(exc)) from None
+    result = result if isinstance(result, dict) else {}
+    return {
+        'ok': True,
+        'deleted': _as_int(result.get('deleted')),
+        'failed': _as_int(result.get('failed')),
+        'ids': normalized,
+    }

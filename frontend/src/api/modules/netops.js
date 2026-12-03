@@ -695,6 +695,7 @@ export const getIpamClassificationSummary = (params = {}) => request.get('/netop
 export const getIpamUtilizationAnalytics = (params = {}) => request.get('/netops/ipam-subnets/analytics/', { params })
 export const getIpamCapacitySummary = (params = {}) => request.get('/netops/ipam-subnets/summary/', { params })
 export const batchSetIpamNetworkType = (data) => request.post('/netops/ipam-subnets/batch-network-type/', data)
+export const batchDeleteIpamSubnets = (data) => request.post('/netops/ipam-subnets/batch-delete/', data)
 
 // IPAM 原生模型目录
 export const listIpamVlanGroups = (params = {}) => request.get('/netops/ipam-vlan-groups/', { params })
