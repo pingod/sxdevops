@@ -17,6 +17,7 @@ from . import (
     diagnostics,
     document_lifecycle_ops,
     ingestion,
+    official_source_ops,
     services,
     sources,
     traces,
@@ -316,6 +317,10 @@ class KnowledgeIngestionImportViewSet(NetopsServiceViewSet):
     rbac_permissions = {
         'enterprise_sop': 'netops.knowledge.manage',
         'official_file': 'netops.knowledge.manage',
+        'official_source_suggestions': 'netops.knowledge.view',
+        'official_source_suggestion_review': 'netops.knowledge.manage',
+        'official_seed_batch': 'netops.knowledge.manage',
+        'official_site_alerts': 'netops.knowledge.view',
     }
 
     @action(detail=False, methods=['post'], url_path='enterprise-sop', url_name='enterprise-sop')
@@ -355,6 +360,76 @@ class KnowledgeIngestionImportViewSet(NetopsServiceViewSet):
             resource_name=_summary_text(request.data or {}, 'name'),
         )
         return Response(payload, status=202 if payload.get('continuation_required') else 200)
+
+    @action(
+        detail=False,
+        methods=['get'],
+        url_path='official-source-suggestions',
+        url_name='official-source-suggestions',
+    )
+    def official_source_suggestions(self, request):
+        return Response(
+            _run(official_source_ops.list_suggestions, request.query_params, self.netops_user())
+        )
+
+    @action(
+        detail=False,
+        methods=['post'],
+        url_path=r'official-source-suggestions/(?P<suggestion_id>[^/]+)/review',
+        url_name='official-source-suggestion-review',
+    )
+    def official_source_suggestion_review(self, request, suggestion_id=None):
+        payload = _run(
+            official_source_ops.review_suggestion,
+            suggestion_id,
+            request.data or {},
+            self.netops_user(),
+        )
+        decision = str((request.data or {}).get('decision') or '').strip().lower()
+        mirror_event(
+            request=request,
+            action='knowledge.ingestion.official_suggestion_review',
+            title=f'复核官方来源建议 {suggestion_id}',
+            summary='通过并导入' if decision == 'approve' else '驳回',
+            resource_type='netops_knowledge_official_suggestion',
+            resource_id=str(suggestion_id or ''),
+            resource_name=_summary_text(payload, 'vendor', 'product_model', 'suggested_url'),
+        )
+        return Response(payload)
+
+    @action(
+        detail=False,
+        methods=['post'],
+        url_path='official-seed-batch',
+        url_name='official-seed-batch',
+    )
+    def official_seed_batch(self, request):
+        payload = _run(
+            official_source_ops.submit_seed_batch, request.data or {}, self.netops_user()
+        )
+        mirror_event(
+            request=request,
+            action='knowledge.ingestion.official_seed_batch',
+            title=f'批量采集官方 Seed {payload.get("batch_id") or ""}',
+            summary=(
+                f'共 {payload.get("item_count") or 0} 条，成功 {payload.get("succeeded_count") or 0} 条，'
+                f'失败 {payload.get("failed_count") or 0} 条'
+            ),
+            resource_type='netops_knowledge_official_seed_batch',
+            resource_id=str(payload.get('batch_id') or ''),
+        )
+        return Response(payload, status=202)
+
+    @action(
+        detail=False,
+        methods=['get'],
+        url_path='official-site-alerts',
+        url_name='official-site-alerts',
+    )
+    def official_site_alerts(self, request):
+        return Response(
+            _run(official_source_ops.list_site_alerts, request.query_params, self.netops_user())
+        )
 
 
 class KnowledgeCatalogViewSet(NetopsServiceViewSet):

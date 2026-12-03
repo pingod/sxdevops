@@ -1177,6 +1177,10 @@ export const cancelKnowledgeIngestionJob = (id, data = {}) => request.post(`/net
 export const retryKnowledgeIngestionJob = (id, data = {}) => request.post(`/netops/knowledge/ingestion/jobs/${encodeURIComponent(id)}/retry/`, data)
 export const importKnowledgeEnterpriseSop = (formData) => request.post('/netops/knowledge/ingestion/enterprise-sop/', formData, { headers: { 'Content-Type': 'multipart/form-data' } })
 export const importKnowledgeOfficialFile = (formData) => request.post('/netops/knowledge/ingestion/official-file/', formData, { headers: { 'Content-Type': 'multipart/form-data' } })
+export const listKnowledgeOfficialSuggestions = (params = {}) => request.get('/netops/knowledge/ingestion/official-source-suggestions/', { params })
+export const reviewKnowledgeOfficialSuggestion = (id, data) => request.post(`/netops/knowledge/ingestion/official-source-suggestions/${encodeURIComponent(id)}/review/`, data)
+export const submitKnowledgeOfficialSeedBatch = (data) => request.post('/netops/knowledge/ingestion/official-seed-batch/', data)
+export const listKnowledgeOfficialSiteAlerts = (params = {}) => request.get('/netops/knowledge/ingestion/official-site-alerts/', { params })
 
 export async function streamKnowledgeAssistant(data, handlers = {}) {
   const { signal, onEvent } = handlers

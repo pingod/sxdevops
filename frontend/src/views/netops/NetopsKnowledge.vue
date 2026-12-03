@@ -1028,6 +1028,105 @@
             </el-table-column>
           </el-table>
         </el-tab-pane>
+
+        <el-tab-pane label="官方来源" name="official">
+          <div class="netops-diagnostic-stats">
+            <div class="netops-diagnostic-stat">
+              <span class="stat-value">{{ officialSuggestionSummary.pending }}</span>
+              <span class="stat-label">待复核</span>
+            </div>
+            <div class="netops-diagnostic-stat">
+              <span class="stat-value">{{ officialSuggestionSummary.approved }}</span>
+              <span class="stat-label">已通过</span>
+            </div>
+            <div class="netops-diagnostic-stat">
+              <span class="stat-value">{{ officialSuggestionSummary.rejected }}</span>
+              <span class="stat-label">已驳回</span>
+            </div>
+            <div class="netops-diagnostic-stat">
+              <span class="stat-value">{{ officialSuggestionSummary.imported }}</span>
+              <span class="stat-label">已导入</span>
+            </div>
+            <div class="netops-diagnostic-stat">
+              <span class="stat-value">{{ officialSiteAlerts.items.length }}</span>
+              <span class="stat-label">站点告警</span>
+            </div>
+          </div>
+          <div class="netops-toolbar">
+            <span class="netops-device-sub">检索未命中时引擎会把白名单官方来源建议写入待复核队列；通过后触发官方 URL 导入与回检，已复核的 URL 可按限速批量采集。</span>
+            <el-select v-model="officialSuggestions.status" style="width: 140px" @change="loadOfficialSuggestions">
+              <el-option label="待复核" value="pending" />
+              <el-option label="已通过" value="approved" />
+              <el-option label="已驳回" value="rejected" />
+              <el-option label="已导入" value="imported" />
+              <el-option label="采集中" value="collecting" />
+              <el-option label="导入失败" value="failed" />
+              <el-option label="全部状态" value="all" />
+            </el-select>
+            <el-input
+              v-model="officialSuggestions.search"
+              placeholder="搜索厂商、型号或 URL"
+              clearable
+              style="width: 220px"
+              @keyup.enter="loadOfficialSuggestions"
+              @clear="loadOfficialSuggestions"
+            />
+            <el-button :loading="loading.officialSuggestions" @click="loadOfficialSuggestions">查询</el-button>
+            <el-button v-if="canManage" type="primary" plain @click="openOfficialSeedDialog">批量采集 Seed</el-button>
+            <el-button :loading="loading.officialAlerts" @click="loadOfficialSiteAlerts">刷新站点告警</el-button>
+          </div>
+          <el-table v-loading="loading.officialSuggestions" :data="officialSuggestions.items" size="small" empty-text="暂无官方来源建议">
+            <el-table-column label="创建时间" width="170">
+              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+            </el-table-column>
+            <el-table-column prop="vendor" label="厂商" width="130" show-overflow-tooltip />
+            <el-table-column prop="product_model" label="型号" width="150" show-overflow-tooltip />
+            <el-table-column prop="software_release" label="软件版本" width="130" show-overflow-tooltip />
+            <el-table-column prop="feature" label="特性" width="120" show-overflow-tooltip />
+            <el-table-column prop="suggested_url" label="建议 URL" min-width="240" show-overflow-tooltip />
+            <el-table-column label="状态" width="110">
+              <template #default="{ row }">
+                <el-tag size="small" :type="officialSuggestionType(row.status)">
+                  {{ row.status_label || row.status || '-' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="error_code" label="错误码" width="140" show-overflow-tooltip />
+            <el-table-column label="操作" width="90" fixed="right">
+              <template #default="{ row }">
+                <el-button
+                  v-if="canManage && row.status === 'pending'"
+                  link
+                  type="primary"
+                  size="small"
+                  @click="openOfficialReview(row)"
+                >复核</el-button>
+                <span v-else class="netops-device-sub">-</span>
+              </template>
+            </el-table-column>
+          </el-table>
+
+          <div class="netops-device-sub" style="margin: 16px 0 6px">站点采集告警（{{ officialSiteAlerts.items.length }}）</div>
+          <el-table v-loading="loading.officialAlerts" :data="officialSiteAlerts.items" size="small" empty-text="暂无站点告警">
+            <el-table-column label="最近发现" width="170">
+              <template #default="{ row }">{{ formatTime(row.last_seen_at) }}</template>
+            </el-table-column>
+            <el-table-column prop="host" label="站点" width="200" show-overflow-tooltip />
+            <el-table-column label="级别" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.severity === 'major' ? 'danger' : 'warning'">
+                  {{ row.severity_label || row.severity || '-' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="title" label="告警" min-width="200" show-overflow-tooltip />
+            <el-table-column prop="alert_code" label="错误码" width="150" show-overflow-tooltip />
+            <el-table-column label="观测 / 失败" width="120">
+              <template #default="{ row }">{{ row.observed_count || 0 }} / {{ row.failure_count || 0 }}</template>
+            </el-table-column>
+            <el-table-column prop="status" label="状态" width="100" />
+          </el-table>
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -1844,6 +1943,137 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="officialReviewDialog.visible" title="复核官方来源建议" width="620px">
+      <el-form label-width="110px">
+        <el-form-item label="建议标识">
+          <span class="netops-device-sub">{{ officialReviewDialog.id }}</span>
+        </el-form-item>
+        <el-form-item label="建议 URL">
+          <span class="netops-device-sub" style="word-break: break-all">{{ officialReviewDialog.suggestedUrl || '-' }}</span>
+        </el-form-item>
+        <el-form-item label="复核结论" required>
+          <el-radio-group v-model="officialReviewDialog.decision">
+            <el-radio value="approve">通过并导入</el-radio>
+            <el-radio value="reject">驳回</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <template v-if="officialReviewDialog.decision === 'approve'">
+          <el-form-item label="厂商" required>
+            <el-input v-model="officialReviewDialog.vendor" maxlength="128" />
+          </el-form-item>
+          <el-form-item label="型号" required>
+            <el-input v-model="officialReviewDialog.productModel" maxlength="256" />
+          </el-form-item>
+          <el-form-item label="软件版本" required>
+            <el-input v-model="officialReviewDialog.softwareRelease" maxlength="128" />
+          </el-form-item>
+          <el-form-item label="特性" required>
+            <el-input v-model="officialReviewDialog.feature" maxlength="128" />
+          </el-form-item>
+          <el-form-item label="官方 URL" required>
+            <el-input v-model="officialReviewDialog.url" maxlength="4096" placeholder="默认沿用建议 URL" />
+          </el-form-item>
+          <el-form-item label="来源类型">
+            <el-select v-model="officialReviewDialog.sourceKind" style="width: 100%">
+              <el-option label="产品页" value="product_page" />
+              <el-option label="配置指南" value="configuration_guide" />
+              <el-option label="命令参考" value="command_reference" />
+              <el-option label="发行说明" value="release_note" />
+              <el-option label="排障指南" value="troubleshooting_guide" />
+              <el-option label="产品支持" value="product_support" />
+            </el-select>
+          </el-form-item>
+        </template>
+      </el-form>
+      <template #footer>
+        <el-button @click="officialReviewDialog.visible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="officialReviewDialog.saving"
+          :disabled="!officialReviewCanSubmit"
+          @click="submitOfficialReview"
+        >{{ officialReviewDialog.decision === 'approve' ? '通过并导入' : '驳回' }}</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="officialSeedDialog.visible" title="批量采集官方 Seed" width="820px">
+      <el-form label-width="96px">
+        <el-form-item label="采集参数">
+          <div class="netops-inline-fields">
+            <span>限速（次/分）</span>
+            <el-input-number v-model="officialSeedDialog.rate" :min="1" :max="30" size="small" />
+            <span>并发</span>
+            <el-input-number v-model="officialSeedDialog.concurrency" :min="1" :max="4" size="small" />
+            <span>退避基数（秒）</span>
+            <el-input-number v-model="officialSeedDialog.backoff" :min="0" :max="5" :step="0.25" :precision="2" size="small" />
+          </div>
+        </el-form-item>
+      </el-form>
+      <div class="netops-toolbar">
+        <span class="netops-device-sub">每条 Seed 必须是已复核的官方 URL（1–20 条），URL 规范化后不能重复；任一条未通过白名单预检时整批拒绝。</span>
+        <el-button v-if="canManage" size="small" plain :disabled="officialSeedDialog.items.length >= 20" @click="addOfficialSeedItem">添加条目</el-button>
+      </div>
+      <div class="netops-seed-list">
+        <div v-for="(item, index) in officialSeedDialog.items" :key="index" class="netops-seed-item">
+          <div class="netops-seed-head">
+            <span class="netops-device-sub">第 {{ index + 1 }} 条</span>
+            <el-button link type="danger" size="small" @click="removeOfficialSeedItem(index)">移除</el-button>
+          </div>
+          <el-form label-width="96px" size="small">
+            <el-form-item label="官方 URL" required>
+              <el-input v-model="item.url" maxlength="4096" placeholder="https://vendor.example/docs/page" />
+            </el-form-item>
+            <el-form-item label="厂商" required>
+              <el-input v-model="item.vendor" maxlength="128" />
+            </el-form-item>
+            <el-form-item label="产品族" required>
+              <el-input v-model="item.productFamily" maxlength="256" />
+            </el-form-item>
+            <el-form-item label="主版本" required>
+              <el-input v-model="item.versionPrimary" maxlength="128" />
+            </el-form-item>
+            <el-form-item label="兼容版本" required>
+              <el-input v-model="item.versionCompatibility" maxlength="128" />
+            </el-form-item>
+            <el-form-item label="来源类型">
+              <el-select v-model="item.sourceKind" style="width: 100%">
+                <el-option label="产品页" value="product_page" />
+                <el-option label="配置指南" value="configuration_guide" />
+                <el-option label="命令参考" value="command_reference" />
+                <el-option label="发行说明" value="release_note" />
+                <el-option label="排障指南" value="troubleshooting_guide" />
+                <el-option label="产品支持" value="product_support" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="条款复核">
+              <el-select v-model="item.termsReviewStatus" style="width: 100%">
+                <el-option label="已批准" value="approved" />
+                <el-option label="已豁免" value="waived" />
+                <el-option label="无需复核" value="not_required" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="复核人">
+              <el-input v-model="item.reviewer" maxlength="256" placeholder="可选" />
+            </el-form-item>
+          </el-form>
+        </div>
+      </div>
+      <template v-if="officialSeedDialog.result" #footer>
+        <div class="netops-seed-result">
+          <span class="netops-device-sub">
+            批次 {{ officialSeedDialog.result.batch_id || '-' }}：共 {{ officialSeedDialog.result.item_count }} 条，
+            成功 {{ officialSeedDialog.result.succeeded_count }} 条，失败 {{ officialSeedDialog.result.failed_count }} 条，
+            耗时 {{ officialSeedDialog.result.elapsed_ms }} ms
+          </span>
+        </div>
+        <el-button @click="officialSeedDialog.visible = false">关闭</el-button>
+      </template>
+      <template v-else #footer>
+        <el-button @click="officialSeedDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="officialSeedDialog.saving" :disabled="!officialSeedCanSubmit" @click="submitOfficialSeedBatch">开始采集</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="uploadDialog.visible" title="上传知识文档" width="560px">
       <el-form label-width="92px">
         <el-form-item label="知识库">
@@ -1937,6 +2167,10 @@ import {
   retryKnowledgeIngestionJob,
   importKnowledgeEnterpriseSop,
   importKnowledgeOfficialFile,
+  listKnowledgeOfficialSuggestions,
+  reviewKnowledgeOfficialSuggestion,
+  submitKnowledgeOfficialSeedBatch,
+  listKnowledgeOfficialSiteAlerts,
   signKnowledgeUatCase,
   getKnowledgeUatHistory,
   listKnowledgeConversations,
@@ -2033,6 +2267,8 @@ const loading = reactive({
   uat: false,
   traces: false,
   ingestion: false,
+  officialSuggestions: false,
+  officialAlerts: false,
 })
 const reindexJob = reactive({ id: '', status: '', operation: '', processed: 0, total: 0, progress_percent: 0, errors: [] })
 let reindexTimer = null
@@ -2185,6 +2421,71 @@ const officialDialog = reactive({
   evidenceUrl: '',
   maxRetries: 1,
 })
+const officialSuggestions = reactive({ items: [], total: 0, page: 1, pageSize: 20, status: 'pending', search: '' })
+const officialSuggestionSummary = computed(() => {
+  const summary = { pending: 0, approved: 0, rejected: 0, imported: 0 }
+  for (const item of officialSuggestions.items) {
+    const status = String(item.status || '')
+    if (status in summary) summary[status] += 1
+  }
+  return summary
+})
+const officialSiteAlerts = reactive({ items: [] })
+const officialReviewDialog = reactive({
+  visible: false,
+  saving: false,
+  id: '',
+  suggestedUrl: '',
+  decision: 'approve',
+  vendor: '',
+  productModel: '',
+  softwareRelease: '',
+  feature: '',
+  url: '',
+  sourceKind: 'product_page',
+})
+const officialReviewCanSubmit = computed(() => {
+  if (!officialReviewDialog.id) return false
+  if (officialReviewDialog.decision === 'reject') return true
+  return Boolean(
+    officialReviewDialog.vendor.trim()
+    && officialReviewDialog.productModel.trim()
+    && officialReviewDialog.softwareRelease.trim()
+    && officialReviewDialog.feature.trim()
+    && officialReviewDialog.url.trim()
+  )
+})
+function blankOfficialSeedItem() {
+  return {
+    url: '',
+    vendor: '',
+    productFamily: '',
+    versionPrimary: '',
+    versionCompatibility: '',
+    sourceKind: 'product_page',
+    termsReviewStatus: 'approved',
+    reviewer: '',
+  }
+}
+const officialSeedDialog = reactive({
+  visible: false,
+  saving: false,
+  rate: 6,
+  concurrency: 2,
+  backoff: 0.25,
+  items: [],
+  result: null,
+})
+const officialSeedCanSubmit = computed(() => (
+  officialSeedDialog.items.length > 0
+  && officialSeedDialog.items.every((item) => (
+    item.url.trim()
+    && item.vendor.trim()
+    && item.productFamily.trim()
+    && item.versionPrimary.trim()
+    && item.versionCompatibility.trim()
+  ))
+))
 const diagnosticStatusCards = [
   { value: 'open', label: '待处理' },
   { value: 'investigating', label: '排查中' },
@@ -3567,6 +3868,149 @@ async function loadIngestionJobs() {
   }
 }
 
+function officialSuggestionType(status) {
+  return {
+    pending: 'warning',
+    approved: 'success',
+    rejected: 'info',
+    failed: 'danger',
+    imported: 'success',
+    collecting: 'primary',
+  }[String(status || '')] || 'info'
+}
+
+async function loadOfficialSuggestions() {
+  loading.officialSuggestions = true
+  try {
+    const params = { page: officialSuggestions.page, page_size: officialSuggestions.pageSize }
+    if (officialSuggestions.status !== 'all') params.status = officialSuggestions.status
+    if (officialSuggestions.search) params.search = officialSuggestions.search
+    const data = await listKnowledgeOfficialSuggestions(params)
+    officialSuggestions.items = Array.isArray(data?.items) ? data.items : []
+    officialSuggestions.total = Number(data?.total || 0)
+    officialSuggestions.page = Number(data?.page || 1)
+    officialSuggestions.pageSize = Number(data?.page_size || officialSuggestions.pageSize)
+  } catch (error) {
+    officialSuggestions.items = []
+  } finally {
+    loading.officialSuggestions = false
+  }
+}
+
+async function loadOfficialSiteAlerts() {
+  loading.officialAlerts = true
+  try {
+    const data = await listKnowledgeOfficialSiteAlerts({ limit: 50 })
+    officialSiteAlerts.items = Array.isArray(data?.items) ? data.items : []
+  } catch (error) {
+    officialSiteAlerts.items = []
+  } finally {
+    loading.officialAlerts = false
+  }
+}
+
+function openOfficialReview(row) {
+  Object.assign(officialReviewDialog, {
+    visible: true,
+    saving: false,
+    id: row.id || '',
+    suggestedUrl: row.suggested_url || '',
+    decision: 'approve',
+    vendor: row.vendor || '',
+    productModel: row.product_model || '',
+    softwareRelease: row.software_release || '',
+    feature: row.feature || '',
+    url: row.suggested_url || '',
+    sourceKind: row.source_kind || 'product_page',
+  })
+}
+
+async function submitOfficialReview() {
+  if (!officialReviewCanSubmit.value) return
+  const decisionLabel = officialReviewDialog.decision === 'approve' ? '通过并导入' : '驳回'
+  try {
+    await ElMessageBox.confirm(
+      `确认${decisionLabel}建议 ${officialReviewDialog.id}？${officialReviewDialog.decision === 'approve' ? '通过后会立即触发官方 URL 导入与回检。' : '驳回后不可再复核。'}`,
+      `复核官方来源建议`,
+      { type: 'warning' },
+    )
+  } catch (error) {
+    return
+  }
+  officialReviewDialog.saving = true
+  try {
+    const payload = { decision: officialReviewDialog.decision }
+    if (officialReviewDialog.decision === 'approve') {
+      payload.vendor = officialReviewDialog.vendor
+      payload.product_model = officialReviewDialog.productModel
+      payload.software_release = officialReviewDialog.softwareRelease
+      payload.feature = officialReviewDialog.feature
+      payload.url = officialReviewDialog.url
+      payload.source_kind = officialReviewDialog.sourceKind
+    }
+    await reviewKnowledgeOfficialSuggestion(officialReviewDialog.id, payload)
+    ElMessage.success(`建议已${decisionLabel}`)
+    officialReviewDialog.visible = false
+    await loadOfficialSuggestions()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    officialReviewDialog.saving = false
+  }
+}
+
+function openOfficialSeedDialog() {
+  Object.assign(officialSeedDialog, {
+    visible: true,
+    saving: false,
+    rate: 6,
+    concurrency: 2,
+    backoff: 0.25,
+    items: [blankOfficialSeedItem()],
+    result: null,
+  })
+}
+
+function addOfficialSeedItem() {
+  if (officialSeedDialog.items.length >= 20) return
+  officialSeedDialog.items.push(blankOfficialSeedItem())
+}
+
+function removeOfficialSeedItem(index) {
+  officialSeedDialog.items.splice(index, 1)
+}
+
+async function submitOfficialSeedBatch() {
+  if (!officialSeedCanSubmit.value) return
+  officialSeedDialog.saving = true
+  try {
+    const payload = await submitKnowledgeOfficialSeedBatch({
+      rate_limit_per_minute: officialSeedDialog.rate,
+      concurrency: officialSeedDialog.concurrency,
+      backoff_base_seconds: officialSeedDialog.backoff,
+      items: officialSeedDialog.items.map((item) => ({
+        url: item.url,
+        vendor: item.vendor,
+        product_family: item.productFamily,
+        version_scope: {
+          primary: item.versionPrimary,
+          compatibility: item.versionCompatibility,
+        },
+        source_kind: item.sourceKind,
+        terms_review_status: item.termsReviewStatus,
+        ...(item.reviewer ? { reviewer: item.reviewer } : {}),
+      })),
+    })
+    officialSeedDialog.result = payload
+    ElMessage.success(`批次已受理，成功 ${payload?.succeeded_count || 0} 条`)
+    await Promise.all([loadOfficialSuggestions(), loadOfficialSiteAlerts()])
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    officialSeedDialog.saving = false
+  }
+}
+
 async function openIngestionJob(row) {
   ingestionDetail.visible = true
   ingestionDetail.loading = true
@@ -3732,6 +4176,10 @@ function onTabChange() {
   if (activeTab.value === 'uat') loadUat()
   if (activeTab.value === 'traces') loadTraces()
   if (activeTab.value === 'ingestion') loadIngestionJobs()
+  if (activeTab.value === 'official') {
+    loadOfficialSuggestions()
+    loadOfficialSiteAlerts()
+  }
 }
 
 async function openDocument(row) {
@@ -4342,6 +4790,42 @@ onUnmounted(() => window.clearTimeout(reindexTimer))
   border-radius: 8px;
   white-space: pre-wrap;
   word-break: break-all;
+}
+
+.netops-inline-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+}
+
+.netops-seed-list {
+  display: grid;
+  gap: 12px;
+  max-height: 46vh;
+  overflow: auto;
+}
+
+.netops-seed-item {
+  padding: 10px 12px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 10px;
+  background: var(--el-fill-color-lighter);
+}
+
+.netops-seed-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.netops-seed-result {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 10px;
 }
 
 @media (max-width: 900px) {
