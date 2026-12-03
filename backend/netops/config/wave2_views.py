@@ -697,7 +697,8 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
         'export_parameter_profile': 'netops.config.view',
         'import_parameter_profile': 'netops.config.manage',
         'template_statistics': 'netops.config.view',
-        'task_draft': 'netops.job.manage',
+        'task_draft': 'netops.job.view',
+        'task_draft_detail': 'netops.job.view',
         'template_tests': 'netops.config.view',
         'add_template_test': 'netops.config.manage',
         'run_template_test': 'netops.config.manage',
@@ -1207,8 +1208,23 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
         )
         return Response(result)
 
-    @action(detail=False, methods=['post'], url_path='task-drafts')
+    @action(detail=False, methods=['get', 'post'], url_path='task-drafts')
     def task_draft(self, request):
+        if request.method == 'GET':
+            params = request.query_params
+            with engine_connection() as conn:
+                result = _run(
+                    template_draft_ops.list_drafts,
+                    conn,
+                    status=params.get('status') or '',
+                    template_id=params.get('template_id') or '',
+                    created_by=params.get('created_by') or '',
+                    page=params.get('page') or 1,
+                    page_size=params.get('page_size') or 20,
+                )
+            return Response(result)
+
+        self._require_job_manage(request)
         payload = request.data if isinstance(request.data, dict) else {}
         try:
             with engine_connection() as conn:
@@ -1237,6 +1253,45 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
             resource_name=str(payload.get('template_id') or ''),
         )
         return Response(result, status=status.HTTP_201_CREATED)
+
+    @action(
+        detail=False, methods=['get', 'delete'],
+        url_path=r'task-drafts/(?P<draft_id>[^/.]+)',
+    )
+    def task_draft_detail(self, request, draft_id=None):
+        if request.method == 'GET':
+            with engine_connection() as conn:
+                result = _run(template_draft_ops.get_draft, conn, draft_id)
+            return Response(result)
+
+        self._require_job_manage(request)
+        try:
+            with engine_connection() as conn:
+                result = _run(template_draft_ops.delete_draft, conn, draft_id)
+        except Exception:
+            mirror_failure(
+                request,
+                action='netops.config.template.task_draft.delete',
+                title='删除配置模板任务草稿',
+                error='任务草稿删除失败。',
+                resource_type='netops.config.task_draft',
+                resource_id=str(draft_id or ''),
+            )
+            raise
+        mirror_event(
+            request,
+            action='netops.config.template.task_draft.delete',
+            title='删除配置模板任务草稿',
+            resource_type='netops.config.task_draft',
+            resource_id=str(draft_id or ''),
+        )
+        return Response(result)
+
+    def _require_job_manage(self, request):
+        from rbac.services import user_has_permissions
+
+        if not user_has_permissions(request.user, ['netops.job.manage']):
+            raise PermissionDenied('缺少 netops.job.manage 权限。')
 
     def _require_manage(self, request):
         from rbac.services import user_has_permissions

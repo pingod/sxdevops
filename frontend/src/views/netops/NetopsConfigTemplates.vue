@@ -39,6 +39,7 @@
             <el-icon><RefreshRight /></el-icon>
             刷新
           </el-button>
+          <el-button v-if="canViewDrafts" @click="openDraftsDialog">任务草稿</el-button>
           <el-button v-if="canManage" :loading="importing" @click="triggerImport">
             <el-icon><Upload /></el-icon>
             导入模板
@@ -887,6 +888,105 @@
         </el-table>
       </div>
     </el-drawer>
+
+    <el-dialog v-model="draftsVisible" title="配置模板任务草稿" width="900px" destroy-on-close>
+      <div class="netops-push-actions" style="margin-bottom: 12px">
+        <el-select v-model="draftStatus" clearable placeholder="全部状态" style="width: 140px" @change="reloadDrafts">
+          <el-option label="草稿" value="draft" />
+          <el-option label="已提交" value="submitted" />
+          <el-option label="已归档" value="archived" />
+        </el-select>
+        <el-button :loading="draftsLoading" @click="reloadDrafts">刷新</el-button>
+        <span class="netops-muted">草稿只保存脱敏参数与渲染结果，不审批、不下发。</span>
+      </div>
+      <el-table v-loading="draftsLoading" :data="drafts.items" stripe max-height="420">
+        <el-table-column label="模板" min-width="190">
+          <template #default="{ row }">
+            <div class="netops-device-cell">
+              <span class="netops-device-name">{{ row.template_name || row.template_id }}</span>
+              <span class="netops-device-sub">v{{ row.template_version || '-' }} · {{ row.parameter_profile_id || '无参数方案' }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="行/命令" width="100">
+          <template #default="{ row }">{{ row.summary?.line_count || 0 }} / {{ row.summary?.command_count || 0 }}</template>
+        </el-table-column>
+        <el-table-column label="风险" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.risk_level === 'high' || row.risk_level === 'critical' ? 'danger' : row.risk_level === 'medium' ? 'warning' : 'info'">
+              {{ row.risk_level || '-' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="校验" width="110">
+          <template #default="{ row }">
+            <span v-if="row.summary?.error_count || row.summary?.warning_count">
+              {{ row.summary?.error_count || 0 }} 错误 / {{ row.summary?.warning_count || 0 }} 告警
+            </span>
+            <span v-else class="netops-muted">通过</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="status" label="状态" width="90" />
+        <el-table-column prop="created_by" label="创建人" width="110" />
+        <el-table-column label="创建时间" width="170">
+          <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="130" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="openDraftDetail(row)">查看</el-button>
+            <el-button v-if="canCreateTask" link type="danger" size="small" @click="removeDraft(row)">删除</el-button>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="暂无任务草稿" :image-size="70" />
+        </template>
+      </el-table>
+      <div class="netops-pagination">
+        <el-pagination
+          v-model:current-page="draftPage"
+          :page-size="20"
+          :total="drafts.total"
+          layout="total, prev, pager, next"
+          @current-change="loadDrafts"
+        />
+      </div>
+      <template #footer>
+        <el-button @click="draftsVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="draftDetailVisible" title="任务草稿详情" width="820px" destroy-on-close>
+      <div v-loading="draftDetailLoading">
+        <template v-if="draftDetail">
+          <el-descriptions :column="2" border size="small">
+            <el-descriptions-item label="模板">{{ draftDetail.template_name || draftDetail.template_id }}</el-descriptions-item>
+            <el-descriptions-item label="版本">v{{ draftDetail.template_version || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="参数方案">{{ draftDetail.parameter_profile_id || '无' }}</el-descriptions-item>
+            <el-descriptions-item label="风险级别">{{ draftDetail.risk_level || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="状态">{{ draftDetail.status }}</el-descriptions-item>
+            <el-descriptions-item label="创建人">{{ draftDetail.created_by || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="创建时间">{{ formatTime(draftDetail.created_at) }}</el-descriptions-item>
+            <el-descriptions-item label="命令数">{{ draftDetail.summary?.command_count || 0 }}</el-descriptions-item>
+          </el-descriptions>
+          <div class="netops-section-title" style="margin-top: 14px">脱敏参数</div>
+          <pre class="netops-template-pre">{{ JSON.stringify(draftDetail.parameters || {}, null, 2) }}</pre>
+          <div class="netops-section-title" style="margin-top: 14px">渲染结果（已脱敏）</div>
+          <pre class="netops-template-pre">{{ draftDetail.rendered_output || '无渲染输出' }}</pre>
+          <el-alert
+            v-for="item in draftDetail.validation?.warnings || []"
+            :key="`warn-${item.code || item.message}`"
+            type="warning"
+            :closable="false"
+            show-icon
+            :title="item.message || item.code || '渲染告警'"
+            style="margin-top: 8px"
+          />
+        </template>
+      </div>
+      <template #footer>
+        <el-button @click="draftDetailVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -909,6 +1009,9 @@ import {
   deleteConfigTemplateParameterProfile,
   createConfigTemplateTaskDraft,
   createConfigTemplateTest,
+  deleteConfigTemplateTaskDraft,
+  getConfigTemplateTaskDraft,
+  listConfigTemplateTaskDrafts,
   getConfigTemplate,
   getConfigTemplateStatistics,
   listConfigTemplates,
@@ -935,6 +1038,7 @@ import { useAuthStore } from '@/stores/auth'
 const authStore = useAuthStore()
 const canManage = computed(() => authStore.hasPermission('netops.config.manage'))
 const canCreateTask = computed(() => authStore.hasPermission('netops.job.manage'))
+const canViewDrafts = computed(() => authStore.hasPermission('netops.job.view'))
 
 const loading = ref(false)
 const saving = ref(false)
@@ -967,6 +1071,14 @@ const renderTemplateData = ref(null)
 const renderValues = ref({})
 const renderResult = ref({})
 const drafting = ref(false)
+const draftsVisible = ref(false)
+const draftsLoading = ref(false)
+const drafts = ref({ items: [], total: 0 })
+const draftPage = ref(1)
+const draftStatus = ref('')
+const draftDetailVisible = ref(false)
+const draftDetailLoading = ref(false)
+const draftDetail = ref(null)
 const renderProfiles = ref([])
 const renderProfileId = ref('')
 const renderStatistics = ref(null)
@@ -1784,6 +1896,62 @@ async function createTaskDraft() {
     // 请求拦截器已统一提示错误原因。
   } finally {
     drafting.value = false
+  }
+}
+
+async function openDraftsDialog() {
+  draftStatus.value = ''
+  draftPage.value = 1
+  draftsVisible.value = true
+  await loadDrafts()
+}
+
+async function loadDrafts() {
+  draftsLoading.value = true
+  try {
+    const data = await listConfigTemplateTaskDrafts({
+      status: draftStatus.value || undefined,
+      page: draftPage.value,
+      page_size: 20,
+    })
+    drafts.value = { items: data?.items || [], total: data?.total || 0 }
+  } catch {
+    // 请求拦截器已统一提示错误原因。
+  } finally {
+    draftsLoading.value = false
+  }
+}
+
+function reloadDrafts() {
+  draftPage.value = 1
+  loadDrafts()
+}
+
+async function openDraftDetail(row) {
+  draftDetail.value = null
+  draftDetailVisible.value = true
+  draftDetailLoading.value = true
+  try {
+    draftDetail.value = await getConfigTemplateTaskDraft(row.id)
+  } catch {
+    draftDetailVisible.value = false
+  } finally {
+    draftDetailLoading.value = false
+  }
+}
+
+async function removeDraft(row) {
+  try {
+    await ElMessageBox.confirm(`删除任务草稿 ${row.template_name || row.template_id}？删除后不可恢复。`, '删除草稿', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await deleteConfigTemplateTaskDraft(row.id)
+    ElMessage.success('任务草稿已删除')
+    await loadDrafts()
+  } catch {
+    // 请求拦截器已统一提示错误原因。
   }
 }
 

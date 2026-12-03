@@ -118,3 +118,166 @@ def create_draft(conn, payload, user, actor=''):
         'redirect_path': f'/automation/tasks?template_draft={draft_id}',
         'message': '任务草稿已创建；尚未选择设备、审批或执行。',
     }
+
+
+MAX_LIST_PAGE_SIZE = 100
+MAX_FILTER = 128
+
+LIST_COLUMNS = (
+    'd.id, d.template_id, d.template_version, d.parameter_profile_id, '
+    'd.render_summary_json, d.risk_level, d.validation_result_json, d.status, '
+    'd.created_by, d.created_at, d.updated_at, '
+    't.name AS template_name, t.vendor AS vendor'
+)
+
+
+def _row_dict(row) -> dict[str, Any]:
+    if row is None:
+        return {}
+    if isinstance(row, dict):
+        return dict(row)
+    if hasattr(row, 'keys'):
+        return {key: row[key] for key in row.keys()}
+    try:
+        return dict(row)
+    except (TypeError, ValueError):
+        return {}
+
+
+def _json_dict(raw) -> dict[str, Any]:
+    try:
+        value = json.loads(raw or '{}')
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _redirect(draft_id: str) -> str:
+    return f'/automation/tasks?template_draft={draft_id}'
+
+
+def _summary(row) -> dict[str, Any]:
+    summary = _json_dict(row.get('render_summary_json'))
+    validation = _json_dict(row.get('validation_result_json'))
+    warnings = validation.get('warnings')
+    errors = validation.get('errors')
+    return {
+        'line_count': int(summary.get('line_count') or 0),
+        'command_count': int(summary.get('command_count') or 0),
+        'used_variables': list(summary.get('used_variables') or []),
+        'defaulted_variables': list(summary.get('defaulted_variables') or []),
+        'warning_count': len(warnings) if isinstance(warnings, list) else 0,
+        'error_count': len(errors) if isinstance(errors, list) else 0,
+    }
+
+
+def _serialize_item(row) -> dict[str, Any]:
+    row = _row_dict(row)
+    draft_id = str(row.get('id') or '')
+    return {
+        'id': draft_id,
+        'template_id': row.get('template_id') or '',
+        'template_name': row.get('template_name') or '',
+        'vendor': row.get('vendor') or '',
+        'template_version': row.get('template_version') or '',
+        'parameter_profile_id': row.get('parameter_profile_id') or '',
+        'risk_level': row.get('risk_level') or 'none',
+        'status': row.get('status') or 'draft',
+        'created_by': row.get('created_by') or '',
+        'created_at': row.get('created_at') or '',
+        'updated_at': row.get('updated_at') or '',
+        'summary': _summary(row),
+        'redirect_path': _redirect(draft_id) if draft_id else '',
+    }
+
+
+def _page_args(page, page_size) -> tuple[int, int]:
+    try:
+        page = max(1, int(page or 1))
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        page_size = int(page_size or 20)
+    except (TypeError, ValueError):
+        page_size = 20
+    return page, max(1, min(page_size, MAX_LIST_PAGE_SIZE))
+
+
+def list_drafts(conn, status='', template_id='', created_by='', page=1, page_size=20):
+    """分页列出任务草稿；只投影摘要，不返回参数与渲染正文。"""
+    page, page_size = _page_args(page, page_size)
+    clauses = []
+    params: list[Any] = []
+    for column, value in (
+        ('d.status', _text(status, MAX_FILTER)),
+        ('d.template_id', _text(template_id, MAX_FILTER)),
+        ('d.created_by', _text(created_by, MAX_FILTER)),
+    ):
+        if value:
+            clauses.append(f'{column} = ?')
+            params.append(value)
+    where = (' WHERE ' + ' AND '.join(clauses)) if clauses else ''
+
+    count_row = conn.execute(
+        f'SELECT COUNT(*) AS cnt FROM config_template_task_drafts d{where}',
+        tuple(params),
+    ).fetchone()
+    total = int(_row_dict(count_row).get('cnt') or 0)
+
+    rows = conn.execute(
+        f'SELECT {LIST_COLUMNS} FROM config_template_task_drafts d '
+        'LEFT JOIN templates t ON t.id = d.template_id'
+        f'{where} ORDER BY d.created_at DESC, d.id DESC LIMIT ? OFFSET ?',
+        tuple(params) + (page_size, (page - 1) * page_size),
+    ).fetchall()
+    return {
+        'items': [_serialize_item(row) for row in rows or []],
+        'total': total,
+        'page': page,
+        'page_size': page_size,
+    }
+
+
+def get_draft(conn, draft_id):
+    """读取单条草稿详情；参数与渲染结果在写入时已脱敏。"""
+    draft_id = _text(draft_id, MAX_ID)
+    if not draft_id:
+        raise LookupError('任务草稿不存在。')
+    row = conn.execute(
+        f'SELECT {LIST_COLUMNS}, d.parameters_json, d.rendered_output '
+        'FROM config_template_task_drafts d '
+        'LEFT JOIN templates t ON t.id = d.template_id WHERE d.id = ?',
+        (draft_id,),
+    ).fetchone()
+    if not row:
+        raise LookupError('任务草稿不存在。')
+    data = _row_dict(row)
+    item = _serialize_item(data)
+    item['parameters'] = _json_dict(data.get('parameters_json'))
+    item['rendered_output'] = data.get('rendered_output') or ''
+    validation = _json_dict(data.get('validation_result_json'))
+    item['validation'] = {
+        'warnings': list(validation.get('warnings') or []),
+        'errors': list(validation.get('errors') or []),
+        'risk_items': list(validation.get('risk_items') or []),
+    }
+    return item
+
+
+def delete_draft(conn, draft_id, actor=''):
+    """删除草稿；只允许删除仍处于 ``draft`` 状态的任务草稿。"""
+    draft_id = _text(draft_id, MAX_ID)
+    if not draft_id:
+        raise LookupError('任务草稿不存在。')
+    row = conn.execute(
+        'SELECT status FROM config_template_task_drafts WHERE id = ?',
+        (draft_id,),
+    ).fetchone()
+    if not row:
+        raise LookupError('任务草稿不存在。')
+    status_value = _text(_row_dict(row).get('status') or 'draft', 32)
+    if status_value != 'draft':
+        raise ValueError('只有草稿状态的任务草稿可以删除。')
+    conn.execute('DELETE FROM config_template_task_drafts WHERE id = ?', (draft_id,))
+    conn.commit()
+    return {'id': draft_id, 'deleted': True, 'status': status_value}

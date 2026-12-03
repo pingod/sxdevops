@@ -232,10 +232,10 @@ class RouteAndViewTests(SimpleTestCase):
             '/api/netops/config-templates/task-drafts/',
         )
 
-    def test_requires_job_manage_permission(self):
+    def test_task_draft_action_requires_job_view(self):
         self.assertEqual(
             ConfigTemplateViewSet.rbac_permissions['task_draft'],
-            'netops.job.manage',
+            'netops.job.view',
         )
 
     def test_view_creates_draft_and_mirrors_event(self):
@@ -255,7 +255,8 @@ class RouteAndViewTests(SimpleTestCase):
             template_service, '_schema_for', return_value=TEMPLATE['variable_schema'],
         ), mock.patch.object(
             template_service, '_center', return_value=_Center(),
-        ), mock.patch.object(wave2_views, 'mirror_event') as event:
+        ), mock.patch('rbac.services.user_has_permissions', return_value=True), \
+                mock.patch.object(wave2_views, 'mirror_event') as event:
             response = view.task_draft(request)
         self.assertEqual(response.status_code, 201)
         self.assertEqual(
@@ -271,7 +272,8 @@ class RouteAndViewTests(SimpleTestCase):
         view.request = request
         with mock.patch.object(
             wave2_views, 'engine_connection', return_value=_Context(_Conn()),
-        ), mock.patch.object(wave2_views, 'mirror_failure'):
+        ), mock.patch('rbac.services.user_has_permissions', return_value=True), \
+                mock.patch.object(wave2_views, 'mirror_failure'):
             with self.assertRaisesMessage(ValidationError, 'template_id 不能为空'):
                 view.task_draft(request)
             with mock.patch.object(
