@@ -251,6 +251,7 @@ export const getAlertActivity = (id, params = {}) => request.get(`/netops/alerts
 export const acknowledgeAlert = (id, data = {}) => request.post(`/netops/alerts/${id}/acknowledge/`, data)
 export const assignAlert = (id, data = {}) => request.post(`/netops/alerts/${id}/assign/`, data)
 export const resolveAlert = (id, data = {}) => request.post(`/netops/alerts/${id}/resolve/`, data)
+export const updateAlertNote = (id, note) => request.post(`/netops/alerts/${id}/note/`, { note })
 export const batchAcknowledgeAlerts = (data = {}) => request.post('/netops/alerts/batch-acknowledge/', data)
 export const batchAssignAlerts = (data = {}) => request.post('/netops/alerts/batch-assign/', data)
 export const getAlertCorrelations = (id, params = {}) => request.get(`/netops/alerts/${id}/correlations/`, { params })

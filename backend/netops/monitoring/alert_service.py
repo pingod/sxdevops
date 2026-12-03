@@ -263,6 +263,30 @@ def resolve(conn, alert_id, actor, note='', resolve_type='manual'):
     return get_alert(conn, alert_id)
 
 
+MAX_NOTE_LENGTH = 2000
+
+
+def update_note(conn, alert_id, note, actor):
+    """更新告警备注，并追加一条处理流水；空备注表示清空。"""
+    alert = get_alert(conn, alert_id)
+    text = str(note or '').strip()
+    if len(text) > MAX_NOTE_LENGTH:
+        raise ValueError(f'备注最多 {MAX_NOTE_LENGTH} 字')
+    now = _now()
+    conn.execute(
+        'UPDATE alert_events SET note = ?, updated_at = ? WHERE id = ?',
+        (text, now, alert_id),
+    )
+    _insert_activity(
+        conn, alert_id, 'noted', actor,
+        alert.get('workflow_status') or 'open',
+        alert.get('workflow_status') or 'open',
+        text or '清空备注',
+    )
+    conn.commit()
+    return get_alert(conn, alert_id)
+
+
 def _batch_ids(alert_ids):
     if not isinstance(alert_ids, (list, tuple)):
         raise ValueError('alert_ids 必须是数组。')

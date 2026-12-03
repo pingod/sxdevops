@@ -529,6 +529,7 @@ class AlertViewSet(NetopsServiceViewSet):
         'acknowledge': 'netops.alert.operate',
         'assign': 'netops.alert.operate',
         'resolve': 'netops.alert.operate',
+        'note': 'netops.alert.operate',
         'batch_acknowledge': 'netops.alert.operate',
         'batch_assign': 'netops.alert.operate',
         'correlations': 'netops.alert.view',
@@ -623,6 +624,24 @@ class AlertViewSet(NetopsServiceViewSet):
             resource_type='netops.alert',
             resource_id=pk,
             resource_name=str(alert.get('title') or ''),
+        )
+        return Response(alert)
+
+    @action(detail=True, methods=['post'])
+    def note(self, request, pk=None):
+        note = str(request.data.get('note') or '')
+        with engine_connection() as conn:
+            alert = _run(
+                alert_service.update_note, conn, pk, note, request.user.username,
+            )
+        mirror_event(
+            request,
+            action='netops.alert.note',
+            title=f'更新网络告警备注 {alert.get("title", "")}',
+            resource_type='netops.alert',
+            resource_id=pk,
+            resource_name=str(alert.get('title') or ''),
+            metadata={'note_length': len(note.strip())},
         )
         return Response(alert)
 

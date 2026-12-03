@@ -369,6 +369,37 @@
             <el-descriptions-item label="消息" :span="2">{{ activeAlert.message || '-' }}</el-descriptions-item>
           </el-descriptions>
 
+          <div class="alert-note-block">
+            <div class="alert-note-head">
+              <span>告警备注</span>
+              <span v-if="!canOperate" class="netops-muted">只读</span>
+            </div>
+            <div v-if="activeAlert.note" class="alert-note-text">{{ activeAlert.note }}</div>
+            <div v-else-if="!canOperate" class="netops-muted">暂无备注</div>
+            <template v-if="canOperate">
+              <el-input
+                v-model="noteDraft"
+                type="textarea"
+                :rows="2"
+                maxlength="2000"
+                show-word-limit
+                placeholder="记录处置备注，保存后写入告警与处理流水"
+              />
+              <div class="alert-note-actions">
+                <el-button
+                  size="small"
+                  type="primary"
+                  plain
+                  :disabled="!noteDirty"
+                  :loading="noteSaving"
+                  @click="saveNote"
+                >
+                  保存备注
+                </el-button>
+              </div>
+            </template>
+          </div>
+
           <div v-if="canOperate && !activeAlert.resolved_at" class="netops-drawer-actions">
             <el-input v-model="actionNote" type="textarea" :rows="2" placeholder="处理备注（可选）" style="flex: 1" />
             <el-button v-if="!activeAlert.ack_at" @click="acknowledge(activeAlert)">确认</el-button>
@@ -450,6 +481,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { BellFilled, RefreshRight } from '@element-plus/icons-vue'
 import {
   acknowledgeAlert,
+  updateAlertNote,
   analyzeAlertBatch,
   batchAcknowledgeAlerts,
   batchAssignAlerts,
@@ -478,6 +510,8 @@ const detailVisible = ref(false)
 const detailLoading = ref(false)
 const activeAlert = ref(null)
 const activity = ref([])
+const noteDraft = ref('')
+const noteSaving = ref(false)
 const actionNote = ref('')
 
 const alertTableRef = ref(null)
@@ -621,6 +655,11 @@ function statusTagType(row) {
   }[alertStatus(row)] || 'info'
 }
 
+const noteDirty = computed(() => {
+  const current = String(activeAlert.value?.note || '')
+  return noteDraft.value !== current
+})
+
 function activityLabel(eventType) {
   return {
     acknowledged: '确认告警',
@@ -753,10 +792,29 @@ async function openAlert(row) {
     const data = await getAlert(row.id)
     activeAlert.value = data?.alert || row
     activity.value = data?.activity || []
+    noteDraft.value = String(activeAlert.value?.note || '')
   } finally {
     detailLoading.value = false
   }
   loadAlertAnalysis(row.id)
+}
+
+async function saveNote() {
+  if (!activeAlert.value?.id) return
+  noteSaving.value = true
+  try {
+    const alert = await updateAlertNote(activeAlert.value.id, noteDraft.value)
+    activeAlert.value = alert
+    noteDraft.value = String(alert?.note || '')
+    const detail = await getAlert(activeAlert.value.id)
+    activeAlert.value = detail?.alert || activeAlert.value
+    activity.value = detail?.activity || []
+    ElMessage.success('备注已保存')
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '保存备注失败')
+  } finally {
+    noteSaving.value = false
+  }
 }
 
 async function acknowledge(row) {
@@ -792,6 +850,36 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.alert-note-block {
+  margin: 12px 0;
+  padding: 12px 16px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  background: var(--el-fill-color-blank);
+}
+
+.alert-note-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.alert-note-text {
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  margin-bottom: 8px;
+}
+
+.alert-note-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
 .netops-device-cell {
   display: flex;
   flex-direction: column;
