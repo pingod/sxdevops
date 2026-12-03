@@ -39,10 +39,15 @@
             <el-icon><RefreshRight /></el-icon>
             刷新
           </el-button>
+          <el-button v-if="canManage" :loading="importing" @click="triggerImport">
+            <el-icon><Upload /></el-icon>
+            导入模板
+          </el-button>
           <el-button v-if="canManage" type="primary" @click="openEditor()">
             <el-icon><Plus /></el-icon>
             新建模板
           </el-button>
+          <input ref="importInput" type="file" accept="application/json,.json" style="display: none" @change="handleImportFile" />
         </div>
       </div>
 
@@ -74,10 +79,19 @@
           <template #default="{ row }">
             <div class="netops-template-cell">
               <span class="netops-template-name">
+                <el-button
+                  link
+                  size="small"
+                  class="netops-favorite-toggle"
+                  :title="row.is_favorite ? '取消收藏' : '收藏'"
+                  @click.stop="toggleFavorite(row)"
+                >
+                  <el-icon><StarFilled v-if="row.is_favorite" /><Star v-else /></el-icon>
+                </el-button>
                 {{ row.name || row.code }}
                 <el-tag v-if="isOfficial(row)" size="small" type="info" style="margin-left: 6px">官方</el-tag>
               </span>
-              <span class="netops-template-sub">{{ row.vendor || '-' }} · {{ row.platform_family || '-' }} · {{ row.category || '-' }}</span>
+              <span class="netops-template-sub">{{ row.vendor || '-' }} · {{ row.platform_family || '-' }} · {{ row.category || '-' }} · 收藏 {{ row.favorite_count || 0 }}</span>
             </div>
           </template>
         </el-table-column>
@@ -97,13 +111,14 @@
         <el-table-column label="更新时间" width="170">
           <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="230" fixed="right">
+        <el-table-column label="操作" width="300" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openDetail(row)">详情</el-button>
             <el-button v-if="canManage" link type="primary" size="small" @click="openRender(row)">渲染</el-button>
             <el-button link type="primary" size="small" @click="openPerDevice(row)">按设备渲染</el-button>
             <el-button link type="primary" size="small" @click="openRenderHistory(row)">渲染历史</el-button>
             <el-button link type="primary" size="small" @click="openTests(row)">测试用例</el-button>
+            <el-button link type="primary" size="small" @click="exportTemplateRow(row)">导出</el-button>
             <el-button v-if="canManage" link type="primary" size="small" @click="copyTemplate(row)">复制</el-button>
             <el-button
               v-if="canManage && row.status === 'published'"
@@ -834,7 +849,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ArrowDown, Plus, RefreshRight, Tickets } from '@element-plus/icons-vue'
+import { ArrowDown, Plus, RefreshRight, Star, StarFilled, Tickets, Upload } from '@element-plus/icons-vue'
 import {
   compareConfigTemplates,
   copyConfigTemplate,
@@ -842,6 +857,9 @@ import {
   createConfigTemplateVersion,
   deleteConfigTemplate,
   diffConfigTemplateVersions,
+  exportConfigTemplate,
+  importConfigTemplate,
+  toggleConfigTemplateFavorite,
   deleteConfigTemplateParameterProfile,
   createConfigTemplateTest,
   getConfigTemplate,
@@ -872,6 +890,8 @@ const canManage = computed(() => authStore.hasPermission('netops.config.manage')
 const loading = ref(false)
 const saving = ref(false)
 const validating = ref(false)
+const importing = ref(false)
+const importInput = ref(null)
 const rows = ref([])
 const total = ref(0)
 const page = ref(1)
@@ -1351,6 +1371,58 @@ async function copyTemplate(row) {
   await load()
 }
 
+async function toggleFavorite(row) {
+  const result = await toggleConfigTemplateFavorite(row.id, !row.is_favorite)
+  row.is_favorite = Boolean(result?.favorite)
+  row.favorite_count = result?.favorite_count ?? row.favorite_count
+  ElMessage.success(result?.favorite ? '已收藏模板' : '已取消收藏')
+}
+
+async function exportTemplateRow(row) {
+  const blob = await exportConfigTemplate(row.id)
+  const url = window.URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `template-${row.code || row.id}.json`
+  link.click()
+  window.URL.revokeObjectURL(url)
+}
+
+function triggerImport() {
+  importInput.value?.click()
+}
+
+async function handleImportFile(event) {
+  const file = event.target.files?.[0]
+  event.target.value = ''
+  if (!file) return
+  let payload
+  try {
+    payload = JSON.parse(await file.text())
+  } catch {
+    ElMessage.error('导入文件不是有效的 JSON')
+    return
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    ElMessage.error('导入文件格式不正确')
+    return
+  }
+  const name = payload.template?.name || payload.name || '导入模板'
+  try {
+    await ElMessageBox.confirm(`确认导入「${name}」为新的自定义草稿模板？`, '导入模板', { type: 'warning' })
+  } catch {
+    return
+  }
+  importing.value = true
+  try {
+    const result = await importConfigTemplate(payload)
+    ElMessage.success(`已导入「${result?.name || name}」`)
+    await load()
+  } finally {
+    importing.value = false
+  }
+}
+
 async function openDetail(row) {
   detailVisible.value = true
   detailLoading.value = true
@@ -1778,6 +1850,15 @@ onMounted(load)
 .netops-template-name {
   font-weight: 600;
   color: var(--el-text-color-primary);
+}
+
+.netops-favorite-toggle {
+  margin-right: 2px;
+  vertical-align: middle;
+}
+
+.netops-favorite-toggle .el-icon {
+  color: var(--el-color-warning);
 }
 
 .netops-template-sub {

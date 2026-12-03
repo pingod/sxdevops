@@ -176,7 +176,7 @@ def _serialize(row, include_content=True):
     return item
 
 
-def list_templates(conn, params, page, page_size):
+def list_templates(conn, params, page, page_size, username=''):
     clauses = ['1 = 1']
     values = []
     status = str(params.get('status') or '').strip()
@@ -223,7 +223,21 @@ def list_templates(conn, params, page, page_size):
         f'ORDER BY {order_by} LIMIT ? OFFSET ?',
         tuple([*values, page_size, (page - 1) * page_size]),
     ).fetchall()
-    return [_serialize(row, include_content=False) for row in rows], int(total or 0)
+    items = [_serialize(row, include_content=False) for row in rows]
+    favorites: set[str] = set()
+    if username and items:
+        placeholders = ', '.join('?' for _ in items)
+        favorites = {
+            row['template_id']
+            for row in conn.execute(
+                'SELECT template_id FROM config_template_favorites '
+                f'WHERE username = ? AND template_id IN ({placeholders})',
+                (username, *[item['id'] for item in items]),
+            ).fetchall()
+        }
+    for item in items:
+        item['is_favorite'] = item['id'] in favorites
+    return items, int(total or 0)
 
 
 def get_template(conn, template_id):

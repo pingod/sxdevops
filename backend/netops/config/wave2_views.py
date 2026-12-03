@@ -1,6 +1,8 @@
 """Wave 2 配置深化接口：Diff、漂移、模板、搜索与 TextFSM。"""
 from __future__ import annotations
 
+import json
+
 from django.http import HttpResponse
 from rest_framework import status
 from rest_framework.decorators import action
@@ -22,6 +24,7 @@ from . import (
     template_profile_ops,
     template_service,
     template_test_ops,
+    template_transfer_ops,
     template_version_ops,
     textfsm_service,
 )
@@ -440,6 +443,9 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
         'version_detail': 'netops.config.view',
         'version_diff': 'netops.config.view',
         'copy': 'netops.config.manage',
+        'favorite': 'netops.config.view',
+        'export': 'netops.config.view',
+        'import_template': 'netops.config.manage',
         'submit': 'netops.config.manage',
         'review': 'netops.config.manage',
         'publish': 'netops.config.manage',
@@ -451,6 +457,7 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
             items, total = _run(
                 template_service.list_templates,
                 conn, request.query_params, pagination.page, pagination.page_size,
+                request.user.username,
             )
         envelope = pagination.envelope(items, total)
         envelope['permissions'] = _permissions_map(request.user)
@@ -676,6 +683,58 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
             resource_id=result.get('id', ''),
             resource_name=str(result.get('name') or ''),
             metadata={'source_id': pk},
+        )
+        return Response(result, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['put'])
+    def favorite(self, request, pk=None):
+        raw = request.data.get('favorite') if isinstance(request.data, dict) else None
+        if raw is None:
+            raw = request.query_params.get('favorite', 'true')
+        favorite = str(raw).strip().lower() not in ('0', 'false', 'no', 'off')
+        with engine_connection() as conn:
+            result = _run(
+                template_transfer_ops.toggle_favorite,
+                conn, pk, favorite, user=self.netops_user(),
+            )
+        mirror_event(
+            request,
+            action='netops.config.template.favorite',
+            title=f"{'收藏' if favorite else '取消收藏'}配置模板 {pk}",
+            resource_type='netops.config.template',
+            resource_id=pk,
+            metadata={'favorite': favorite},
+        )
+        return Response(result)
+
+    @action(detail=True, methods=['get'])
+    def export(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = _run(template_transfer_ops.export_template, conn, pk)
+        response = HttpResponse(
+            json.dumps(payload, ensure_ascii=False, indent=2),
+            content_type='application/json; charset=utf-8',
+        )
+        filename = f"template-{payload.get('template', {}).get('id') or pk}.json"
+        response['Content-Disposition'] = f'attachment; filename="{filename}"'
+        return response
+
+    @action(detail=False, methods=['post'], url_path='import')
+    def import_template(self, request):
+        user = self.netops_user()
+        with engine_connection() as conn:
+            result = _run(
+                template_transfer_ops.import_template,
+                conn, request.data or {}, user=user, actor=request.user.username,
+            )
+        mirror_event(
+            request,
+            action='netops.config.template.import',
+            title=f"导入配置模板 {result.get('name', '')}",
+            resource_type='netops.config.template',
+            resource_id=result.get('id', ''),
+            resource_name=str(result.get('name') or ''),
+            metadata={'signature_status': result.get('signature_status')},
         )
         return Response(result, status=status.HTTP_201_CREATED)
 
