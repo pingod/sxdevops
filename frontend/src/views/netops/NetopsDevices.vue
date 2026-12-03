@@ -363,6 +363,59 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="librenmsProbeVisible" :title="`LibreNMS 规则探测 · ${librenmsProbeDevice.hostname || librenmsProbeDevice.ip_address || ''}`" width="820px" destroy-on-close>
+      <div class="netops-connectivity-toolbar">
+        <span class="netops-snmp-hint">按固定 LibreNMS 规则做一次只读探测；只接受受管设备，不接收自定义 OID 或目标凭据。</span>
+        <el-button :loading="librenmsProbeLoading" @click="runLibrenmsProbe">开始探测</el-button>
+      </div>
+      <el-alert
+        v-if="librenmsProbeResult"
+        :type="librenmsProbeResult.success ? 'success' : 'warning'"
+        :closable="false"
+        show-icon
+        :title="librenmsProbeResult.success ? '规则与传感器来源校验通过' : (librenmsProbeResult.message || '规则未通过来源校验或设备不可探测')"
+      />
+      <template v-if="librenmsProbeResult">
+        <el-descriptions :column="2" border size="small" class="netops-snmp-summary">
+          <el-descriptions-item label="探测状态">{{ librenmsProbeResult.status || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="传感器数">{{ librenmsProbeResult.sensor_count || 0 }}</el-descriptions-item>
+          <el-descriptions-item label="sysName">{{ librenmsProbeResult.identity?.sys_name || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="OS 规则">{{ librenmsProbeResult.rule?.os_key || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="厂商 / 平台">{{ librenmsProbeResult.rule?.vendor || '-' }} / {{ librenmsProbeResult.rule?.platform || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="规则提交">{{ librenmsProbeResult.rule?.source_commit || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="规则文件" :span="2">{{ librenmsProbeResult.rule?.source_path || '-' }}</el-descriptions-item>
+        </el-descriptions>
+        <div class="netops-detail-head netops-snmp-lldp-head">
+          <span>类别结果（{{ librenmsProbeResult.category_results?.length || 0 }}）</span>
+        </div>
+        <el-table :data="librenmsProbeResult.category_results || []" size="small" max-height="200">
+          <el-table-column prop="component_class" label="部件类别" min-width="130" />
+          <el-table-column prop="status" label="状态" width="100" />
+          <el-table-column prop="sensor_count" label="传感器" width="90" />
+          <el-table-column prop="reason_code" label="原因码" min-width="160" show-overflow-tooltip />
+          <template #empty>
+            <el-empty description="暂无类别结果" :image-size="60" />
+          </template>
+        </el-table>
+        <div class="netops-detail-head netops-snmp-lldp-head">
+          <span>传感器（{{ librenmsProbeResult.sensors?.length || 0 }}）</span>
+          <el-tag v-if="librenmsProbeResult.truncated" size="small" type="warning">已截断</el-tag>
+        </div>
+        <el-table :data="librenmsProbeResult.sensors || []" size="small" max-height="260">
+          <el-table-column prop="sensor_key" label="键" min-width="160" show-overflow-tooltip />
+          <el-table-column prop="sensor_name" label="名称" min-width="140" show-overflow-tooltip />
+          <el-table-column prop="component_class" label="类别" width="120" />
+          <el-table-column label="值" width="100">
+            <template #default="{ row }">{{ row.value ?? row.last_value ?? '-' }} {{ row.unit || '' }}</template>
+          </el-table-column>
+          <el-table-column prop="status" label="状态" width="100" />
+          <template #empty>
+            <el-empty description="未发现通过来源校验的传感器" :image-size="60" />
+          </template>
+        </el-table>
+      </template>
+    </el-dialog>
+
     <NetopsOperationalDataDialog v-model="opDataVisible" :device="opDataDevice" />
 
     <NetopsParsedCommandDialog v-model="parsedCommandVisible" :device="parsedCommandDevice" />
@@ -466,6 +519,7 @@
           <div>
             <el-button link type="primary" size="small" @click="openConnectivity(detail)">连通性测试</el-button>
             <el-button link type="primary" size="small" @click="openSnmpDiagnostics(detail)">SNMP 诊断</el-button>
+            <el-button link type="primary" size="small" @click="openLibrenmsProbe(detail)">规则探测</el-button>
             <el-button link type="primary" size="small" @click="openOperationalData(detail)">运营数据</el-button>
             <el-button v-if="canManage" link type="primary" size="small" @click="openParsedCommand(detail)">自定义查询</el-button>
             <el-button v-if="canManage" link type="primary" size="small" @click="openOnboard(detail)">入网</el-button>
@@ -603,6 +657,7 @@ import {
   refreshDeviceInterfaceInventory,
   refreshDeviceInterfaceStatus,
   replaceStackMember,
+  runDeviceLibrenmsRuleProbe,
   runDeviceSnmpDiagnostics,
   setDeviceTags,
   testDeviceConnectivity,
@@ -706,6 +761,11 @@ const hardwareDevice = ref({})
 
 const panoramaVisible = ref(false)
 const panoramaDevice = ref({})
+
+const librenmsProbeVisible = ref(false)
+const librenmsProbeDevice = ref({})
+const librenmsProbeLoading = ref(false)
+const librenmsProbeResult = ref(null)
 
 const snmpDiagVisible = ref(false)
 const snmpDiagDevice = ref({})
@@ -1252,6 +1312,26 @@ async function openSnmpDiagnostics(row) {
   snmpDiagResult.value = null
   snmpDiagVisible.value = true
   await runSnmpDiagnostics()
+}
+
+async function openLibrenmsProbe(row) {
+  if (!row?.id) return
+  librenmsProbeDevice.value = row
+  librenmsProbeResult.value = null
+  librenmsProbeVisible.value = true
+  await runLibrenmsProbe()
+}
+
+async function runLibrenmsProbe() {
+  if (!librenmsProbeDevice.value?.id || librenmsProbeLoading.value) return
+  librenmsProbeLoading.value = true
+  try {
+    librenmsProbeResult.value = await runDeviceLibrenmsRuleProbe(librenmsProbeDevice.value.id)
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || 'LibreNMS 规则探测失败')
+  } finally {
+    librenmsProbeLoading.value = false
+  }
 }
 
 async function runSnmpDiagnostics() {

@@ -61,6 +61,11 @@ export const runDeviceSnmpDiagnostics = (id) => request.post(
   {},
   { timeout: 60000 },
 )
+export const runDeviceLibrenmsRuleProbe = (id) => request.post(
+  `/netops/devices/${id}/librenms-rule-probe/`,
+  {},
+  { timeout: 120000 },
+)
 export const collectDeviceOperationalData = (id, data = {}) => request.post(
   `/netops/devices/${id}/operational-data/`,
   data,

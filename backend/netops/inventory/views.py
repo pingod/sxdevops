@@ -24,8 +24,9 @@ from .device_import import (
     prepare_import,
 )
 from . import (
-    discovery_ops, hardware_sensor_ops, interface_refresh_ops, onboarding_ops,
-    operational_data_ops, parsed_command_ops, snmp_diagnostics, stack_member_ops,
+    discovery_ops, hardware_sensor_ops, interface_refresh_ops,
+    librenms_probe_ops, onboarding_ops, operational_data_ops,
+    parsed_command_ops, snmp_diagnostics, stack_member_ops,
 )
 from .device_tools import (
     build_probe_result,
@@ -529,6 +530,7 @@ class DeviceViewSet(NetopsServiceViewSet):
         'tags': 'netops.device.view',
         'connectivity': 'netops.device.view',
         'snmp_diagnostics': 'netops.device.view',
+        'librenms_rule_probe': 'netops.device.view',
         'operational_data': 'netops.device.view',
         'parsed_command': 'netops.device.manage',
         'onboard': 'netops.device.manage',
@@ -916,6 +918,39 @@ class DeviceViewSet(NetopsServiceViewSet):
                 'version': result.get('version'),
                 'lldp_status': (result.get('lldp') or {}).get('status'),
                 'neighbor_count': len((result.get('lldp') or {}).get('neighbors') or []),
+            },
+        )
+        return Response(result)
+
+    @action(detail=True, methods=['post'], url_path='librenms-rule-probe')
+    def librenms_rule_probe(self, request, pk=None):
+        """按固定 LibreNMS 规则对单台设备做一次只读探测。"""
+        with engine_connection() as conn:
+            try:
+                result = librenms_probe_ops.probe_rules(conn, pk)
+            except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+                mirror_failure(
+                    request,
+                    action='netops.device.librenms_rule_probe',
+                    title='LibreNMS 固定规则探测',
+                    error='LibreNMS 固定规则探测失败。',
+                    resource_type='netops.device',
+                    resource_id=str(pk or ''),
+                )
+                raise translate_engine_exception(exc) from exc
+        mirror_event(
+            request,
+            action='netops.device.librenms_rule_probe',
+            title=f"LibreNMS 规则探测 {result.get('hostname') or ''}".strip(),
+            summary=f"状态 {result.get('status')}，发现 {result.get('sensor_count') or 0} 个传感器",
+            result='failure' if not result.get('success') else 'success',
+            severity='info' if result.get('success') else 'warning',
+            resource_type='netops.device',
+            resource_id=str(pk or ''),
+            metadata={
+                'status': result.get('status'),
+                'sensor_count': result.get('sensor_count') or 0,
+                'rule_source_commit': (result.get('rule') or {}).get('source_commit') or '',
             },
         )
         return Response(result)
