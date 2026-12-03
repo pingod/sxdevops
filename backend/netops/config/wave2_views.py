@@ -1091,6 +1091,7 @@ class ConfigSearchViewSet(NetopsServiceViewSet):
         'index_status': 'netops.config.view',
         'index_rebuild': 'netops.config.manage',
         'index_jobs': 'netops.config.manage',
+        'device_matches': 'netops.config.view',
         'recent': 'netops.config.view',
         'saved': 'netops.config.view',
         'saved_item': 'netops.config.view',
@@ -1146,6 +1147,19 @@ class ConfigSearchViewSet(NetopsServiceViewSet):
             metadata={'indexed': result.get('indexed_snapshots', 0)},
         )
         return Response(result, status=status.HTTP_202_ACCEPTED)
+
+    @action(
+        detail=False, methods=['get'],
+        url_path=r'devices/(?P<device_id>[^/.]+)/matches',
+    )
+    def device_matches(self, request, device_id=None):
+        can_manage = bool(_permissions_map(request.user).get('manage'))
+        result = _run(
+            search_service.device_matches,
+            device_id, request.query_params,
+            actor=request.user.username, is_admin=can_manage,
+        )
+        return Response(result)
 
     @action(detail=False, methods=['get'], url_path='index/jobs')
     def index_jobs(self, request):

@@ -167,6 +167,11 @@
         <el-table-column label="快照时间" width="170">
           <template #default="{ row }">{{ formatTime(row.snapshot_time) }}</template>
         </el-table-column>
+        <el-table-column label="操作" width="110" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="openDeviceMatches(row)">命中明细</el-button>
+          </template>
+        </el-table-column>
         <el-table-column label="时间范围" min-width="220">
           <template #default="{ row }">
             {{ formatTime(row.first_seen) }} ~ {{ formatTime(row.last_seen) }}
@@ -236,6 +241,44 @@
       </el-tabs>
     </el-drawer>
 
+    <el-dialog
+      v-model="deviceMatchesVisible"
+      :title="`设备命中明细 · ${deviceMatchDevice?.hostname || deviceMatchDevice?.device_id || ''}`"
+      width="820px"
+    >
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        title="按历史快照检索当前查询条件，最多返回 100 条命中；敏感原文始终脱敏。"
+        style="margin-bottom: 12px"
+      />
+      <div v-loading="deviceMatchesLoading">
+        <div v-for="match in deviceMatches" :key="`detail-${match.line}-${match.match_reason}`" class="netops-match-item">
+          <div class="netops-match-head">
+            <span class="netops-match-line">L{{ match.line }}</span>
+            <el-tag size="small" type="info">{{ match.object_type }}</el-tag>
+            <span class="netops-match-reason">{{ match.match_reason }}</span>
+            <span v-if="match.object_key" class="netops-match-object">{{ match.object_key }}</span>
+          </div>
+          <div
+            v-for="context in match.context"
+            :key="context.line"
+            class="netops-context-line"
+            :class="{ 'is-hit': context.line === match.line }"
+          >
+            <span class="netops-context-number">{{ context.line }}</span>
+            <span class="netops-context-content">{{ context.content }}</span>
+          </div>
+        </div>
+        <el-empty
+          v-if="!deviceMatchesLoading && !deviceMatches.length"
+          description="该设备没有匹配的配置内容"
+          :image-size="80"
+        />
+      </div>
+    </el-dialog>
+
     <el-dialog v-model="indexJobsVisible" title="配置搜索索引任务" width="880px">
       <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px">
         <span class="toolbar-desc">按创建时间倒序展示最近 20 次索引重建，处理数 = 完成 + 失败。</span>
@@ -298,6 +341,7 @@ import {
   createSavedConfigSearch,
   deleteSavedConfigSearch,
   getConfigSearchIndexStatus,
+  getConfigSearchDeviceMatches,
   getConfigSearchSuggestions,
   getRecentConfigSearches,
   listConfigSearchIndexJobs,
@@ -326,6 +370,10 @@ const rebuilding = ref(false)
 const indexJobsVisible = ref(false)
 const indexJobsLoading = ref(false)
 const indexJobs = ref([])
+const deviceMatchesVisible = ref(false)
+const deviceMatchesLoading = ref(false)
+const deviceMatches = ref([])
+const deviceMatchDevice = ref(null)
 const filters = ref({ vendors: [], platforms: [], roles: [], config_types: [] })
 const includeSensitive = ref(false)
 const sensitiveReason = ref('')
@@ -436,6 +484,29 @@ async function fetchSuggestions(keyword, callback) {
 
 async function refreshIndexStatus() {
   indexStatus.value = await getConfigSearchIndexStatus()
+}
+
+async function openDeviceMatches(row) {
+  if (!queryText.value) {
+    ElMessage.warning('请先输入查询条件')
+    return
+  }
+  deviceMatchDevice.value = row
+  deviceMatchesVisible.value = true
+  deviceMatchesLoading.value = true
+  deviceMatches.value = []
+  try {
+    const data = await getConfigSearchDeviceMatches(row.device_id, {
+      query: queryText.value,
+      search_type: searchType.value,
+      scope: 'HISTORY',
+      page_size: 100,
+      context_lines: 3,
+    })
+    deviceMatches.value = data?.results?.[0]?.matches || []
+  } finally {
+    deviceMatchesLoading.value = false
+  }
 }
 
 function indexJobLabel(value) {

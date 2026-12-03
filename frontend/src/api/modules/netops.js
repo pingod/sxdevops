@@ -207,6 +207,7 @@ export const publishConfigTemplate = (id) => request.post(`/netops/config-templa
 
 export const queryConfigSearch = (data) => request.post('/netops/config-search/query/', data)
 export const getConfigSearchSuggestions = (params = {}) => request.get('/netops/config-search/suggestions/', { params })
+export const getConfigSearchDeviceMatches = (deviceId, params = {}) => request.get(`/netops/config-search/devices/${deviceId}/matches/`, { params })
 export const getConfigSearchIndexStatus = () => request.get('/netops/config-search/index/status/')
 export const rebuildConfigSearchIndex = (data = {}) => request.post('/netops/config-search/index/rebuild/', data)
 export const listConfigSearchIndexJobs = (params = {}) => request.get('/netops/config-search/index/jobs/', { params })

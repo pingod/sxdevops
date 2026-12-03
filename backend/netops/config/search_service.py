@@ -127,7 +127,49 @@ def rebuild(conn, limit=500, scope_type='all', scope_value='', actor=''):
         raise
 
 
+DEVICE_MATCH_QUERY_MAX = 512
+
 INDEX_JOB_LIMIT = 100
+
+
+def _int_value(value, default, minimum, maximum):
+    if value in (None, ''):
+        return default
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise ValueError('分页参数必须是整数。') from None
+    return max(minimum, min(number, maximum))
+
+
+def device_matches(device_id, params, actor='', is_admin=False):
+    """单台设备的配置命中明细：复用搜索查询并强制收敛到该设备。"""
+    params = params if hasattr(params, 'get') else {}
+    device_id = str(device_id or '').strip()
+    if not device_id:
+        raise ValueError('设备 ID 不能为空。')
+    query_text = str(params.get('query') or params.get('q') or '').strip()
+    if not query_text:
+        raise ValueError('查询条件不能为空。')
+    if len(query_text) > DEVICE_MATCH_QUERY_MAX:
+        raise ValueError(f'查询条件不能超过 {DEVICE_MATCH_QUERY_MAX} 字符。')
+    search_type, scope = validate_options(
+        params.get('search_type') or 'AUTO',
+        params.get('scope') or 'HISTORY',
+    )
+    if search_type == 'REGEX' and not is_admin:
+        raise PermissionError('正则配置搜索仅管理员可用')
+    return _search_engine()['search_configurations'](
+        query=query_text,
+        requested_type=search_type,
+        scope=scope,
+        filters={'device_ids': [device_id]},
+        page=_int_value(params.get('page'), 1, 1, 100000),
+        page_size=_int_value(params.get('page_size'), 20, 1, 100),
+        context_lines=_int_value(params.get('context_lines'), 3, 0, 8),
+        include_sensitive=False,
+        actor_username=actor,
+    )
 
 
 def _index_job_limit(value):
