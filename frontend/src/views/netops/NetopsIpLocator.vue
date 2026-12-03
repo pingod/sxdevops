@@ -1066,6 +1066,19 @@
           <el-descriptions-item label="取证行数">{{ discoveryDetail.source_evidence_count || 0 }}</el-descriptions-item>
         </el-descriptions>
 
+        <div v-if="canIpamManage" class="discovery-actions">
+          <el-button
+            type="primary"
+            :disabled="discoveryDetail.registration_status === 'registered' || !discoveryDetail.observed_at || (!discoveryDetail.suggested_subnet_id && !discoveryDetail.subnet_id)"
+            @click="openRegisterDialog"
+          >登记为 IP 地址</el-button>
+          <el-button
+            :disabled="!discoveryDetail.ipam_address_id || !discoveryDetail.mac_mismatch || !discoveryDetail.calibration_safe || !discoveryDetail.observed_at"
+            @click="openCalibrateDialog"
+          >校准 MAC</el-button>
+          <span class="netops-device-sub">登记与校准都会校验观测版本；已登记地址不会重复创建。</span>
+        </div>
+
         <h4 class="netops-drawer-title">当前取证行</h4>
         <el-table :data="discoveryDetail.observations || []" size="small" stripe max-height="360">
           <el-table-column label="来源" width="120">
@@ -1097,6 +1110,41 @@
       </template>
       <el-empty v-else description="请选择一条发现终端" :image-size="80" />
     </el-drawer>
+
+    <el-dialog v-model="registerDialogVisible" title="登记当前发现终端" width="520px">
+      <el-form label-width="110px">
+        <el-form-item label="终端 IP / MAC">{{ discoveryDetail?.ip || '-' }} / {{ discoveryDetail?.mac || '-' }}</el-form-item>
+        <el-form-item label="目标前缀">
+          <el-input v-model="registerForm.subnet_id" placeholder="输入前缀 ID 或使用建议前缀" />
+          <span class="netops-device-sub">
+            建议前缀：{{ discoveryDetail?.suggested_subnet_prefix || discoveryDetail?.suggested_subnet_id || '无' }}
+          </span>
+        </el-form-item>
+        <el-form-item label="观测时间">{{ formatTime(discoveryDetail?.observed_at) }}</el-form-item>
+        <el-form-item label="确认范围">
+          <el-checkbox v-model="registerForm.confirmed_scope">已确认目标前缀与终端实际范围一致</el-checkbox>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="registerDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="registerSubmitting" @click="submitRegister">登记</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="calibrateDialogVisible" title="校准 IPAM MAC" width="520px">
+      <el-form label-width="120px">
+        <el-form-item label="终端 IP">{{ discoveryDetail?.ip || '-' }}</el-form-item>
+        <el-form-item label="IPAM 当前 MAC">{{ discoveryDetail?.ipam_mac || '-' }}</el-form-item>
+        <el-form-item label="观测 MAC">{{ discoveryDetail?.observed_mac || discoveryDetail?.mac || '-' }}</el-form-item>
+        <el-form-item label="确认校准">
+          <el-checkbox v-model="calibrateForm.confirmed">确认把 IPAM MAC 更新为当前观测值</el-checkbox>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="calibrateDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="calibrateSubmitting" @click="submitCalibrate">校准</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -1105,6 +1153,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Guide } from '@element-plus/icons-vue'
 import {
+  calibrateIpamDiscoveredEndpoint,
   diagnoseIpPath,
   getArpTable,
   getBgpRoutes,
@@ -1114,6 +1163,7 @@ import {
   getMacChanges,
   listEndpointHistory,
   listIpamDiscoveredEndpoints,
+  registerIpamDiscoveredEndpoint,
   getRouteCache,
   getRoutingNeighbors,
   collectRoutingNeighbors,
@@ -1276,6 +1326,12 @@ const discoveryClassOptions = [
   { value: 'infrastructure', label: '基础设施' },
   { value: 'candidate', label: '候选' },
 ]
+const registerDialogVisible = ref(false)
+const registerSubmitting = ref(false)
+const registerForm = reactive({ subnet_id: '', confirmed_scope: false })
+const calibrateDialogVisible = ref(false)
+const calibrateSubmitting = ref(false)
+const calibrateForm = reactive({ confirmed: false })
 const discoveryCoverageText = computed(() => {
   const status = discoveryData.summary.coverage_status
   if (status === 'complete') return '完整'
@@ -1838,6 +1894,89 @@ async function openDiscoveredEndpoint(row) {
   }
 }
 
+function openRegisterDialog() {
+  const detail = discoveryDetail.value
+  if (!detail) return
+  registerForm.subnet_id = detail.suggested_subnet_id || detail.subnet_id || ''
+  registerForm.confirmed_scope = false
+  registerDialogVisible.value = true
+}
+
+function openCalibrateDialog() {
+  calibrateForm.confirmed = false
+  calibrateDialogVisible.value = true
+}
+
+async function refreshDiscoveryDetail() {
+  const detail = discoveryDetail.value
+  const observationId = detail?.observation_id || detail?.id
+  if (!observationId) return
+  try {
+    const data = await getIpamDiscoveredEndpoint(observationId)
+    discoveryDetail.value = { ...detail, ...(data || {}) }
+  } catch (error) {
+    // 观测可能在提交后失效，保留当前详情并等待列表刷新。
+  }
+}
+
+async function submitRegister() {
+  const detail = discoveryDetail.value
+  if (!detail) return
+  const subnetId = registerForm.subnet_id.trim()
+  if (!subnetId) {
+    ElMessage.warning('请输入目标前缀 ID')
+    return
+  }
+  if (!registerForm.confirmed_scope) {
+    ElMessage.warning('请先确认目标前缀与终端实际范围一致')
+    return
+  }
+  registerSubmitting.value = true
+  try {
+    await registerIpamDiscoveredEndpoint({
+      observation_id: detail.observation_id || detail.id,
+      subnet_id: subnetId,
+      expected_observed_at: detail.observed_at,
+      confirmed_scope: true,
+    })
+    ElMessage.success('已登记为 IP 地址')
+    registerDialogVisible.value = false
+    await loadDiscoveredEndpoints()
+    await refreshDiscoveryDetail()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '登记失败'))
+  } finally {
+    registerSubmitting.value = false
+  }
+}
+
+async function submitCalibrate() {
+  const detail = discoveryDetail.value
+  if (!detail) return
+  if (!calibrateForm.confirmed) {
+    ElMessage.warning('请先确认将 IPAM MAC 更新为当前观测值')
+    return
+  }
+  calibrateSubmitting.value = true
+  try {
+    await calibrateIpamDiscoveredEndpoint({
+      observation_id: detail.observation_id || detail.id,
+      ipam_address_id: detail.ipam_address_id,
+      expected_observed_at: detail.observed_at,
+      expected_mac_address: detail.ipam_mac,
+      confirmed: true,
+    })
+    ElMessage.success('IPAM MAC 已校准')
+    calibrateDialogVisible.value = false
+    await loadDiscoveredEndpoints()
+    await refreshDiscoveryDetail()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, 'MAC 校准失败'))
+  } finally {
+    calibrateSubmitting.value = false
+  }
+}
+
 function discoveryClassText(value) {
   const labels = {
     all: '全部', terminal: '终端', access_host: '接入主机',
@@ -2084,5 +2223,13 @@ onUnmounted(() => {
   gap: 8px;
   flex-wrap: wrap;
   margin: 8px 0 12px;
+}
+
+.discovery-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 12px 0 4px;
 }
 </style>

@@ -753,6 +753,8 @@ export const listReconciliationIgnoreRules = (params = {}) => request.get('/neto
 export const createReconciliationIgnoreRule = (data) => request.post('/netops/reconciliation/ignore-rules/', data)
 export const updateReconciliationIgnoreRule = (ruleId, data) => request.patch(`/netops/reconciliation/ignore-rules/${ruleId}/`, data)
 export const deleteReconciliationIgnoreRule = (ruleId) => request.delete(`/netops/reconciliation/ignore-rules/${ruleId}/`)
+export const registerIpamDiscoveredEndpoint = (data) => request.post('/netops/reconciliation/register/', data)
+export const calibrateIpamDiscoveredEndpoint = (data) => request.post('/netops/reconciliation/calibrate/', data)
 
 export const locateIp = (data) => request.post('/netops/ip-locator/locate/', data)
 export const traceIpLocator = (data) => request.post('/netops/ip-locator/trace/', data)

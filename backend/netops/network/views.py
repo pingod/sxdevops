@@ -20,6 +20,7 @@ from . import cmdb_mapping_service
 from . import cmdb_resource_ops
 from . import endpoint_history_ops
 from . import fhrp_ops
+from . import ipam_endpoint_action_ops
 from . import ipam_native_ops
 from . import ipam_pool_lease_ops
 from . import ipam_prefix_ops
@@ -2737,6 +2738,8 @@ class ReconciliationViewSet(NetopsServiceViewSet):
         'actions': 'netops.reconcile.view',
         'ignore_rules': 'netops.reconcile.view',
         'ignore_rule_detail': 'netops.reconcile.operate',
+        'register': 'netops.ipam.manage',
+        'calibrate': 'netops.ipam.manage',
     }
 
     def get_permissions(self):
@@ -2869,6 +2872,39 @@ class ReconciliationViewSet(NetopsServiceViewSet):
             resource_id=str(result.get('run_id') or result.get('id') or ''),
         )
         return Response(result, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=['post'])
+    def register(self, request):
+        with engine_connection() as conn:
+            payload = _run(
+                ipam_endpoint_action_ops.register, conn,
+                self.netops_user(), request.data,
+                requested_by=request.user.get_username(),
+            )
+        mirror_event(
+            request, action='netops.ipam.discovery.register',
+            title='登记当前发现终端',
+            summary=str(payload.get('ipam_address_id') or ''),
+            resource_type='ip_address',
+            resource_id=str(payload.get('ipam_address_id') or ''),
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=['post'])
+    def calibrate(self, request):
+        with engine_connection() as conn:
+            payload = _run(
+                ipam_endpoint_action_ops.calibrate, conn,
+                self.netops_user(), request.data,
+            )
+        mirror_event(
+            request, action='netops.ipam.discovery.mac_calibrate',
+            title='校准发现终端 MAC',
+            summary=str(payload.get('mac') or ''),
+            resource_type='ip_address',
+            resource_id=str(payload.get('ipam_address_id') or ''),
+        )
+        return Response(payload)
 
     @action(
         detail=False, methods=['post'],
