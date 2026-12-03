@@ -390,6 +390,7 @@
           <div class="pam-detail-actions">
             <el-button size="small" @click="openReplay(detail.session)">浏览器回放</el-button>
             <el-button size="small" @click="openFiles">文件传输</el-button>
+            <el-button v-if="canOperate" size="small" @click="openExternalEvent">外发审计</el-button>
             <template v-if="canOperate && isDetailActive">
               <el-button size="small" type="warning" @click="openTakeover">实时接管</el-button>
               <el-button size="small" @click="openIntervene('notify')">发送消息</el-button>
@@ -495,6 +496,34 @@
         <el-empty v-else description="未加载到会话详情" :image-size="70" />
       </div>
     </el-drawer>
+
+    <el-dialog v-model="externalEvent.visible" title="外发审计事件" width="560px">
+      <el-form label-width="110px">
+        <el-form-item label="目标类型">
+          <el-select v-model="externalEvent.destination_type" style="width: 100%">
+            <el-option v-for="item in externalDestinations" :key="item.value" :label="item.label" :value="item.value" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="事件类型">
+          <el-input v-model="externalEvent.event_type" maxlength="100" placeholder="pam.audit" />
+        </el-form-item>
+        <el-form-item label="载荷 JSON">
+          <el-input v-model="externalEvent.payload" type="textarea" :rows="6" placeholder='{"action": "copy"}' />
+        </el-form-item>
+      </el-form>
+      <div class="workbench-inline-tip">
+        原始命令、原始输出与密码类字段会在引擎侧剔除，只排队脱敏后的字段名与值。
+      </div>
+      <el-descriptions v-if="externalEvent.result" :column="3" border size="small" style="margin-top: 12px">
+        <el-descriptions-item label="排队 ID">{{ externalEvent.result.id }}</el-descriptions-item>
+        <el-descriptions-item label="状态">{{ externalEvent.result.state }}</el-descriptions-item>
+        <el-descriptions-item label="字段">{{ (externalEvent.result.metadata_keys || []).join('、') || '-' }}</el-descriptions-item>
+      </el-descriptions>
+      <template #footer>
+        <el-button @click="externalEvent.visible = false">关闭</el-button>
+        <el-button type="primary" :loading="externalEvent.saving" @click="submitExternalEvent">提交</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="requestDialog.visible" title="申请受控访问" width="560px">
       <el-form label-width="100px">
@@ -867,6 +896,7 @@ import {
   getPamSessionSummary,
   intervenePamSession,
   killPamSession,
+  queuePamExternalEvent,
   listPamAccessRequests,
   listPamAssets,
   listPamBatchOperations,
@@ -889,6 +919,22 @@ import { useAuthStore } from '@/stores/auth'
 const authStore = useAuthStore()
 const canRequest = computed(() => authStore.hasPermission('netops.pam.request'))
 const canOperate = computed(() => authStore.hasPermission('netops.pam.operate'))
+const externalDestinations = [
+  { value: 'json', label: 'JSON' },
+  { value: 'syslog', label: 'Syslog' },
+  { value: 'cef', label: 'CEF' },
+  { value: 'webhook', label: 'Webhook' },
+  { value: 'kafka', label: 'Kafka' },
+  { value: 'api', label: 'API' },
+]
+const externalEvent = reactive({
+  visible: false,
+  saving: false,
+  destination_type: 'json',
+  event_type: 'pam.audit',
+  payload: '{}',
+  result: null,
+})
 const canAdmin = computed(() => authStore.hasPermission('netops.admin'))
 
 const statusOptions = [
@@ -1231,6 +1277,43 @@ function formatSize(bytes) {
   if (size >= 1024) return `${(size / 1024).toFixed(1)} KB`
   return `${size} B`
 }
+function openExternalEvent() {
+  externalEvent.destination_type = 'json'
+  externalEvent.event_type = 'pam.audit'
+  externalEvent.payload = '{}'
+  externalEvent.result = null
+  externalEvent.visible = true
+}
+
+async function submitExternalEvent() {
+  let parsed
+  try {
+    parsed = JSON.parse(externalEvent.payload || '{}')
+  } catch {
+    ElMessage.warning('载荷必须是合法 JSON 对象')
+    return
+  }
+  if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') {
+    ElMessage.warning('载荷必须是 JSON 对象')
+    return
+  }
+  externalEvent.saving = true
+  try {
+    const result = await queuePamExternalEvent({
+      destination_type: externalEvent.destination_type,
+      event_type: externalEvent.event_type,
+      session_id: detail.session?.id || null,
+      payload: parsed,
+    })
+    externalEvent.result = result
+    ElMessage.success('审计事件已排队')
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '外发审计事件失败'))
+  } finally {
+    externalEvent.saving = false
+  }
+}
+
 function errorMessage(error, fallback) {
   return error?.response?.data?.detail || fallback
 }

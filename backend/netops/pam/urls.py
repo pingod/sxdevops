@@ -1,6 +1,8 @@
 """PAM 会话审计、访问申请与 JIT 授权路由。"""
+from django.urls import path
 from rest_framework.routers import DefaultRouter
 
+from .external_event_views import PamExternalEventView
 from .views import (
     PamAccessRequestViewSet,
     PamAssetViewSet,
@@ -38,4 +40,10 @@ router.register(
 )
 router.register('pam/windows', PamWindowsViewSet, basename='netops-pam-windows')
 
-urlpatterns = [*router.urls]
+urlpatterns = [
+    path(
+        'pam/external-events/', PamExternalEventView.as_view(),
+        name='netops-pam-external-event',
+    ),
+    *router.urls,
+]
