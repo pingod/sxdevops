@@ -64,6 +64,7 @@
         </div>
         <div class="workbench-card-actions">
           <el-button size="small" @click="openTagQuery">按标签查设备</el-button>
+          <el-button v-if="canManage" size="small" @click="openBatchDialog">批量打标签</el-button>
           <el-button size="small" :loading="loading" @click="refreshAll">刷新</el-button>
           <el-button v-if="canManage" size="small" :loading="seeding" @click="seedBuiltin">初始化内置标签</el-button>
           <el-button v-if="canManage" size="small" type="primary" @click="openDialog()">新建标签</el-button>
@@ -212,6 +213,53 @@
         <el-button @click="tagQuery.visible = false">关闭</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="batchDialog.visible" title="批量打标签" width="640px">
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 12px"
+        title="只追加标签，不覆盖设备已有标签；单次最多 200 台设备、50 个标签。"
+      />
+      <el-form label-width="90px">
+        <el-form-item label="选择标签">
+          <el-select v-model="batchDialog.tag_ids" multiple filterable style="width: 100%" placeholder="可多选">
+            <el-option
+              v-for="item in batchDialog.tagOptions"
+              :key="item.id"
+              :label="item.label_zh || item.label || item.code"
+              :value="item.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="选择设备">
+          <el-select
+            v-model="batchDialog.device_ids"
+            multiple
+            filterable
+            remote
+            reserve-keyword
+            collapse-tags
+            :remote-method="searchBatchDevices"
+            :loading="batchDialog.deviceLoading"
+            style="width: 100%"
+            placeholder="输入主机名或管理地址搜索"
+          >
+            <el-option
+              v-for="item in batchDialog.deviceOptions"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="batchDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="batchDialog.saving" @click="submitBatchTags">确认打标</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -219,9 +267,11 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
+  batchAssignDeviceTags,
   createTagDefinition,
   deleteTagDefinition,
   getTagStatistics,
+  listDevices,
   listTagCategories,
   listTagDefinitions,
   queryDevicesByTags,
@@ -240,6 +290,15 @@ const loading = ref(false)
 const seeding = ref(false)
 const filters = reactive({ q: '', category: '' })
 const dialog = reactive({ visible: false, id: '', saving: false, form: {} })
+const batchDialog = reactive({
+  visible: false,
+  saving: false,
+  tag_ids: [],
+  device_ids: [],
+  tagOptions: [],
+  deviceOptions: [],
+  deviceLoading: false,
+})
 const tagQuery = reactive({
   visible: false,
   include: [],
@@ -264,6 +323,63 @@ function openTagQuery() {
   tagQuery.visible = true
   tagQuery.searched = false
   tagQuery.result = { device_ids: [], devices: [], total: 0 }
+}
+
+async function openBatchDialog() {
+  batchDialog.tag_ids = []
+  batchDialog.device_ids = []
+  batchDialog.deviceOptions = []
+  batchDialog.visible = true
+  try {
+    const data = await listTagDefinitions()
+    batchDialog.tagOptions = (data?.items || []).filter((item) => item.is_active !== false)
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载标签选项失败'))
+  }
+}
+
+async function searchBatchDevices(query) {
+  if (!query) {
+    batchDialog.deviceOptions = []
+    return
+  }
+  batchDialog.deviceLoading = true
+  try {
+    const data = await listDevices({ q: query, page: 1, page_size: 20 })
+    batchDialog.deviceOptions = (data?.items || []).map((item) => ({
+      value: item.id,
+      label: `${item.hostname || item.ip_address || item.id}${item.ip_address ? ` · ${item.ip_address}` : ''}`,
+    }))
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '搜索设备失败'))
+  } finally {
+    batchDialog.deviceLoading = false
+  }
+}
+
+async function submitBatchTags() {
+  if (!batchDialog.tag_ids.length) {
+    ElMessage.warning('请选择标签')
+    return
+  }
+  if (!batchDialog.device_ids.length) {
+    ElMessage.warning('请选择设备')
+    return
+  }
+  batchDialog.saving = true
+  try {
+    const data = await batchAssignDeviceTags({
+      tag_ids: batchDialog.tag_ids,
+      device_ids: batchDialog.device_ids,
+    })
+    ElMessage.success(`已新增 ${data?.assigned || 0} 个标签绑定`)
+    batchDialog.visible = false
+    await Promise.all([load(), loadStats()])
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '批量打标签失败'))
+  } finally {
+    batchDialog.saving = false
+  }
 }
 
 async function runTagQuery() {

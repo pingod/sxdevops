@@ -23,6 +23,9 @@ TEXT_FIELDS = (
 INT_RANGE = (-10000, 10000)
 MAX_RESOURCE_TYPES = 16
 MAX_RESOURCE_TYPE_LENGTH = 64
+MAX_BATCH_DEVICES = 200
+MAX_BATCH_TAGS = 50
+MAX_BATCH_ID_LENGTH = 128
 
 
 def _text(value):
@@ -152,3 +155,97 @@ def filter_definitions(rows, keyword):
         row for row in rows or []
         if any(text in _text(row.get(field)).lower() for field in fields)
     ]
+
+def _id_list(value, field, limit):
+    if not isinstance(value, list):
+        raise ValueError(f'{field} 必须是数组。')
+    items = []
+    seen = set()
+    for raw in value:
+        text = _text(raw)
+        if not text:
+            raise ValueError(f'{field} 不能包含空值。')
+        if len(text) > MAX_BATCH_ID_LENGTH:
+            raise ValueError(f'{field} 单个 ID 不能超过 {MAX_BATCH_ID_LENGTH} 字符。')
+        if text in seen:
+            continue
+        seen.add(text)
+        items.append(text)
+    if not items:
+        raise ValueError(f'{field} 不能为空。')
+    if len(items) > limit:
+        raise ValueError(f'{field} 一次最多 {limit} 个。')
+    return items
+
+
+def normalize_batch_devices(data):
+    data = data if isinstance(data, dict) else {}
+    device_ids = _id_list(data.get('device_ids'), '设备 ID', MAX_BATCH_DEVICES)
+    tag_ids = _id_list(data.get('tag_ids'), '标签 ID', MAX_BATCH_TAGS)
+    return device_ids, tag_ids
+
+
+def _service():
+    from netops.engine.services import tag_service
+
+    return tag_service
+
+
+def batch_tag_devices(conn, data, actor=''):
+    """把一组标签追加到多台设备；先校验存在性与互斥冲突再写入。"""
+    device_ids, tag_ids = normalize_batch_devices(data)
+
+    placeholders = ','.join('?' for _ in tag_ids)
+    tag_rows = conn.execute(
+        f'SELECT id, exclusive_group FROM tag_definitions '
+        f'WHERE id IN ({placeholders}) AND is_active = 1',
+        tuple(tag_ids),
+    ).fetchall()
+    known_tags = {}
+    for row in tag_rows or []:
+        item = dict(row) if hasattr(row, 'keys') else {}
+        if item.get('id'):
+            known_tags[str(item['id'])] = str(item.get('exclusive_group') or '')
+    missing_tags = [tag_id for tag_id in tag_ids if tag_id not in known_tags]
+    if missing_tags:
+        raise ValueError(f'有 {len(missing_tags)} 个标签不存在或已停用。')
+
+    device_placeholders = ','.join('?' for _ in device_ids)
+    device_rows = conn.execute(
+        f'SELECT id FROM devices WHERE id IN ({device_placeholders})',
+        tuple(device_ids),
+    ).fetchall()
+    known_devices = {
+        str((dict(row) if hasattr(row, 'keys') else {}).get('id') or '')
+        for row in device_rows or []
+    }
+    missing_devices = [item for item in device_ids if item not in known_devices]
+    if missing_devices:
+        raise ValueError(f'有 {len(missing_devices)} 台设备不存在。')
+
+    groups = {group for group in known_tags.values() if group}
+    if groups:
+        group_placeholders = ','.join('?' for _ in groups)
+        conflict_sql = (
+            'SELECT ta.resource_id AS device_id, td.code AS tag_code '
+            'FROM tag_assignments ta '
+            'JOIN tag_definitions td ON td.id = ta.tag_id '
+            "WHERE ta.resource_type = 'device' "
+            f'AND ta.resource_id IN ({device_placeholders}) '
+            f'AND td.exclusive_group IN ({group_placeholders}) '
+            f'AND ta.tag_id NOT IN ({placeholders})'
+        )
+        conflicts = conn.execute(
+            conflict_sql, (*device_ids, *groups, *tag_ids),
+        ).fetchall()
+        if conflicts:
+            raise ValueError('所选标签与设备已有互斥标签冲突，请调整后重试。')
+
+    assigned = _service().batch_set_device_tags(
+        conn, device_ids, tag_ids, created_by=_text(actor),
+    )
+    return {
+        'assigned': int(assigned or 0),
+        'device_count': len(device_ids),
+        'tag_count': len(tag_ids),
+    }

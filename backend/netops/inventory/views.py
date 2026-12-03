@@ -1423,6 +1423,7 @@ class TagViewSet(NetopsServiceViewSet):
         'partial_update': 'netops.tag.manage',
         'destroy': 'netops.tag.manage',
         'seed_tags': 'netops.tag.manage',
+        'batch_devices': 'netops.tag.manage',
     }
 
     def list(self, request):
@@ -1534,6 +1535,35 @@ class TagViewSet(NetopsServiceViewSet):
                 result = tag_query_ops.resolve_devices(conn, payload)
         except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
             raise translate_engine_exception(exc) from exc
+        return Response(result)
+
+    @action(detail=False, methods=['post'], url_path='devices/batch')
+    def batch_devices(self, request):
+        try:
+            with engine_connection() as conn:
+                result = tag_ops.batch_tag_devices(
+                    conn, request.data or {}, self.netops_user().get('username', ''),
+                )
+        except Exception as exc:
+            mirror_failure(
+                request,
+                action='netops.tag.batch_assign',
+                title='批量设置设备标签失败',
+                error='批量设置设备标签失败，请检查设备与标签是否有效。',
+                resource_type='tag',
+            )
+            raise translate_engine_exception(exc) from exc
+        mirror_event(
+            request,
+            action='netops.tag.batch_assign',
+            title='批量设置设备标签',
+            summary=(
+                f"{result.get('device_count')} 台设备 × "
+                f"{result.get('tag_count')} 个标签，新增 {result.get('assigned')} 个绑定"
+            ),
+            resource_type='tag',
+            metadata=result,
+        )
         return Response(result)
 
     @action(detail=False, methods=['post'], url_path='seed', url_name='seed')

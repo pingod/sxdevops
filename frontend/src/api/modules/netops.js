@@ -95,6 +95,7 @@ export const commitStackMemberImport = (rows) => request.post('/netops/stack-mem
 export const replaceStackMember = (id, data) => request.post(`/netops/stack-members/${id}/replace/`, data)
 export const getDeviceTags = (id) => request.get(`/netops/devices/${id}/tags/`)
 export const setDeviceTags = (id, tagIds) => request.put(`/netops/devices/${id}/tags/`, { tag_ids: tagIds })
+export const batchAssignDeviceTags = (data) => request.post('/netops/tags/devices/batch/', data)
 
 export const listTagDefinitions = (params = {}) => request.get('/netops/tags/', { params })
 export const listTagCategories = () => request.get('/netops/tags/categories/')
