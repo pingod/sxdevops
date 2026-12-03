@@ -658,6 +658,42 @@
           </el-table>
         </div>
 
+        <h4 class="netops-drawer-title">流量趋势</h4>
+        <div class="netops-detail-toolbar">
+          <el-select v-model="trendHours" style="width: 140px" @change="loadTrend">
+            <el-option label="最近 1 小时" :value="1" />
+            <el-option label="最近 6 小时" :value="6" />
+            <el-option label="最近 24 小时" :value="24" />
+            <el-option label="最近 7 天" :value="168" />
+            <el-option label="最近 30 天" :value="720" />
+          </el-select>
+          <el-select v-model="trendResolution" style="width: 140px" @change="loadTrend">
+            <el-option label="自动分辨率" value="auto" />
+            <el-option label="原始采样" value="5s" />
+            <el-option label="分钟聚合" value="1m" />
+            <el-option label="5 分钟聚合" value="5m" />
+          </el-select>
+          <el-input
+            v-model="trendInterface"
+            clearable
+            placeholder="接口（可选）"
+            style="width: 180px"
+            :disabled="trend.is_server"
+            @change="loadTrend"
+          />
+          <el-tag size="small" type="info">{{ trendResolutionLabel(trend.resolution) }}</el-tag>
+          <span class="netops-device-sub">{{ (trend.series || []).length }} 个采样点</span>
+        </div>
+        <el-alert
+          v-if="trendError"
+          type="info"
+          :closable="false"
+          show-icon
+          :title="trendError"
+          style="margin-bottom: 12px"
+        />
+        <div v-show="!trendError" v-loading="trendLoading" ref="trendChartRef" class="netops-metric-canvas" />
+
         <h4 class="netops-drawer-title">指标</h4>
         <div class="netops-detail-toolbar">
           <el-select v-model="metricKey" style="width: 220px" @change="loadMetric">
@@ -715,6 +751,7 @@ import {
   getMonitoringCollectionStatusSummary,
   getMonitoringDevice,
   getMonitoringDeviceRealtime,
+  getMonitoringDeviceTrend,
   getMonitoringNetworkDevices,
   getMetricLatest,
   getMetricRange,
@@ -771,6 +808,15 @@ const metricLatest = ref(null)
 const metricError = ref('')
 const metricChartRef = ref(null)
 let metricChart = null
+
+const trend = ref({ device: null, is_server: false, series: [], resolution: '' })
+const trendHours = ref(24)
+const trendResolution = ref('auto')
+const trendInterface = ref('')
+const trendLoading = ref(false)
+const trendError = ref('')
+const trendChartRef = ref(null)
+let trendChart = null
 
 const realtime = ref({ device: null, is_server: false, series: [], latest_interfaces: [], summary: {} })
 const realtimeMinutes = ref(15)
@@ -888,6 +934,7 @@ function renderMetric(payload) {
 function handleResize() {
   metricChart?.resize()
   realtimeChart?.resize()
+  trendChart?.resize()
 }
 
 function serviceFlag(value) {
@@ -904,6 +951,97 @@ function formatUptime(seconds) {
   if (days) return `${days} 天 ${hours} 小时`
   if (hours) return `${hours} 小时 ${minutes} 分`
   return `${minutes} 分`
+}
+
+function trendResolutionLabel(value) {
+  return {
+    '5s': '原始采样',
+    '1m': '分钟聚合',
+    '5m': '5 分钟聚合',
+  }[value] || '自动分辨率'
+}
+
+async function loadTrend() {
+  const deviceId = detail.value.device?.id
+  if (!deviceId) return
+  trendLoading.value = true
+  trendError.value = ''
+  try {
+    const params = {
+      range_hours: trendHours.value,
+      resolution: trendResolution.value,
+    }
+    const name = trendInterface.value.trim()
+    if (name) params.interface_name = name
+    const data = await getMonitoringDeviceTrend(deviceId, params)
+    trend.value = data || { device: null, is_server: false, series: [], resolution: '' }
+    await nextTick()
+    renderTrend(data)
+  } catch (error) {
+    trendError.value = error?.response?.data?.detail || '流量趋势暂不可用。'
+    trend.value = { device: null, is_server: false, series: [], resolution: '' }
+    trendChart?.clear()
+  } finally {
+    trendLoading.value = false
+  }
+}
+
+function renderTrend(payload) {
+  if (!trendChartRef.value) return
+  if (!trendChart) trendChart = echarts.init(trendChartRef.value)
+  const rows = payload?.series || []
+  const isServer = Boolean(payload?.is_server)
+  trendChart.setOption({
+    tooltip: { trigger: 'axis' },
+    legend: { data: isServer ? ['CPU %', '内存可用 MB'] : ['入向', '出向', '错包'], top: 0 },
+    grid: { left: 56, right: 24, top: 32, bottom: 32 },
+    xAxis: {
+      type: 'category',
+      data: rows.map(item => formatTime(item.ts_minute)),
+      boundaryGap: false,
+    },
+    yAxis: { type: 'value' },
+    series: isServer
+      ? [
+          {
+            name: 'CPU %',
+            type: 'line',
+            smooth: true,
+            showSymbol: false,
+            data: rows.map(item => item.cpu_util == null ? null : Number(item.cpu_util)),
+          },
+          {
+            name: '内存可用 MB',
+            type: 'line',
+            smooth: true,
+            showSymbol: false,
+            data: rows.map(item => item.mem_avail == null ? null : Number(item.mem_avail)),
+          },
+        ]
+      : [
+          {
+            name: '入向',
+            type: 'line',
+            smooth: true,
+            showSymbol: false,
+            data: rows.map(item => item.total_in_bps == null ? null : Number(item.total_in_bps)),
+          },
+          {
+            name: '出向',
+            type: 'line',
+            smooth: true,
+            showSymbol: false,
+            data: rows.map(item => item.total_out_bps == null ? null : Number(item.total_out_bps)),
+          },
+          {
+            name: '错包',
+            type: 'line',
+            smooth: true,
+            showSymbol: false,
+            data: rows.map(item => item.total_errors == null ? null : Number(item.total_errors)),
+          },
+        ],
+  }, true)
 }
 
 async function loadRealtime() {
@@ -1448,7 +1586,10 @@ async function openDevice(row) {
     detail.value = data || detail.value
     realtime.value = { device: null, is_server: false, series: [], latest_interfaces: [], summary: {} }
     realtimeError.value = ''
-    await Promise.all([loadMetric(), loadRealtime()])
+    trend.value = { device: null, is_server: false, series: [], resolution: '' }
+    trendError.value = ''
+    trendInterface.value = ''
+    await Promise.all([loadMetric(), loadRealtime(), loadTrend()])
   } finally {
     detailLoading.value = false
   }
@@ -1472,6 +1613,8 @@ onBeforeUnmount(() => {
   metricChart = null
   realtimeChart?.dispose()
   realtimeChart = null
+  trendChart?.dispose()
+  trendChart = null
 })
 </script>
 
