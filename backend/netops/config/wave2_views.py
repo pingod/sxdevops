@@ -15,6 +15,7 @@ from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
 from . import (
     compliance_rule_ops,
+    compliance_scan_ops,
     diff_reports,
     diff_workflow_ops,
     diff_service,
@@ -69,6 +70,7 @@ class ConfigDiffViewSet(NetopsServiceViewSet):
         'workflows': 'netops.config.view',
         'compliance_rules': 'netops.config.view',
         'compliance_rule': 'netops.config.manage',
+        'compliance_scan': 'netops.config.manage',
     }
 
     @action(detail=False, methods=['post'])
@@ -444,6 +446,38 @@ class ConfigDiffViewSet(NetopsServiceViewSet):
             metadata={
                 'rule_type': payload.get('rule_type'),
                 'severity': payload.get('severity'),
+            },
+        )
+        return Response(result)
+
+    @action(detail=False, methods=['post'], url_path='compliance/scan')
+    def compliance_scan(self, request):
+        payload = request.data if isinstance(request.data, dict) else {}
+        try:
+            with engine_connection() as conn:
+                result = _run(
+                    compliance_scan_ops.scan, conn, payload, request.user,
+                )
+        except Exception:
+            mirror_failure(
+                request,
+                action='netops.config.compliance_scan',
+                title='配置合规扫描',
+                error='合规扫描失败，请检查设备与快照。',
+                resource_type='netops.config.compliance_scan',
+                resource_id='',
+            )
+            raise
+        mirror_event(
+            request,
+            action='netops.config.compliance_scan',
+            title='配置合规扫描',
+            summary=f"扫描 {result.get('total', 0)} 台，完成 {result.get('completed', 0)} 台",
+            resource_type='netops.config.compliance_scan',
+            metadata={
+                'total': result.get('total', 0),
+                'completed': result.get('completed', 0),
+                'device_count': len(payload.get('device_ids') or []),
             },
         )
         return Response(result)

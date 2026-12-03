@@ -185,7 +185,10 @@
 
           <div class="netops-section-title netops-section-title--actions">
             <span>合规检查</span>
-            <el-button size="small" @click="openRulesDialog">规则管理</el-button>
+            <div>
+              <el-button v-if="canManage" size="small" @click="openScanDialog">合规扫描</el-button>
+              <el-button size="small" @click="openRulesDialog">规则管理</el-button>
+            </div>
           </div>
           <el-table :data="result.compliance?.findings || []" stripe size="small" max-height="260">
             <el-table-column prop="name" label="规则" min-width="180" />
@@ -456,6 +459,52 @@
       </el-table>
     </el-dialog>
 
+    <el-dialog v-model="scanVisible" title="合规扫描" width="820px">
+      <div class="netops-baseline-toolbar">
+        <el-select
+          v-model="scanDevices"
+          multiple
+          filterable
+          collapse-tags
+          clearable
+          placeholder="留空扫描全部设备（最多 500 台）"
+          style="width: 380px"
+        >
+          <el-option v-for="item in devices" :key="item.id" :label="deviceLabel(item.id)" :value="item.id" />
+        </el-select>
+        <el-button type="primary" :loading="scanLoading" @click="runComplianceScan">开始扫描</el-button>
+        <span class="netops-scan-hint">按每台设备最新有效运行配置评估启用中的合规规则。</span>
+      </div>
+      <div v-if="scanSummary.total != null" class="netops-risk-summary">
+        <el-tag effect="plain">设备 {{ scanSummary.total }}</el-tag>
+        <el-tag type="success" effect="plain">完成 {{ scanSummary.completed }}</el-tag>
+        <el-tag type="info" effect="plain">未扫描 {{ scanSummary.total - scanSummary.completed }}</el-tag>
+      </div>
+      <el-table v-loading="scanLoading" :data="scanResults" stripe size="small" max-height="420">
+        <el-table-column label="设备" min-width="160">
+          <template #default="{ row }">{{ row.hostname || deviceLabel(row.device_id) }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="110">
+          <template #default="{ row }">
+            <el-tag size="small" :type="scanStatusTag(row.status)">{{ scanStatusLabel(row.status) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="compliant_count" label="合规项" width="88" />
+        <el-table-column prop="noncompliant_count" label="不合规项" width="96" />
+        <el-table-column label="合规率" width="92">
+          <template #default="{ row }">{{ row.compliance_rate != null ? `${row.compliance_rate}%` : '-' }}</template>
+        </el-table-column>
+        <el-table-column label="说明" min-width="220" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ row.message || (row.findings?.length ? `命中 ${row.findings.length} 条规则明细` : '-') }}
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="尚未执行扫描" :image-size="80" />
+        </template>
+      </el-table>
+    </el-dialog>
+
     <el-drawer v-model="reportDrawerVisible" title="Diff 报告审批" size="76%">
       <div class="netops-report-toolbar">
         <el-select
@@ -681,6 +730,7 @@ import {
   linkConfigDiffSource,
   listSnapshots,
   rejectConfigDiffReport,
+  scanConfigCompliance,
   updateConfigComplianceRule,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
@@ -717,6 +767,12 @@ const baselineVisible = ref(false)
 const baselineLoading = ref(false)
 const baselineSaving = ref(false)
 const baselineForm = ref({ name: '', description: '', snapshot_id: '' })
+
+const scanVisible = ref(false)
+const scanLoading = ref(false)
+const scanDevices = ref([])
+const scanResults = ref([])
+const scanSummary = ref({})
 
 const rulesVisible = ref(false)
 const rulesLoading = ref(false)
@@ -787,6 +843,16 @@ const CHANGE_LABELS = { added: '新增', deleted: '删除', modified: '修改' }
 
 function riskLabel(value) {
   return RISK_LABELS[value] || value || '提示'
+}
+
+const SCAN_STATUS_LABELS = { completed: '完成', no_valid_snapshot: '无有效快照', error: '失败' }
+
+function scanStatusLabel(value) {
+  return SCAN_STATUS_LABELS[value] || value || '-'
+}
+
+function scanStatusTag(value) {
+  return { completed: 'success', no_valid_snapshot: 'info', error: 'danger' }[value] || 'info'
 }
 
 function ruleSeverityLabel(value) {
@@ -1062,6 +1128,28 @@ async function loadRules() {
   }
 }
 
+function openScanDialog() {
+  scanVisible.value = true
+  scanDevices.value = deviceId.value ? [deviceId.value] : []
+  scanResults.value = []
+  scanSummary.value = {}
+}
+
+async function runComplianceScan() {
+  if (scanLoading.value) return
+  scanLoading.value = true
+  try {
+    const data = await scanConfigCompliance({ device_ids: scanDevices.value })
+    scanResults.value = data?.items || []
+    scanSummary.value = { total: data?.total ?? 0, completed: data?.completed ?? 0 }
+    ElMessage.success(`合规扫描完成：${scanSummary.value.completed} / ${scanSummary.value.total} 台`)
+  } catch {
+    // 请求拦截器已统一提示错误原因。
+  } finally {
+    scanLoading.value = false
+  }
+}
+
 function openRulesDialog() {
   resetRuleForm()
   rulesVisible.value = true
@@ -1330,6 +1418,11 @@ onMounted(loadDevices)
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.netops-scan-hint {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
 }
 
 .netops-object-columns {

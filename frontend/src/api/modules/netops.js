@@ -144,6 +144,7 @@ export const linkConfigDiffSource = (data) => request.post('/netops/config-diff/
 export const listConfigDiffWorkflows = (params = {}) => request.get('/netops/config-diff/workflows/', { params })
 export const createConfigDiffWorkflow = (data) => request.post('/netops/config-diff/workflows/', data)
 export const listConfigComplianceRules = () => request.get('/netops/config-diff/compliance/rules/')
+export const scanConfigCompliance = (data = {}) => request.post('/netops/config-diff/compliance/scan/', data)
 export const createConfigComplianceRule = (data) => request.post('/netops/config-diff/compliance/rules/', data)
 export const updateConfigComplianceRule = (id, data) => request.put(`/netops/config-diff/compliance/rules/${id}/`, data)
 export const deleteConfigComplianceRule = (id) => request.delete(`/netops/config-diff/compliance/rules/${id}/`)
