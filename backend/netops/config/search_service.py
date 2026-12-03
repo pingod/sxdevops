@@ -129,7 +129,94 @@ def rebuild(conn, limit=500, scope_type='all', scope_value='', actor=''):
 
 DEVICE_MATCH_QUERY_MAX = 512
 
+ASSOCIATION_ADDRESS_MAX = 128
+ASSOCIATION_DEVICE_MAX = 120
+ASSOCIATION_IPAM_LIMIT = 50
+ASSOCIATION_TOPOLOGY_LIMIT = 100
+
 INDEX_JOB_LIMIT = 100
+
+
+def _row_dict(row):
+    if row is None:
+        return {}
+    if isinstance(row, dict):
+        return dict(row)
+    if hasattr(row, 'keys'):
+        return {key: row[key] for key in row.keys()}
+    try:
+        return dict(row)
+    except (TypeError, ValueError):
+        return {}
+
+
+def associations(conn, params):
+    """配置命中的 IPAM 地址与拓扑链路关联，只读白名单投影。"""
+    params = params if hasattr(params, 'get') else {}
+    address = str(params.get('address') or '').strip()
+    device_id = str(params.get('device_id') or '').strip()
+    if len(address) > ASSOCIATION_ADDRESS_MAX:
+        raise ValueError(f'address 不能超过 {ASSOCIATION_ADDRESS_MAX} 字符。')
+    if len(device_id) > ASSOCIATION_DEVICE_MAX:
+        raise ValueError(f'device_id 不能超过 {ASSOCIATION_DEVICE_MAX} 字符。')
+
+    ipam = []
+    if address:
+        rows = conn.execute(
+            '''
+            SELECT ia.id, ia.address, ia.hostname, ia.device_id, ia.interface_name,
+                   ia.status, ia.description, p.prefix, p.name AS prefix_name, p.site_id
+            FROM ip_addresses ia
+            LEFT JOIN prefixes p ON p.id = ia.prefix_id
+            WHERE ia.address = ? OR ia.ip_address = ?
+            ORDER BY ia.updated_at DESC LIMIT ?
+            ''',
+            (address, address, ASSOCIATION_IPAM_LIMIT),
+        ).fetchall()
+        for row in rows or []:
+            item = _row_dict(row)
+            ipam.append({
+                'id': str(item.get('id') or ''),
+                'address': str(item.get('address') or ''),
+                'hostname': str(item.get('hostname') or ''),
+                'device_id': str(item.get('device_id') or ''),
+                'interface_name': str(item.get('interface_name') or ''),
+                'status': str(item.get('status') or ''),
+                'description': str(item.get('description') or ''),
+                'prefix': str(item.get('prefix') or ''),
+                'prefix_name': str(item.get('prefix_name') or ''),
+                'site_id': str(item.get('site_id') or ''),
+            })
+
+    topology = []
+    if device_id:
+        rows = conn.execute(
+            '''
+            SELECT id, source_device_id, source_hostname, source_port,
+                   target_device_id, target_hostname, target_port,
+                   confidence, status, last_seen, link_kind
+            FROM topology_links
+            WHERE source_device_id = ? OR target_device_id = ?
+            ORDER BY confidence DESC, last_seen DESC LIMIT ?
+            ''',
+            (device_id, device_id, ASSOCIATION_TOPOLOGY_LIMIT),
+        ).fetchall()
+        for row in rows or []:
+            item = _row_dict(row)
+            topology.append({
+                'id': str(item.get('id') or ''),
+                'source_device_id': str(item.get('source_device_id') or ''),
+                'source_hostname': str(item.get('source_hostname') or ''),
+                'source_port': str(item.get('source_port') or ''),
+                'target_device_id': str(item.get('target_device_id') or ''),
+                'target_hostname': str(item.get('target_hostname') or ''),
+                'target_port': str(item.get('target_port') or ''),
+                'confidence': float(item.get('confidence') or 0),
+                'status': str(item.get('status') or ''),
+                'last_seen': str(item.get('last_seen') or ''),
+                'link_kind': str(item.get('link_kind') or 'physical'),
+            })
+    return {'ipam': ipam, 'topology': topology}
 
 
 def _int_value(value, default, minimum, maximum):

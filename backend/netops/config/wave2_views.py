@@ -1092,6 +1092,7 @@ class ConfigSearchViewSet(NetopsServiceViewSet):
         'index_rebuild': 'netops.config.manage',
         'index_jobs': 'netops.config.manage',
         'device_matches': 'netops.config.view',
+        'associations': 'netops.config.view',
         'recent': 'netops.config.view',
         'saved': 'netops.config.view',
         'saved_item': 'netops.config.view',
@@ -1147,6 +1148,14 @@ class ConfigSearchViewSet(NetopsServiceViewSet):
             metadata={'indexed': result.get('indexed_snapshots', 0)},
         )
         return Response(result, status=status.HTTP_202_ACCEPTED)
+
+    @action(detail=False, methods=['get'])
+    def associations(self, request):
+        with engine_connection() as conn:
+            result = _run(
+                search_service.associations, conn, request.query_params,
+            )
+        return Response(result)
 
     @action(
         detail=False, methods=['get'],

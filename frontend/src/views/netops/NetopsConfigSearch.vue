@@ -167,9 +167,10 @@
         <el-table-column label="快照时间" width="170">
           <template #default="{ row }">{{ formatTime(row.snapshot_time) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="110" fixed="right">
+        <el-table-column label="操作" width="150" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openDeviceMatches(row)">命中明细</el-button>
+            <el-button link type="primary" size="small" @click="openAssociations(row)">关联信息</el-button>
           </template>
         </el-table-column>
         <el-table-column label="时间范围" min-width="220">
@@ -279,6 +280,52 @@
       </div>
     </el-dialog>
 
+    <el-dialog
+      v-model="associationsVisible"
+      :title="`关联信息 · ${associationDevice?.hostname || associationDevice?.device_id || ''}`"
+      width="900px"
+    >
+      <div v-loading="associationsLoading">
+        <div class="toolbar-title">拓扑链路</div>
+        <el-table :data="associations.topology || []" size="small" stripe max-height="220">
+          <el-table-column label="本端" min-width="170">
+            <template #default="{ row }">{{ row.source_hostname || row.source_device_id }} · {{ row.source_port || '-' }}</template>
+          </el-table-column>
+          <el-table-column label="对端" min-width="170">
+            <template #default="{ row }">{{ row.target_hostname || row.target_device_id }} · {{ row.target_port || '-' }}</template>
+          </el-table-column>
+          <el-table-column label="置信度" width="90">
+            <template #default="{ row }">{{ Math.round((row.confidence || 0) * 100) }}%</template>
+          </el-table-column>
+          <el-table-column prop="status" label="状态" width="90" />
+          <el-table-column prop="link_kind" label="类型" width="100" />
+          <el-table-column label="最后发现" width="170">
+            <template #default="{ row }">{{ formatTime(row.last_seen) }}</template>
+          </el-table-column>
+          <template #empty>
+            <el-empty description="该设备暂无拓扑链路" :image-size="70" />
+          </template>
+        </el-table>
+
+        <div class="toolbar-title" style="margin-top: 16px">地址台账</div>
+        <el-table :data="associations.ipam || []" size="small" stripe max-height="220">
+          <el-table-column prop="address" label="地址" width="140" />
+          <el-table-column prop="hostname" label="主机名" width="150" />
+          <el-table-column label="设备 / 接口" min-width="190">
+            <template #default="{ row }">{{ row.device_id || '-' }} · {{ row.interface_name || '-' }}</template>
+          </el-table-column>
+          <el-table-column prop="status" label="状态" width="90" />
+          <el-table-column label="前缀" min-width="160">
+            <template #default="{ row }">{{ row.prefix || '-' }}<span v-if="row.prefix_name"> · {{ row.prefix_name }}</span></template>
+          </el-table-column>
+          <el-table-column prop="site_id" label="站点" width="110" />
+          <template #empty>
+            <el-empty description="没有按当前查询条件关联的地址记录" :image-size="70" />
+          </template>
+        </el-table>
+      </div>
+    </el-dialog>
+
     <el-dialog v-model="indexJobsVisible" title="配置搜索索引任务" width="880px">
       <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px">
         <span class="toolbar-desc">按创建时间倒序展示最近 20 次索引重建，处理数 = 完成 + 失败。</span>
@@ -341,6 +388,7 @@ import {
   createSavedConfigSearch,
   deleteSavedConfigSearch,
   getConfigSearchIndexStatus,
+  getConfigSearchAssociations,
   getConfigSearchDeviceMatches,
   getConfigSearchSuggestions,
   getRecentConfigSearches,
@@ -374,6 +422,10 @@ const deviceMatchesVisible = ref(false)
 const deviceMatchesLoading = ref(false)
 const deviceMatches = ref([])
 const deviceMatchDevice = ref(null)
+const associationsVisible = ref(false)
+const associationsLoading = ref(false)
+const associations = ref({ ipam: [], topology: [] })
+const associationDevice = ref(null)
 const filters = ref({ vendors: [], platforms: [], roles: [], config_types: [] })
 const includeSensitive = ref(false)
 const sensitiveReason = ref('')
@@ -484,6 +536,21 @@ async function fetchSuggestions(keyword, callback) {
 
 async function refreshIndexStatus() {
   indexStatus.value = await getConfigSearchIndexStatus()
+}
+
+async function openAssociations(row) {
+  associationDevice.value = row
+  associationsVisible.value = true
+  associationsLoading.value = true
+  associations.value = { ipam: [], topology: [] }
+  try {
+    associations.value = await getConfigSearchAssociations({
+      device_id: row.device_id,
+      address: row.ip_address || '',
+    })
+  } finally {
+    associationsLoading.value = false
+  }
 }
 
 async function openDeviceMatches(row) {
