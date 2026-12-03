@@ -727,6 +727,7 @@ export const deleteReconciliationIgnoreRule = (ruleId) => request.delete(`/netop
 
 export const locateIp = (data) => request.post('/netops/ip-locator/locate/', data)
 export const locateMac = (data) => request.post('/netops/ip-locator/locate-mac/', data)
+export const lookupMacVendor = (mac) => request.get('/netops/ip-locator/mac-vendor/', { params: { mac } })
 export const diagnoseIpPath = (data) => request.post('/netops/ip-locator/diagnose/', data)
 export const probeConnectivity = (data) => request.post('/netops/ip-locator/probe/', data)
 export const runNsotSync = (data = {}) => request.post('/netops/ip-locator/nsot-sync/', data)

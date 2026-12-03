@@ -122,6 +122,10 @@
               <el-descriptions-item label="目标 MAC">{{ macLocateResult.mac_display || macLocateResult.mac || '-' }}</el-descriptions-item>
               <el-descriptions-item label="命中">{{ macLocateResult.found ? '是' : '否' }}</el-descriptions-item>
               <el-descriptions-item label="关联 IP">{{ macLocateResult.ip || '-' }}</el-descriptions-item>
+              <el-descriptions-item label="厂商">
+                <el-tag v-if="macLocateResult.vendor" size="small" type="info">{{ macLocateResult.vendor }}</el-tag>
+                <span v-else>-</span>
+              </el-descriptions-item>
               <el-descriptions-item label="检索设备">
                 {{ (macLocateResult.scope?.authorized_device_count ?? 0) }} 台{{ macLocateResult.scope?.site_id ? ' · 站点过滤' : '' }}
               </el-descriptions-item>

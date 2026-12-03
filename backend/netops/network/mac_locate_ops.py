@@ -185,12 +185,16 @@ def _searched_devices(value):
 def locate(conn, user, mac, *, site_id=''):
     """按 MAC 反查接入位置；范围由调用者的可见设备集合收敛。"""
     normalized = normalize_mac(mac)
+    from . import mac_vendor_ops
+
+    vendor = mac_vendor_ops.vendor_for(normalized)
     requested_site = _clean_site_id(site_id)
     authorized = resolve_authorized_device_ids(conn, user, requested_site)
     if not authorized:
         return {
             'mac': normalized,
             'mac_display': normalized.upper(),
+            'vendor': vendor,
             'found': False,
             'ip': '',
             'related_ips': [],
@@ -214,6 +218,7 @@ def locate(conn, user, mac, *, site_id=''):
     return {
         'mac': normalized,
         'mac_display': normalized.upper(),
+        'vendor': vendor,
         'found': bool(result.get('found')),
         'ip': _text(result.get('ip'), MAX_TEXT),
         'related_ips': related_ips,

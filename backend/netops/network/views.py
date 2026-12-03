@@ -27,6 +27,7 @@ from . import ipam_utilization_ops
 from . import interface_sync_ops
 from . import locator_ops_service
 from . import mac_locate_ops
+from . import mac_vendor_ops
 from . import odf_ops
 from . import panorama_ops
 from . import prefix_classification_ops
@@ -3069,6 +3070,7 @@ class IpLocatorViewSet(NetopsServiceViewSet):
     rbac_permissions = {
         'locate': 'netops.locate.operate',
         'locate_mac': 'netops.locate.operate',
+        'mac_vendor': 'netops.locate.view',
         'endpoints': 'netops.locate.view',
         'arp_table': 'netops.locate.view',
         'mac_changes': 'netops.locate.view',
@@ -3151,6 +3153,14 @@ class IpLocatorViewSet(NetopsServiceViewSet):
                 'authorized_device_count': (payload.get('scope') or {}).get('authorized_device_count', 0),
             },
         )
+        return Response(payload)
+
+    @action(detail=False, methods=['get'], url_path='mac-vendor')
+    def mac_vendor(self, request):
+        mac = str(request.query_params.get('mac') or '').strip()
+        if not mac:
+            raise ValidationError('mac 不能为空')
+        payload = _run(mac_vendor_ops.lookup, mac)
         return Response(payload)
 
     @action(detail=False, methods=['get'])
