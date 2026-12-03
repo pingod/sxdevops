@@ -316,6 +316,14 @@
         <div class="netops-render-output">
           <div class="netops-render-actions">
             <el-button type="primary" :loading="rendering" @click="runRender">渲染</el-button>
+            <el-button
+              v-if="canCreateTask"
+              :loading="drafting"
+              :disabled="!renderResult.success"
+              @click="createTaskDraft"
+            >
+              生成任务草稿
+            </el-button>
             <el-tag v-if="renderResult.render_status" size="small" :type="renderResult.success ? 'success' : 'danger'">
               {{ renderResult.success ? '渲染成功' : renderResult.render_status }}
             </el-tag>
@@ -899,6 +907,7 @@ import {
   importConfigTemplate,
   toggleConfigTemplateFavorite,
   deleteConfigTemplateParameterProfile,
+  createConfigTemplateTaskDraft,
   createConfigTemplateTest,
   getConfigTemplate,
   getConfigTemplateStatistics,
@@ -925,6 +934,7 @@ import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
 const canManage = computed(() => authStore.hasPermission('netops.config.manage'))
+const canCreateTask = computed(() => authStore.hasPermission('netops.job.manage'))
 
 const loading = ref(false)
 const saving = ref(false)
@@ -956,6 +966,7 @@ const rendering = ref(false)
 const renderTemplateData = ref(null)
 const renderValues = ref({})
 const renderResult = ref({})
+const drafting = ref(false)
 const renderProfiles = ref([])
 const renderProfileId = ref('')
 const renderStatistics = ref(null)
@@ -1756,6 +1767,23 @@ async function runRender() {
     loadRenderStatistics()
   } finally {
     rendering.value = false
+  }
+}
+
+async function createTaskDraft() {
+  if (!renderTemplateData.value || !renderResult.value.success || drafting.value) return
+  drafting.value = true
+  try {
+    const result = await createConfigTemplateTaskDraft({
+      template_id: renderTemplateData.value.id,
+      parameters: renderValues.value,
+      parameter_profile_id: renderProfileId.value || '',
+    })
+    ElMessage.success(result?.message || '任务草稿已创建')
+  } catch {
+    // 请求拦截器已统一提示错误原因。
+  } finally {
+    drafting.value = false
   }
 }
 

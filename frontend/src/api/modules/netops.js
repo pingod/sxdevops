@@ -188,6 +188,7 @@ export const importConfigTemplate = (data = {}) => request.post('/netops/config-
 export const listConfigTemplateTests = (id) => request.get(`/netops/config-templates/${id}/tests/`)
 export const createConfigTemplateTest = (id, data) => request.post(`/netops/config-templates/${id}/tests/`, data)
 export const runConfigTemplateTest = (id, testId) => request.post(`/netops/config-templates/${id}/tests/${testId}/run/`)
+export const createConfigTemplateTaskDraft = (data) => request.post('/netops/config-templates/task-drafts/', data)
 export const listConfigTemplateParameterProfiles = (id) => request.get(`/netops/config-templates/${id}/parameter-profiles/`)
 export const saveConfigTemplateParameterProfile = (id, data) => request.post(`/netops/config-templates/${id}/parameter-profiles/`, data)
 export const updateConfigTemplateParameterProfile = (id, profileId, data) => request.put(`/netops/config-templates/${id}/parameter-profiles/${profileId}/`, data)

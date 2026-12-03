@@ -25,6 +25,7 @@ from . import (
     rollback_preview_ops,
     search_service,
     template_render_ops,
+    template_draft_ops,
     template_profile_ops,
     template_review_ops,
     template_service,
@@ -696,6 +697,7 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
         'export_parameter_profile': 'netops.config.view',
         'import_parameter_profile': 'netops.config.manage',
         'template_statistics': 'netops.config.view',
+        'task_draft': 'netops.job.manage',
         'template_tests': 'netops.config.view',
         'add_template_test': 'netops.config.manage',
         'run_template_test': 'netops.config.manage',
@@ -1204,6 +1206,37 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
             metadata={'version': result.get('version')},
         )
         return Response(result)
+
+    @action(detail=False, methods=['post'], url_path='task-drafts')
+    def task_draft(self, request):
+        payload = request.data if isinstance(request.data, dict) else {}
+        try:
+            with engine_connection() as conn:
+                result = _run(
+                    template_draft_ops.create_draft,
+                    conn, payload, request.user,
+                    actor=request.user.username,
+                )
+        except Exception:
+            mirror_failure(
+                request,
+                action='netops.config.template.task_draft',
+                title='从配置模板生成任务草稿',
+                error='任务草稿创建失败，请检查模板参数。',
+                resource_type='netops.config.task_draft',
+                resource_id=str(payload.get('template_id') or ''),
+            )
+            raise
+        mirror_event(
+            request,
+            action='netops.config.template.task_draft',
+            title=f'从配置模板生成任务草稿 {payload.get("template_id", "")}',
+            summary=f"草稿 {result.get('id', '')}",
+            resource_type='netops.config.task_draft',
+            resource_id=result.get('id', ''),
+            resource_name=str(payload.get('template_id') or ''),
+        )
+        return Response(result, status=status.HTTP_201_CREATED)
 
     def _require_manage(self, request):
         from rbac.services import user_has_permissions
