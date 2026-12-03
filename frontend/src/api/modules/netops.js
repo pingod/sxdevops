@@ -187,6 +187,11 @@ export const listConfigTemplateParameterProfiles = (id) => request.get(`/netops/
 export const saveConfigTemplateParameterProfile = (id, data) => request.post(`/netops/config-templates/${id}/parameter-profiles/`, data)
 export const updateConfigTemplateParameterProfile = (id, profileId, data) => request.put(`/netops/config-templates/${id}/parameter-profiles/${profileId}/`, data)
 export const deleteConfigTemplateParameterProfile = (id, profileId) => request.delete(`/netops/config-templates/${id}/parameter-profiles/${profileId}/`)
+export const exportConfigTemplateParameterProfile = (id, profileId) => request.get(
+  `/netops/config-templates/${id}/parameter-profiles/${profileId}/export/`,
+  { responseType: 'blob' },
+)
+export const importConfigTemplateParameterProfile = (id, data) => request.post(`/netops/config-templates/${id}/parameter-profiles/import/`, data)
 export const getConfigTemplateStatistics = (id) => request.get(`/netops/config-templates/${id}/statistics/`)
 export const renderConfigTemplatePerDevice = (id, data) => request.post(`/netops/config-templates/${id}/render-per-device/`, data)
 export const listConfigTemplateRenderHistory = (id, params = {}) => request.get(`/netops/config-templates/${id}/render-history/`, { params })

@@ -271,6 +271,15 @@
         </el-select>
         <el-button @click="openProfileSave">保存为方案</el-button>
         <el-button v-if="renderProfileId" link type="danger" @click="deleteRenderProfile">删除方案</el-button>
+        <el-button :disabled="!renderProfileId" @click="exportRenderProfile">导出方案</el-button>
+        <el-button :loading="profileImporting" @click="triggerProfileImport">导入方案</el-button>
+        <input
+          ref="profileImportInput"
+          type="file"
+          accept="application/json,.json"
+          style="display: none"
+          @change="handleProfileImport"
+        />
         <el-tag v-if="renderStatistics" size="small" type="info">
           渲染 {{ renderStatistics.total_renders }} 次 · 成功率 {{ renderStatistics.success_rate == null ? '-' : `${renderStatistics.success_rate}%` }}
         </el-tag>
@@ -884,7 +893,9 @@ import {
   createConfigTemplateVersion,
   deleteConfigTemplate,
   diffConfigTemplateVersions,
+  exportConfigTemplateParameterProfile,
   exportConfigTemplate,
+  importConfigTemplateParameterProfile,
   importConfigTemplate,
   toggleConfigTemplateFavorite,
   deleteConfigTemplateParameterProfile,
@@ -948,6 +959,8 @@ const renderResult = ref({})
 const renderProfiles = ref([])
 const renderProfileId = ref('')
 const renderStatistics = ref(null)
+const profileImportInput = ref(null)
+const profileImporting = ref(false)
 const profileSaveVisible = ref(false)
 const profileSaving = ref(false)
 const profileForm = ref(defaultProfileForm())
@@ -1671,6 +1684,63 @@ async function deleteRenderProfile() {
   renderProfileId.value = ''
   ElMessage.success('参数方案已删除')
   await loadRenderProfiles()
+}
+
+async function exportRenderProfile() {
+  if (!renderTemplateData.value || !renderProfileId.value) return
+  const profile = renderProfiles.value.find((item) => item.id === renderProfileId.value)
+  const blob = await exportConfigTemplateParameterProfile(renderTemplateData.value.id, renderProfileId.value)
+  const url = window.URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  const safeName = String(profile?.name || renderProfileId.value)
+    .replace(/[\\/:*?"<>|\s]+/g, '-')
+    .slice(0, 60) || 'profile'
+  link.href = url
+  link.download = `template-profile-${safeName}.json`
+  link.click()
+  window.URL.revokeObjectURL(url)
+}
+
+function triggerProfileImport() {
+  profileImportInput.value?.click()
+}
+
+async function handleProfileImport(event) {
+  const file = event.target.files?.[0]
+  event.target.value = ''
+  if (!file || !renderTemplateData.value) return
+  let payload
+  try {
+    payload = JSON.parse(await file.text())
+  } catch {
+    ElMessage.error('导入文件不是有效的 JSON')
+    return
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    ElMessage.error('导入文件格式不正确')
+    return
+  }
+  const profile = payload.profile && typeof payload.profile === 'object' ? payload.profile : payload
+  const name = profile.name || '导入参数方案'
+  try {
+    await ElMessageBox.confirm(
+      `确认把「${name}」导入为当前模板的私有参数方案？`,
+      '导入参数方案',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  profileImporting.value = true
+  try {
+    const result = await importConfigTemplateParameterProfile(renderTemplateData.value.id, payload)
+    ElMessage.success(`已导入参数方案「${result?.name || name}」`)
+    await loadRenderProfiles()
+    renderProfileId.value = result?.id || ''
+    if (result?.id) applyRenderProfile(result.id)
+  } finally {
+    profileImporting.value = false
+  }
 }
 
 async function runRender() {

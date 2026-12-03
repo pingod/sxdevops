@@ -564,7 +564,8 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
         'parameter_profiles': 'netops.config.view',
         'save_parameter_profile': 'netops.config.manage',
         'parameter_profile': 'netops.config.manage',
-        'delete_parameter_profile': 'netops.config.manage',
+        'export_parameter_profile': 'netops.config.view',
+        'import_parameter_profile': 'netops.config.manage',
         'template_statistics': 'netops.config.view',
         'template_tests': 'netops.config.view',
         'add_template_test': 'netops.config.manage',
@@ -741,10 +742,12 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
         return Response(result, status=status.HTTP_201_CREATED if result.get('created') else status.HTTP_200_OK)
 
     @action(
-        detail=True, methods=['put'],
-        url_path=r'parameter-profiles/(?P<profile_id>[^/.]+)',
+        detail=True, methods=['put', 'delete'],
+        url_path=r'parameter-profiles/(?P<profile_id>(?!import\b)[^/.]+)',
     )
     def parameter_profile(self, request, pk=None, profile_id=None):
+        if request.method == 'DELETE':
+            return self.delete_parameter_profile(request, pk=pk, profile_id=profile_id)
         user = self.netops_user()
         payload = {**(request.data or {}), 'id': profile_id}
         with engine_connection() as conn:
@@ -762,10 +765,6 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
         )
         return Response(result)
 
-    @action(
-        detail=True, methods=['delete'],
-        url_path=r'parameter-profiles/(?P<profile_id>[^/.]+)',
-    )
     def delete_parameter_profile(self, request, pk=None, profile_id=None):
         user = self.netops_user()
         with engine_connection() as conn:
@@ -780,6 +779,44 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
             resource_id=profile_id or '',
         )
         return Response(result)
+
+    @action(
+        detail=True, methods=['get'],
+        url_path=r'parameter-profiles/(?P<profile_id>[^/.]+)/export',
+    )
+    def export_parameter_profile(self, request, pk=None, profile_id=None):
+        user = self.netops_user()
+        with engine_connection() as conn:
+            document = _run(
+                template_profile_ops.export_profile, conn, pk, profile_id, user,
+            )
+        body = json.dumps(document, ensure_ascii=False, indent=2)
+        safe_id = ''.join(
+            ch for ch in str(profile_id or '') if ch.isalnum() or ch in '-_'
+        )[:64] or 'profile'
+        response = HttpResponse(body, content_type='application/json; charset=utf-8')
+        response['Content-Disposition'] = (
+            f'attachment; filename="template-profile-{safe_id}.json"'
+        )
+        return response
+
+    @action(detail=True, methods=['post'], url_path='parameter-profiles/import')
+    def import_parameter_profile(self, request, pk=None):
+        user = self.netops_user()
+        with engine_connection() as conn:
+            result = _run(
+                template_profile_ops.import_profile,
+                conn, pk, request.data or {}, user, actor=request.user.username,
+            )
+        mirror_event(
+            request,
+            action='netops.config.template.profile.import',
+            title=f"导入配置模板参数方案 {result.get('name', '')}",
+            resource_type='netops.config.template.profile',
+            resource_id=result.get('id', ''),
+            resource_name=str(result.get('name') or ''),
+        )
+        return Response(result, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=['get'], url_path='statistics')
     def template_statistics(self, request, pk=None):

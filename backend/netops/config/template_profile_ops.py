@@ -236,6 +236,108 @@ def delete_profile(conn, template_id, profile_id, user):
     return {'success': True}
 
 
+EXPORT_FORMAT = 'nexora-template-profile'
+EXPORT_FORMAT_VERSION = 1
+
+
+def _row_dict(row) -> dict[str, Any]:
+    if row is None:
+        return {}
+    if isinstance(row, dict):
+        return dict(row)
+    if hasattr(row, 'keys'):
+        return {key: row[key] for key in row.keys()}
+    try:
+        return dict(row)
+    except (TypeError, ValueError):
+        return {}
+
+
+def export_profile(conn, template_id, profile_id, user):
+    """导出可见参数方案为可移植文档；不包含记录 ID、创建人与内部时间戳。"""
+    row = conn.execute(
+        f'SELECT {_PROFILE_COLUMNS} FROM config_template_parameter_profiles '
+        "WHERE id = ? AND template_id = ? "
+        "AND (scope IN ('global', 'official_example') OR created_by = ?)",
+        (profile_id, template_id, _username(user)),
+    ).fetchone()
+    if not row:
+        raise LookupError('参数方案不存在或无权导出。')
+    profile = _serialize(row)
+    return {
+        'format': EXPORT_FORMAT,
+        'format_version': EXPORT_FORMAT_VERSION,
+        'exported_at': _now(),
+        'profile': {
+            'name': profile['name'],
+            'description': profile['description'],
+            'template_version': profile['template_version'],
+            'values': profile['values'],
+            'value_sources': profile['value_sources'],
+        },
+    }
+
+
+def _unique_profile_name(conn, template_id, username, base):
+    rows = conn.execute(
+        'SELECT name FROM config_template_parameter_profiles '
+        'WHERE template_id = ? AND created_by = ?',
+        (template_id, username),
+    ).fetchall()
+    existing = {
+        str(_row_dict(row).get('name') or '')
+        for row in rows or []
+    }
+    if base not in existing:
+        return base
+    for index in range(1, 100):
+        suffix = '（导入）' if index == 1 else f'（导入 {index}）'
+        candidate = (base[: max(1, MAX_NAME - len(suffix))] + suffix)[:MAX_NAME]
+        if candidate not in existing:
+            return candidate
+    raise ValueError('同名参数方案过多，请先清理后再导入。')
+
+
+def import_profile(conn, template_id, payload, user, actor=''):
+    """从导出文档导入参数方案：范围固定私有、非默认，参数仍走模板校验。"""
+    payload = payload if isinstance(payload, dict) else {}
+    fmt = str(payload.get('format') or '').strip()
+    if fmt and fmt != EXPORT_FORMAT:
+        raise ValueError('不支持的参数方案文件格式。')
+    raw_profile = payload.get('profile')
+    if raw_profile is not None and not isinstance(raw_profile, dict):
+        raise ValueError('参数方案文件格式不正确。')
+    profile = raw_profile if isinstance(raw_profile, dict) else payload
+    if not profile:
+        raise ValueError('参数方案文件缺少内容。')
+    values = _json_dict(profile.get('values'))
+    if not values:
+        values = _json_dict(profile.get('parameters'))
+    if not values:
+        raise ValueError('参数方案文件缺少参数值。')
+    base_name = _text(profile.get('name'), MAX_NAME) or '导入参数方案'
+    name = _unique_profile_name(conn, template_id, _username(user), base_name)
+    result = save_profile(
+        conn,
+        template_id,
+        {
+            'name': name,
+            'description': _text(profile.get('description'), MAX_DESCRIPTION),
+            'values': values,
+            'value_sources': _json_dict(profile.get('value_sources')),
+            'scope': 'private',
+            'is_default': False,
+        },
+        user,
+        actor=actor,
+    )
+    return {
+        **result,
+        'name': name,
+        'success': True,
+    }
+
+
 def _row_value(row, key, default=0):
     if row is None:
         return default

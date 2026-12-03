@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from django.test import SimpleTestCase
+from django.urls import reverse
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
@@ -375,3 +376,270 @@ def _fake_connection():
         yield _Conn()
 
     return _ctx()
+
+
+class _TransferConn:
+    """导出/导入用连接：按 SQL 前缀返回方案行与同名方案列表。"""
+
+    def __init__(self, *, profile_row=None, names=None):
+        self.profile_row = profile_row
+        self.names = list(names or [])
+        self.statements = []
+        self.commits = 0
+
+    def execute(self, sql, params=()):
+        text = ' '.join(sql.split()).upper()
+        self.statements.append((sql, tuple(params)))
+        if text.startswith('SELECT NAME FROM CONFIG_TEMPLATE_PARAMETER_PROFILES'):
+            return _Cursor(rows=[{'name': name} for name in self.names])
+        if 'FROM CONFIG_TEMPLATE_PARAMETER_PROFILES' in text and text.startswith('SELECT ID, TEMPLATE_ID'):
+            return _Cursor(row=self.profile_row)
+        return _Cursor()
+
+    def commit(self):
+        self.commits += 1
+
+
+class ProfileExportTests(SimpleTestCase):
+    def test_document_has_format_and_whitelisted_profile(self):
+        conn = _TransferConn(profile_row=dict(PROFILE_ROW))
+        document = template_profile_ops.export_profile(
+            conn, 'template-1', 'profile-1', {'username': 'sx-demo'},
+        )
+        self.assertEqual(document['format'], 'nexora-template-profile')
+        self.assertEqual(document['format_version'], 1)
+        self.assertTrue(document['exported_at'])
+        profile = document['profile']
+        self.assertEqual(
+            set(profile),
+            {'name', 'description', 'template_version', 'values', 'value_sources'},
+        )
+        self.assertEqual(profile['values']['vlan_id'], 100)
+        self.assertNotIn('created_by', json.dumps(document, ensure_ascii=False))
+        self.assertNotIn('profile-1', json.dumps(document, ensure_ascii=False))
+
+    def test_visibility_filter_is_applied(self):
+        conn = _TransferConn(profile_row=dict(PROFILE_ROW))
+        template_profile_ops.export_profile(
+            conn, 'template-1', 'profile-1', {'username': 'sx-demo'},
+        )
+        sql, params = conn.statements[0]
+        self.assertIn("scope IN ('global', 'official_example')", sql)
+        self.assertEqual(params, ('profile-1', 'template-1', 'sx-demo'))
+
+    def test_inaccessible_profile_raises_lookup(self):
+        with self.assertRaisesRegex(LookupError, '不存在或无权导出'):
+            template_profile_ops.export_profile(
+                _TransferConn(), 'template-1', 'profile-404', {'username': 'sx-demo'},
+            )
+
+
+class ProfileImportTests(_Base):
+    def _call(self, document, *, conn=None, center=None):
+        conn = conn or _TransferConn()
+        get_patch, schema_patch, center_patch = self._patches(center)
+        with get_patch, schema_patch, center_patch:
+            return template_profile_ops.import_profile(
+                conn, 'template-1', document, {'username': 'sx-demo'},
+            ), conn
+
+    def test_import_creates_private_non_default_profile(self):
+        result, conn = self._call({
+            'format': 'nexora-template-profile',
+            'format_version': 1,
+            'profile': {
+                'name': '核心 VLAN',
+                'description': '总部核心',
+                'values': {'vlan_id': 100},
+                'value_sources': {'vlan_id': 'user'},
+                'scope': 'global',
+                'is_default': True,
+            },
+        })
+        self.assertTrue(result['created'])
+        self.assertEqual(result['name'], '核心 VLAN')
+        insert_sql, insert_params = next(
+            (sql, params) for sql, params in conn.statements if 'INSERT INTO' in sql.upper()
+        )
+        self.assertEqual(insert_params[7], 'private')
+        self.assertEqual(insert_params[8], 0)
+
+    def test_missing_name_falls_back(self):
+        result, _conn = self._call({'profile': {'values': {'vlan_id': 1}}})
+        self.assertEqual(result['name'], '导入参数方案')
+
+    def test_same_name_is_suffixed(self):
+        conn = _TransferConn(names=['核心 VLAN', '核心 VLAN（导入）'])
+        result, _conn = self._call(
+            {'profile': {'name': '核心 VLAN', 'values': {'vlan_id': 1}}}, conn=conn,
+        )
+        self.assertEqual(result['name'], '核心 VLAN（导入 2）')
+
+    def test_unsupported_format_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, '不支持的参数方案文件格式'):
+            self._call({'format': 'other-tool', 'profile': {'values': {'vlan_id': 1}}})
+
+    def test_missing_content_and_values_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, '缺少内容'):
+            self._call({})
+        with self.assertRaisesRegex(ValueError, '缺少参数值'):
+            self._call({'profile': {'name': '空方案'}})
+        with self.assertRaisesRegex(ValueError, '格式不正确'):
+            self._call({'profile': 'not-a-dict'})
+
+    def test_invalid_values_do_not_write(self):
+        center = {
+            'validate_parameters': lambda schema, values, **kwargs: {
+                'valid': False,
+                'errors': [{'field': 'vlan_id', 'message': 'VLAN 必须在 1～4094 之间'}],
+            },
+            'redact_parameter_values': lambda schema, values: values,
+        }
+        with self.assertRaisesRegex(ValueError, '参数校验失败'):
+            self._call({'profile': {'name': '坏参数', 'values': {'vlan_id': 9999}}}, center=center)
+
+    def test_plain_profile_document_is_accepted(self):
+        result, _conn = self._call({'name': '直接方案', 'values': {'vlan_id': 2}})
+        self.assertEqual(result['name'], '直接方案')
+        self.assertTrue(result['created'])
+
+
+class ProfileTransferRouteTests(SimpleTestCase):
+    def test_routes_are_reversible(self):
+        self.assertEqual(
+            reverse('netops-config-template-export-parameter-profile', args=['t-1', 'p-1']),
+            '/api/netops/config-templates/t-1/parameter-profiles/p-1/export/',
+        )
+        self.assertEqual(
+            reverse('netops-config-template-import-parameter-profile', args=['t-1']),
+            '/api/netops/config-templates/t-1/parameter-profiles/import/',
+        )
+
+    def test_permissions_split_view_and_manage(self):
+        self.assertEqual(
+            ConfigTemplateViewSet.rbac_permissions['export_parameter_profile'],
+            'netops.config.view',
+        )
+        self.assertEqual(
+            ConfigTemplateViewSet.rbac_permissions['import_parameter_profile'],
+            'netops.config.manage',
+        )
+
+    def test_resolved_actions_stay_distinct(self):
+        from django.urls import resolve
+
+        self.assertEqual(
+            resolve('/api/netops/config-templates/t-1/parameter-profiles/import/').func.actions,
+            {'post': 'import_parameter_profile'},
+        )
+        self.assertEqual(
+            resolve('/api/netops/config-templates/t-1/parameter-profiles/p-1/export/').func.actions,
+            {'get': 'export_parameter_profile'},
+        )
+        self.assertEqual(
+            set(resolve('/api/netops/config-templates/t-1/parameter-profiles/p-1/').func.actions),
+            {'put', 'delete'},
+        )
+
+
+class ProfileTransferViewTests(SimpleTestCase):
+    def _view(self):
+        view = ConfigTemplateViewSet()
+        view.request = SimpleNamespace(
+            method='POST',
+            user=SimpleNamespace(username='sx-demo', get_username=lambda: 'sx-demo'),
+            data={},
+            query_params={},
+        )
+        return view
+
+    def test_export_returns_json_attachment(self):
+        view = self._view()
+        document = {
+            'format': 'nexora-template-profile',
+            'format_version': 1,
+            'exported_at': '2026-12-03T00:00:00+00:00',
+            'profile': {'name': '核心 VLAN', 'values': {'vlan_id': 100}},
+        }
+        with mock.patch(
+            'netops.config.wave2_views.engine_connection', _fake_connection,
+        ), mock.patch.object(
+            ConfigTemplateViewSet, 'netops_user', return_value={'username': 'sx-demo'},
+        ), mock.patch.object(
+            template_profile_ops, 'export_profile', return_value=document,
+        ):
+            response = view.export_parameter_profile(
+                view.request, pk='template-1', profile_id='profile-1',
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('application/json', response['Content-Type'])
+        self.assertIn(
+            'template-profile-profile-1.json', response['Content-Disposition'],
+        )
+        self.assertIn('nexora-template-profile', response.content.decode('utf-8'))
+
+    def test_export_maps_lookup_error_to_404(self):
+        view = self._view()
+        with mock.patch(
+            'netops.config.wave2_views.engine_connection', _fake_connection,
+        ), mock.patch.object(
+            ConfigTemplateViewSet, 'netops_user', return_value={},
+        ), mock.patch.object(
+            template_profile_ops, 'export_profile',
+            side_effect=LookupError('参数方案不存在或无权导出。'),
+        ):
+            with self.assertRaises(NotFound):
+                view.export_parameter_profile(
+                    view.request, pk='template-1', profile_id='profile-404',
+                )
+
+    def test_import_mirrors_event_and_returns_201(self):
+        view = self._view()
+        view.request.data = {
+            'format': 'nexora-template-profile',
+            'profile': {'name': '核心 VLAN', 'values': {'vlan_id': 100}},
+        }
+        with mock.patch(
+            'netops.config.wave2_views.engine_connection', _fake_connection,
+        ), mock.patch.object(
+            ConfigTemplateViewSet, 'netops_user', return_value={'username': 'sx-demo'},
+        ), mock.patch.object(
+            template_profile_ops, 'import_profile',
+            return_value={'id': 'profile-9', 'name': '核心 VLAN', 'success': True, 'created': True},
+        ), mock.patch('netops.config.wave2_views.mirror_event') as event:
+            response = view.import_parameter_profile(view.request, pk='template-1')
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['id'], 'profile-9')
+        self.assertEqual(
+            event.call_args.kwargs['action'],
+            'netops.config.template.profile.import',
+        )
+
+    def test_parameter_profile_delete_dispatches(self):
+        view = self._view()
+        view.request.method = 'DELETE'
+        with mock.patch(
+            'netops.config.wave2_views.engine_connection', _fake_connection,
+        ), mock.patch.object(
+            ConfigTemplateViewSet, 'netops_user', return_value={},
+        ), mock.patch.object(
+            template_profile_ops, 'delete_profile', return_value={'success': True},
+        ), mock.patch('netops.config.wave2_views.mirror_event'):
+            response = view.parameter_profile(
+                view.request, pk='template-1', profile_id='profile-1',
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['success'])
+
+    def test_import_maps_value_error_to_400(self):
+        view = self._view()
+        with mock.patch(
+            'netops.config.wave2_views.engine_connection', _fake_connection,
+        ), mock.patch.object(
+            ConfigTemplateViewSet, 'netops_user', return_value={},
+        ), mock.patch.object(
+            template_profile_ops, 'import_profile',
+            side_effect=ValueError('参数方案文件缺少参数值。'),
+        ):
+            with self.assertRaises(ValidationError):
+                view.import_parameter_profile(view.request, pk='template-1')
