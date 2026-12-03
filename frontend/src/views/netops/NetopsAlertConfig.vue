@@ -1315,7 +1315,6 @@ function emailTargetCount(row) {
 }
 
 async function loadEmailProfiles() {
-  if (!canManage.value) return
   emailLoading.value = true
   try {
     const data = await listAlertEmailProfiles()
