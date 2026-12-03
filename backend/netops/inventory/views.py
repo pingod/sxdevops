@@ -43,7 +43,7 @@ from .rotation import (
     list_rotation_jobs,
     start_rotation_job,
 )
-from . import tag_ops
+from . import tag_ops, tag_query_ops
 
 CREDENTIAL_FIELDS = (
     'credential_name', 'credential_type', 'username', 'account_role', 'password',
@@ -1335,6 +1335,8 @@ class TagViewSet(NetopsServiceViewSet):
         'retrieve': 'netops.tag.view',
         'categories': 'netops.tag.view',
         'statistics': 'netops.tag.view',
+        'query': 'netops.tag.view',
+        'resolve_devices': 'netops.tag.view',
         'create': 'netops.tag.manage',
         'update': 'netops.tag.manage',
         'partial_update': 'netops.tag.manage',
@@ -1433,6 +1435,25 @@ class TagViewSet(NetopsServiceViewSet):
         with engine_connection() as conn:
             payload = self.call_service('tag_service', 'get_tag_statistics', conn)
         return Response(payload)
+
+    @action(detail=False, methods=['get'], url_path='query')
+    def query(self, request):
+        try:
+            with engine_connection() as conn:
+                payload = tag_query_ops.query_devices(conn, request.query_params)
+        except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+            raise translate_engine_exception(exc) from exc
+        return Response(payload)
+
+    @action(detail=False, methods=['post'], url_path='resolve-devices')
+    def resolve_devices(self, request):
+        payload = request.data if isinstance(request.data, dict) else {}
+        try:
+            with engine_connection() as conn:
+                result = tag_query_ops.resolve_devices(conn, payload)
+        except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+            raise translate_engine_exception(exc) from exc
+        return Response(result)
 
     @action(detail=False, methods=['post'], url_path='seed', url_name='seed')
     def seed_tags(self, request):

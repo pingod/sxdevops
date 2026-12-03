@@ -63,6 +63,7 @@
           <el-button size="small" @click="load">查询</el-button>
         </div>
         <div class="workbench-card-actions">
+          <el-button size="small" @click="openTagQuery">按标签查设备</el-button>
           <el-button size="small" :loading="loading" @click="refreshAll">刷新</el-button>
           <el-button v-if="canManage" size="small" :loading="seeding" @click="seedBuiltin">初始化内置标签</el-button>
           <el-button v-if="canManage" size="small" type="primary" @click="openDialog()">新建标签</el-button>
@@ -164,6 +165,53 @@
         <el-button type="primary" :loading="dialog.saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="tagQuery.visible" title="按标签查找设备" width="720px">
+      <el-form label-width="90px">
+        <el-form-item label="包含标签">
+          <el-select v-model="tagQuery.include" multiple filterable style="width: 100%" placeholder="至少选择一个标签">
+            <el-option
+              v-for="item in rows"
+              :key="item.id"
+              :label="item.label_zh || item.label || item.code"
+              :value="item.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="匹配方式">
+          <el-radio-group v-model="tagQuery.matchAll">
+            <el-radio :value="true">同时满足全部标签</el-radio>
+            <el-radio :value="false">满足任一标签</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="排除标签">
+          <el-select v-model="tagQuery.exclude" multiple filterable style="width: 100%" placeholder="可选">
+            <el-option
+              v-for="item in rows"
+              :key="item.id"
+              :label="item.label_zh || item.label || item.code"
+              :value="item.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="结果">
+          <div class="tag-query-result">
+            <el-button size="small" type="primary" :loading="tagQuery.loading" @click="runTagQuery">查询设备</el-button>
+            <span v-if="tagQuery.searched" class="netops-muted">命中 {{ tagQuery.result.total }} 台设备</span>
+          </div>
+        </el-form-item>
+      </el-form>
+      <el-table v-if="tagQuery.searched" :data="tagQuery.result.devices" size="small" stripe max-height="320">
+        <el-table-column prop="hostname" label="主机名" min-width="180" />
+        <el-table-column prop="ip_address" label="管理地址" width="150" />
+        <el-table-column prop="platform" label="平台" width="120" />
+        <el-table-column prop="status" label="状态" width="100" />
+        <template #empty><el-empty description="没有匹配的设备" :image-size="60" /></template>
+      </el-table>
+      <template #footer>
+        <el-button @click="tagQuery.visible = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -176,6 +224,7 @@ import {
   getTagStatistics,
   listTagCategories,
   listTagDefinitions,
+  queryDevicesByTags,
   seedBuiltinTags,
   updateTagDefinition,
 } from '@/api/modules/netops'
@@ -191,6 +240,15 @@ const loading = ref(false)
 const seeding = ref(false)
 const filters = reactive({ q: '', category: '' })
 const dialog = reactive({ visible: false, id: '', saving: false, form: {} })
+const tagQuery = reactive({
+  visible: false,
+  include: [],
+  exclude: [],
+  matchAll: true,
+  loading: false,
+  searched: false,
+  result: { device_ids: [], devices: [], total: 0 },
+})
 
 const userCategories = computed(() => categories.value.filter((item) => item.code !== 'system_auto'))
 
@@ -200,6 +258,37 @@ function categoryText(item) {
 
 function errorMessage(error, fallback) {
   return error?.response?.data?.detail || error?.message || fallback
+}
+
+function openTagQuery() {
+  tagQuery.visible = true
+  tagQuery.searched = false
+  tagQuery.result = { device_ids: [], devices: [], total: 0 }
+}
+
+async function runTagQuery() {
+  if (!tagQuery.include.length) {
+    ElMessage.warning('请至少选择一个包含标签')
+    return
+  }
+  tagQuery.loading = true
+  try {
+    const data = await queryDevicesByTags({
+      tag_ids: tagQuery.include.join(','),
+      match_all: tagQuery.matchAll,
+      exclude_tag_ids: tagQuery.exclude.join(','),
+    })
+    tagQuery.result = {
+      device_ids: data?.device_ids || [],
+      devices: data?.devices || [],
+      total: data?.total ?? (data?.device_ids || []).length,
+    }
+    tagQuery.searched = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '按标签查询设备失败'))
+  } finally {
+    tagQuery.loading = false
+  }
 }
 
 async function load() {
@@ -342,6 +431,12 @@ onMounted(refreshAll)
 </script>
 
 <style scoped>
+.tag-query-result {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
 .tag-filters {
   display: flex;
   align-items: center;
