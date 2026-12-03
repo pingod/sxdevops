@@ -38,6 +38,26 @@
       </div>
     </div>
 
+    <div v-if="statusSummary" class="hardware-status-strip">
+      <template v-if="statusSummary.has_data">
+        <div
+          v-for="item in statusSummary.components || []"
+          :key="item.key"
+          class="hardware-status-item"
+        >
+          <span class="hardware-status-name">{{ item.name }}</span>
+          <el-tag size="small" :type="componentStatusType(item.status)" effect="plain">
+            {{ item.label }}
+          </el-tag>
+          <span class="hardware-hint">{{ item.detail }}</span>
+        </div>
+      </template>
+      <div v-else class="hardware-status-item">
+        <el-tag size="small" type="info" effect="plain">未采集</el-tag>
+        <span class="hardware-hint">{{ statusSummary.summary }}</span>
+      </div>
+    </div>
+
     <el-tabs v-model="activeTab" class="hardware-tabs">
       <el-tab-pane :label="`传感器（${sensors.length}）`" name="sensors">
         <div class="hardware-class-strip">
@@ -170,6 +190,7 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
+  getDeviceHardwareStatus,
   listDeviceHardwareCapabilities,
   listDeviceHardwareDiscoveryRuns,
   listDeviceHardwareSensors,
@@ -210,6 +231,7 @@ const loadedAt = ref('')
 const sensors = ref([])
 const capabilities = ref([])
 const runs = ref([])
+const statusSummary = ref(null)
 
 const componentOptions = computed(() => {
   const seen = new Set()
@@ -244,6 +266,7 @@ watch(
     sensors.value = []
     capabilities.value = []
     runs.value = []
+    statusSummary.value = null
     loadedAt.value = ''
     loadAll()
   },
@@ -253,14 +276,16 @@ async function loadAll() {
   if (!props.device?.id || loading.value) return
   loading.value = true
   try {
-    const [sensorData, capabilityData, runData] = await Promise.all([
+    const [sensorData, capabilityData, runData, statusData] = await Promise.all([
       listDeviceHardwareSensors(props.device.id, sensorParams()),
       listDeviceHardwareCapabilities(props.device.id),
       listDeviceHardwareDiscoveryRuns(props.device.id, { limit: 50 }),
+      getDeviceHardwareStatus(props.device.id).catch(() => null),
     ])
     sensors.value = sensorData?.items || []
     capabilities.value = capabilityData?.items || []
     runs.value = runData?.items || []
+    statusSummary.value = statusData || null
     loadedAt.value = new Date().toISOString()
   } catch (error) {
     ElMessage.error(error?.response?.data?.detail || '读取硬件传感器失败')
@@ -318,6 +343,13 @@ function statusType(value) {
   return 'info'
 }
 
+function componentStatusType(value) {
+  if (value === 'ok') return 'success'
+  if (value === 'warning' || value === 'unknown') return 'warning'
+  if (value === 'failed') return 'danger'
+  return 'info'
+}
+
 function qualityType(value) {
   if (value === 'good') return 'success'
   if (value === 'stale' || value === 'unknown') return 'warning'
@@ -368,6 +400,30 @@ function formatTime(value) {
 
 .hardware-class-strip {
   margin-bottom: 8px;
+}
+
+.hardware-status-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+  background: var(--el-fill-color-lighter);
+}
+
+.hardware-status-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.hardware-status-name {
+  font-weight: 600;
+  color: var(--el-text-color-regular);
 }
 
 .hardware-class-tag {

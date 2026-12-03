@@ -24,7 +24,7 @@ from .device_import import (
     prepare_import,
 )
 from . import (
-    discovery_ops, hardware_sensor_ops, interface_refresh_ops,
+    discovery_ops, hardware_sensor_ops, hardware_status_ops, interface_refresh_ops,
     librenms_probe_ops, onboarding_ops, operational_data_ops,
     parsed_command_ops, snmp_diagnostics, stack_member_ops,
 )
@@ -543,6 +543,7 @@ class DeviceViewSet(NetopsServiceViewSet):
         'hardware_sensors': 'netops.device.view',
         'hardware_capabilities': 'netops.device.view',
         'hardware_discovery_runs': 'netops.device.view',
+        'hardware_status': 'netops.device.view',
         'import_devices': 'netops.device.manage',
         'import_template': 'netops.device.view',
         'import_jobs': 'netops.device.view',
@@ -989,6 +990,14 @@ class DeviceViewSet(NetopsServiceViewSet):
         payload = self._hardware_read(
             hardware_sensor_ops.list_discovery_runs, pk, request.query_params,
         )
+        return Response(payload)
+
+    @action(detail=True, methods=['get'], url_path='hardware-status')
+    def hardware_status(self, request, pk=None):
+        """按设备汇总风扇/电源的新鲜可信状态（不推断缺失样本）。"""
+        if not Device.objects.filter(pk=pk).exists():
+            raise NotFound('设备不存在。')
+        payload = self._hardware_read(hardware_status_ops.get_status, pk)
         return Response(payload)
 
     @action(detail=True, methods=['post'], url_path='interfaces/refresh-inventory')
