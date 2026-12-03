@@ -2,6 +2,7 @@
 from django.urls import path
 from rest_framework.routers import DefaultRouter
 
+from .behavior_risk_views import PamBehaviorRiskView
 from .external_event_views import PamExternalEventView
 from .views import (
     PamAccessRequestViewSet,
@@ -44,6 +45,10 @@ urlpatterns = [
     path(
         'pam/external-events/', PamExternalEventView.as_view(),
         name='netops-pam-external-event',
+    ),
+    path(
+        'pam/behavior-risk/', PamBehaviorRiskView.as_view(),
+        name='netops-pam-behavior-risk',
     ),
     *router.urls,
 ]

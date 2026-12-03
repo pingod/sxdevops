@@ -41,6 +41,7 @@
           </el-button>
           <el-button v-if="activeTab === 'sessions' && canRequest" type="primary" @click="openLaunchDialog">发起会话</el-button>
           <el-button v-if="activeTab === 'sessions'" :loading="exporting" @click="exportSessions">导出 CSV</el-button>
+          <el-button v-if="activeTab === 'sessions' && canOperate" @click="openBehaviorRisk">行为风险</el-button>
           <el-button v-if="activeTab === 'requests' && canRequest" type="primary" @click="openRequestDialog">申请访问</el-button>
           <el-button v-if="activeTab === 'jit' && canOperate" type="primary" @click="openJitDialog">新建授权</el-button>
         </div>
@@ -525,6 +526,60 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="behaviorRisk.visible" title="行为风险识别" width="640px">
+      <el-form label-width="120px">
+        <el-form-item label="会话 ID">
+          <el-input v-model="behaviorRisk.session_id" maxlength="128" clearable placeholder="可选，关联受控会话" />
+        </el-form-item>
+        <el-form-item label="并发会话数">
+          <el-input-number v-model="behaviorRisk.metrics.concurrent_sessions" :min="0" :max="1000" />
+        </el-form-item>
+        <el-form-item label="非工作时间">
+          <el-switch v-model="behaviorRisk.metrics.off_hours" />
+        </el-form-item>
+        <el-form-item label="被阻断命令数">
+          <el-input-number v-model="behaviorRisk.metrics.blocked_commands" :min="0" :max="10000" />
+        </el-form-item>
+        <el-form-item label="关键资产">
+          <el-switch v-model="behaviorRisk.metrics.critical_asset" />
+        </el-form-item>
+        <el-form-item label="下载次数">
+          <el-input-number v-model="behaviorRisk.metrics.downloads" :min="0" :max="10000" />
+        </el-form-item>
+        <el-form-item label="写操作命令数">
+          <el-input-number v-model="behaviorRisk.metrics.write_commands" :min="0" :max="100000" />
+        </el-form-item>
+      </el-form>
+      <el-descriptions v-if="behaviorRisk.result" :column="2" border size="small">
+        <el-descriptions-item label="风险等级">
+          <el-tag size="small" :type="behaviorLevelType">{{ behaviorRisk.result.risk_level }}</el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item label="风险分值">{{ behaviorRisk.result.risk_score }}</el-descriptions-item>
+        <el-descriptions-item label="状态">
+          {{ behaviorRisk.result.state === 'open' ? '已立案' : '仅提示' }}
+        </el-descriptions-item>
+        <el-descriptions-item label="命中信号">
+          <span v-if="!behaviorSignals.length">-</span>
+          <el-tag
+            v-for="item in behaviorSignals"
+            :key="item.key"
+            size="small"
+            effect="plain"
+            style="margin-right: 6px"
+          >
+            {{ item.label }}
+          </el-tag>
+        </el-descriptions-item>
+      </el-descriptions>
+      <div class="workbench-inline-tip">
+        分值达到 30 分会在 PAM 行为风险台账中立案，低于阈值只返回提示结果。
+      </div>
+      <template #footer>
+        <el-button @click="behaviorRisk.visible = false">关闭</el-button>
+        <el-button type="primary" :loading="behaviorRisk.saving" @click="submitBehaviorRisk">识别</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="requestDialog.visible" title="申请受控访问" width="560px">
       <el-form label-width="100px">
         <el-form-item label="资产">
@@ -904,6 +959,7 @@ import {
   listPamSessionInterventions,
   listPamSessions,
   collectPamTacacs,
+  detectPamBehaviorRisk,
   getPamTacacsCollector,
   listPamTacacs,
   listPamTacacsRecords,
@@ -934,6 +990,37 @@ const externalEvent = reactive({
   event_type: 'pam.audit',
   payload: '{}',
   result: null,
+})
+const behaviorSignalLabels = {
+  many_sessions: '多会话并发',
+  off_hours: '非工作时间访问',
+  blocked_commands: '命令多次被阻断',
+  critical_asset: '关键资产操作',
+  bulk_download: '批量下载',
+  many_writes: '大量写操作',
+}
+const behaviorRisk = reactive({
+  visible: false,
+  saving: false,
+  session_id: '',
+  metrics: {
+    concurrent_sessions: 0,
+    off_hours: false,
+    blocked_commands: 0,
+    critical_asset: false,
+    downloads: 0,
+    write_commands: 0,
+  },
+  result: null,
+})
+const behaviorSignals = computed(() => Object.entries(behaviorRisk.result?.signals || {})
+  .map(([key]) => ({ key, label: behaviorSignalLabels[key] || key })))
+const behaviorLevelType = computed(() => {
+  const level = behaviorRisk.result?.risk_level
+  if (level === 'L4') return 'danger'
+  if (level === 'L3') return 'warning'
+  if (level === 'L2') return 'primary'
+  return 'info'
 })
 const canAdmin = computed(() => authStore.hasPermission('netops.admin'))
 
@@ -1311,6 +1398,37 @@ async function submitExternalEvent() {
     ElMessage.error(errorMessage(error, '外发审计事件失败'))
   } finally {
     externalEvent.saving = false
+  }
+}
+
+function openBehaviorRisk() {
+  behaviorRisk.session_id = detail.session?.id || ''
+  Object.assign(behaviorRisk.metrics, {
+    concurrent_sessions: 0,
+    off_hours: false,
+    blocked_commands: 0,
+    critical_asset: false,
+    downloads: 0,
+    write_commands: 0,
+  })
+  behaviorRisk.result = null
+  behaviorRisk.visible = true
+}
+
+async function submitBehaviorRisk() {
+  behaviorRisk.saving = true
+  try {
+    behaviorRisk.result = await detectPamBehaviorRisk({
+      session_id: behaviorRisk.session_id.trim(),
+      metrics: { ...behaviorRisk.metrics },
+    })
+    ElMessage.success(
+      `行为风险 ${behaviorRisk.result?.risk_level || ''}（${behaviorRisk.result?.risk_score ?? 0} 分）`,
+    )
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '行为风险识别失败'))
+  } finally {
+    behaviorRisk.saving = false
   }
 }
 

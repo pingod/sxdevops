@@ -987,6 +987,7 @@ export const listPamSessionInterventions = (id) => request.get(`/netops/pam/sess
 export const getPamSessionCommandRisk = (id) => request.get(`/netops/pam/sessions/${id}/command-risk/`)
 export const intervenePamSession = (id, data) => request.post(`/netops/pam/sessions/${id}/interventions/`, data)
 export const queuePamExternalEvent = (data) => request.post('/netops/pam/external-events/', data)
+export const detectPamBehaviorRisk = (data) => request.post('/netops/pam/behavior-risk/', data)
 export const takeoverPamSession = (id) => request.post(`/netops/pam/sessions/${id}/takeover/`)
 export const listPamSessionFiles = (id, params = {}) => request.get(`/netops/pam/sessions/${id}/files/`, { params })
 export const downloadPamSessionFile = (id, params = {}) => request.get(`/netops/pam/sessions/${id}/files/download/`, { params, responseType: 'blob' })
