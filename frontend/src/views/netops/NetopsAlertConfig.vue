@@ -65,7 +65,14 @@
 
       <el-tabs v-model="activeTab">
         <el-tab-pane label="告警规则" name="rules">
-          <el-table v-loading="loading" :data="rules.items" stripe>
+          <div v-if="canManage" class="rule-batch-bar">
+            <span class="netops-muted">已选 {{ ruleSelection.length }} 条</span>
+            <el-button size="small" :disabled="!ruleSelection.length || ruleBatchLoading" @click="batchToggleRules(true)">批量启用</el-button>
+            <el-button size="small" :disabled="!ruleSelection.length || ruleBatchLoading" @click="batchToggleRules(false)">批量停用</el-button>
+            <el-button size="small" type="danger" plain :disabled="!ruleSelection.length || ruleBatchLoading" @click="batchDeleteRules">批量删除</el-button>
+          </div>
+          <el-table v-loading="loading" :data="rules.items" stripe @selection-change="handleRuleSelection">
+            <el-table-column v-if="canManage" type="selection" width="42" />
             <el-table-column prop="name" label="规则" min-width="200" />
             <el-table-column prop="metric_type" label="指标" min-width="150" />
             <el-table-column label="级别" width="90">
@@ -709,6 +716,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, RefreshRight, SetUp } from '@element-plus/icons-vue'
 import {
   cancelAlertMaintenanceWindow,
+  batchDeleteAlertRules,
+  batchToggleAlertRules,
   createAlertMaintenanceWindow,
   createAlertRule,
   createAlertSilence,
@@ -782,6 +791,8 @@ const insights = reactive({
   scope: emptyInsightScope(),
 })
 
+const ruleSelection = ref([])
+const ruleBatchLoading = ref(false)
 const ruleDialogVisible = ref(false)
 const ruleSaving = ref(false)
 const ruleEditing = ref(null)
@@ -928,6 +939,60 @@ function errorText(error, fallback) {
   if (Array.isArray(data) && data.length) return data.join('；')
   if (data?.detail) return data.detail
   return fallback
+}
+
+function handleRuleSelection(rows) {
+  ruleSelection.value = Array.isArray(rows) ? rows : []
+}
+
+function selectedRuleIds() {
+  return ruleSelection.value.map(row => row.id).filter(Boolean)
+}
+
+async function batchToggleRules(enabled) {
+  const ids = selectedRuleIds()
+  if (!ids.length) return
+  ruleBatchLoading.value = true
+  try {
+    const data = await batchToggleAlertRules({ rule_ids: ids, enabled })
+    ElMessage.success(
+      `${enabled ? '批量启用' : '批量停用'}完成：更新 ${data?.updated_count ?? 0} 条，`
+      + `跳过 ${data?.skipped_count ?? 0} 条`,
+    )
+    ruleSelection.value = []
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, enabled ? '批量启用告警规则失败' : '批量停用告警规则失败'))
+  } finally {
+    ruleBatchLoading.value = false
+  }
+}
+
+async function batchDeleteRules() {
+  const ids = selectedRuleIds()
+  if (!ids.length) return
+  try {
+    await ElMessageBox.confirm(
+      `删除选中的 ${ids.length} 条告警规则？删除前的规则快照会保留在变更历史中。`,
+      '批量删除告警规则',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  ruleBatchLoading.value = true
+  try {
+    const data = await batchDeleteAlertRules({ rule_ids: ids })
+    ElMessage.success(
+      `已删除 ${data?.deleted_count ?? 0} 条，跳过 ${data?.skipped_count ?? 0} 条`,
+    )
+    ruleSelection.value = []
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, '批量删除告警规则失败'))
+  } finally {
+    ruleBatchLoading.value = false
+  }
 }
 
 async function loadRules() {
@@ -1523,6 +1588,13 @@ onMounted(loadAll)
   font-size: 12px;
   line-height: 1.5;
   margin-top: 2px;
+}
+
+.rule-batch-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
 }
 
 .email-section-head {

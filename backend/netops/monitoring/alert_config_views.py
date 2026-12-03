@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from rest_framework import status
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotFound, PermissionDenied
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.response import Response
 
 from netops.core import notification_settings
@@ -191,9 +191,59 @@ class AlertConfigViewSet(NetopsServiceViewSet):
         )
         return Response(payload)
 
+    @action(detail=False, methods=['post'], url_path='rules/batch-toggle')
+    def batch_toggle(self, request):
+        from . import alert_rule_batch_ops
+
+        _require_manage(request)
+        payload = request.data if isinstance(request.data, dict) else {}
+        if not isinstance(payload.get('enabled'), bool):
+            raise ValidationError('enabled 必须是布尔值。')
+        result = _run(
+            alert_rule_batch_ops.batch_toggle,
+            payload.get('rule_ids'),
+            payload['enabled'],
+            request.user.username,
+        )
+        mirror_event(
+            request,
+            action='netops.alert.rule.batch_toggle',
+            title=f"{'批量启用' if payload['enabled'] else '批量停用'}告警规则",
+            resource_type='netops.alert.rule',
+            resource_id='batch',
+            metadata={
+                'updated_count': result.get('updated_count'),
+                'unchanged_count': result.get('unchanged_count'),
+                'skipped_count': result.get('skipped_count'),
+            },
+        )
+        return Response(result)
+
+    @action(detail=False, methods=['post'], url_path='rules/batch-delete')
+    def batch_delete(self, request):
+        from . import alert_rule_batch_ops
+
+        _require_manage(request)
+        payload = request.data if isinstance(request.data, dict) else {}
+        result = _run(
+            alert_rule_batch_ops.batch_delete, payload.get('rule_ids'),
+        )
+        mirror_event(
+            request,
+            action='netops.alert.rule.batch_delete',
+            title='批量删除告警规则',
+            resource_type='netops.alert.rule',
+            resource_id='batch',
+            metadata={
+                'deleted_count': result.get('deleted_count'),
+                'skipped_count': result.get('skipped_count'),
+            },
+        )
+        return Response(result)
+
     @action(
         detail=False, methods=['get', 'put', 'patch', 'delete'],
-        url_path=r'rules/(?P<rule_id>[^/]+)',
+        url_path=r'rules/(?P<rule_id>(?!batch-)[^/]+)',
     )
     def rule_detail(self, request, rule_id=None):
         service = _rules_service()

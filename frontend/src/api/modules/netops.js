@@ -281,6 +281,8 @@ export const getAlertRule = (id) => request.get(`/netops/alert-config/rules/${id
 export const createAlertRule = (data) => request.post('/netops/alert-config/rules/', data)
 export const updateAlertRule = (id, data) => request.put(`/netops/alert-config/rules/${id}/`, data)
 export const deleteAlertRule = (id) => request.delete(`/netops/alert-config/rules/${id}/`)
+export const batchToggleAlertRules = (data) => request.post('/netops/alert-config/rules/batch-toggle/', data)
+export const batchDeleteAlertRules = (data) => request.post('/netops/alert-config/rules/batch-delete/', data)
 export const listAlertRuleCatalog = () => request.get('/netops/alert-config/rule-catalog/')
 export const listAlertSilences = (params = {}) => request.get('/netops/alert-config/silences/', { params })
 export const createAlertSilence = (data) => request.post('/netops/alert-config/silences/', data)
