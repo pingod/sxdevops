@@ -4,6 +4,7 @@ from rest_framework.routers import DefaultRouter
 
 from .alert_config_views import AlertConfigViewSet, NotificationChannelViewSet
 from .collection_plan_views import CollectionPlanViewSet
+from .email_profile_views import AlertEmailProfileViewSet
 from .incident_views import IncidentViewSet
 from .metric_views import MetricViewSet
 from .outbound_views import OutboundProbeViewSet
@@ -66,6 +67,10 @@ router.register('alert-config', AlertConfigViewSet, basename='netops-alert-confi
 router.register(
     'notification-channels', NotificationChannelViewSet,
     basename='netops-notification-channel',
+)
+router.register(
+    'alert-email-profiles', AlertEmailProfileViewSet,
+    basename='netops-alert-email-profile',
 )
 
 urlpatterns = [

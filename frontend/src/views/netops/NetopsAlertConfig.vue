@@ -229,6 +229,76 @@
               <el-empty description="暂无通知渠道" :image-size="80" />
             </template>
           </el-table>
+
+          <div class="email-section-head">
+            <div class="email-section-title">邮件（SMTP）通道</div>
+            <el-button
+              v-if="canManage"
+              type="primary"
+              size="small"
+              :loading="emailLoading"
+              @click="openEmailDialog()"
+            >
+              新建邮件通道
+            </el-button>
+          </div>
+          <el-alert
+            type="info"
+            :closable="false"
+            show-icon
+            title="邮件通道用于告警邮件通知；登录密码只保存不回显，留空表示保持原值。收件对象取平台活跃账号与用户组，测试发信只由管理员手动触发。"
+            style="margin-bottom: 12px"
+          />
+          <el-table v-loading="emailLoading" :data="emailProfiles" stripe>
+            <el-table-column prop="display_name" label="名称" min-width="150" />
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">
+                <el-switch
+                  v-model="row.enabled"
+                  size="small"
+                  :disabled="!canManage || emailSaving"
+                  @change="toggleEmailEnabled(row, $event)"
+                />
+              </template>
+            </el-table-column>
+            <el-table-column label="服务器" min-width="200">
+              <template #default="{ row }">
+                <span v-if="row.host">{{ row.host }}:{{ row.port }}</span>
+                <span v-else class="netops-muted">未配置</span>
+                <el-tag size="small" style="margin-left: 6px">{{ emailSecurityLabel(row.security) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="from_address" label="发件人" min-width="200">
+              <template #default="{ row }">
+                <span v-if="row.from_address">{{ row.from_address }}</span>
+                <span v-else class="netops-muted">未配置</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="收件对象" width="130">
+              <template #default="{ row }">
+                <el-tag size="small" type="info">{{ emailTargetCount(row) }} 项</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="密码" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.has_password ? 'warning' : 'info'">{{ row.has_password ? '已配置' : '无' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="更新时间" width="170">
+              <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
+            </el-table-column>
+            <el-table-column v-if="canManage" label="操作" width="260" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="openEmailDialog(row)">编辑</el-button>
+                <el-button link type="success" size="small" :disabled="emailTestingId === row.id" @click="testEmailConnection(row)">测试连接</el-button>
+                <el-button link type="warning" size="small" :disabled="emailTestingId === row.id" @click="testEmailSend(row)">测试发信</el-button>
+                <el-button link type="danger" size="small" @click="removeEmailProfile(row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无邮件通道" :image-size="80" />
+            </template>
+          </el-table>
         </el-tab-pane>
 
         <el-tab-pane label="规则洞察" name="insights">
@@ -541,6 +611,95 @@
         <el-button type="primary" :loading="channelSaving" @click="saveChannel">保存</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog
+      v-model="emailDialogVisible"
+      :title="emailEditingId ? '编辑邮件通道' : '新建邮件通道'"
+      width="640px"
+    >
+      <el-form :model="emailForm" label-width="110px">
+        <el-form-item label="显示名称">
+          <el-input v-model="emailForm.display_name" maxlength="120" placeholder="如：值班邮件通道" />
+        </el-form-item>
+        <el-form-item label="SMTP 服务器">
+          <el-input v-model="emailForm.host" placeholder="smtp.example.com" />
+        </el-form-item>
+        <el-form-item label="端口">
+          <el-input-number v-model="emailForm.port" :min="1" :max="65535" />
+          <span class="netops-field-hint" style="margin-left: 8px">SSL 常用 465，STARTTLS 常用 587。</span>
+        </el-form-item>
+        <el-form-item label="加密方式">
+          <el-select v-model="emailForm.security" style="width: 220px">
+            <el-option label="STARTTLS" value="starttls" />
+            <el-option label="SSL" value="ssl" />
+            <el-option label="不加密" value="none" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="登录账号">
+          <el-input v-model="emailForm.username" placeholder="可选" />
+        </el-form-item>
+        <el-form-item label="登录密码">
+          <el-input
+            v-model="emailForm.password"
+            type="password"
+            show-password
+            :placeholder="emailForm.has_password ? '已配置，留空保持不变' : '可选，保存后不回显'"
+          />
+        </el-form-item>
+        <el-form-item label="清除密码">
+          <el-switch v-model="emailForm.clear_password" :disabled="!emailForm.has_password" />
+        </el-form-item>
+        <el-form-item label="发件人地址">
+          <el-input v-model="emailForm.from_address" placeholder="netops@example.com" />
+        </el-form-item>
+        <el-form-item label="发件人名称">
+          <el-input v-model="emailForm.from_name" maxlength="120" />
+        </el-form-item>
+        <el-form-item label="回信地址">
+          <el-input v-model="emailForm.reply_to" placeholder="可选" />
+        </el-form-item>
+        <el-form-item label="连接超时">
+          <el-input-number v-model="emailForm.connect_timeout_seconds" :min="1" :max="120" />
+          <span class="netops-field-hint" style="margin-left: 8px">秒</span>
+        </el-form-item>
+        <el-form-item label="发送超时">
+          <el-input-number v-model="emailForm.send_timeout_seconds" :min="1" :max="120" />
+          <span class="netops-field-hint" style="margin-left: 8px">秒</span>
+        </el-form-item>
+        <el-form-item label="每分钟上限">
+          <el-input-number v-model="emailForm.rate_limit_per_minute" :min="1" :max="10000" />
+        </el-form-item>
+        <el-form-item label="用户组">
+          <el-select v-model="emailForm.group_names" multiple filterable style="width: 100%" placeholder="选择收件用户组">
+            <el-option
+              v-for="group in emailRecipients.groups"
+              :key="group.name"
+              :label="`${group.name}（${group.member_count} 人）`"
+              :value="group.name"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="指定账号">
+          <el-select v-model="emailForm.user_ids" multiple filterable style="width: 100%" placeholder="选择收件账号">
+            <el-option
+              v-for="user in emailRecipients.users"
+              :key="user.id"
+              :label="`${user.display_name || user.username}（${user.email || '未配置邮箱'}）`"
+              :value="user.id"
+              :disabled="!user.email"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="启用">
+          <el-switch v-model="emailForm.enabled" />
+        </el-form-item>
+        <div class="netops-form-hint">至少要选择一个用户组或账号；启用只代表该档案参与告警投递，不会自动发送测试邮件。</div>
+      </el-form>
+      <template #footer>
+        <el-button @click="emailDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="emailSaving" @click="saveEmailProfile">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -555,11 +714,15 @@ import {
   createAlertSilence,
   deleteAlertMaintenanceWindow,
   deleteAlertRule,
+  createAlertEmailProfile,
+  deleteAlertEmailProfile,
   deleteNotificationChannel,
   expireAlertSilence,
   getAlertNotificationSettings,
   getAlertRulePreview,
   getAlertRuleScopeCatalog,
+  listAlertEmailProfiles,
+  listAlertEmailRecipients,
   listAlertMaintenanceWindows,
   listAlertRuleHistory,
   listAlertRuleNotificationGroups,
@@ -568,6 +731,10 @@ import {
   listNotificationChannels,
   saveAlertNotificationSettings,
   saveNotificationChannel,
+  setAlertEmailProfileEnabled,
+  testAlertEmailProfileConnection,
+  testAlertEmailProfileSend,
+  updateAlertEmailProfile,
   updateAlertRule,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
@@ -664,6 +831,33 @@ const channelForm = reactive({
   webhook_configured: false,
   webhook_preview: '',
   has_secret: false,
+})
+
+const emailLoading = ref(false)
+const emailSaving = ref(false)
+const emailTestingId = ref('')
+const emailProfiles = ref([])
+const emailRecipients = reactive({ groups: [], users: [] })
+const emailDialogVisible = ref(false)
+const emailEditingId = ref('')
+const emailForm = reactive({
+  display_name: '',
+  host: '',
+  port: 587,
+  security: 'starttls',
+  username: '',
+  password: '',
+  clear_password: false,
+  has_password: false,
+  from_address: '',
+  from_name: 'Nexora',
+  reply_to: '',
+  connect_timeout_seconds: 10,
+  send_timeout_seconds: 20,
+  rate_limit_per_minute: 60,
+  group_names: [],
+  user_ids: [],
+  enabled: false,
 })
 
 const metricTypes = computed(() => {
@@ -828,6 +1022,7 @@ async function loadAll() {
     listAlertMaintenanceWindows({ status: 'all', page: 1, page_size: 100 }),
     loadChannels(),
     loadNotificationSettings(),
+    loadEmailProfiles(),
   ])
   if (results[1].status === 'fulfilled') {
     silences.value = results[1].value?.items || []
@@ -1111,6 +1306,175 @@ async function removeChannel(row) {
   }
 }
 
+function emailSecurityLabel(value) {
+  return { ssl: 'SSL', starttls: 'STARTTLS', none: '不加密' }[value] || value || '-'
+}
+
+function emailTargetCount(row) {
+  return Array.isArray(row?.recipient_targets) ? row.recipient_targets.length : 0
+}
+
+async function loadEmailProfiles() {
+  if (!canManage.value) return
+  emailLoading.value = true
+  try {
+    const data = await listAlertEmailProfiles()
+    emailProfiles.value = data?.items || []
+  } finally {
+    emailLoading.value = false
+  }
+}
+
+async function loadEmailRecipients() {
+  const data = await listAlertEmailRecipients()
+  emailRecipients.groups = data?.groups || []
+  emailRecipients.users = data?.users || []
+}
+
+async function openEmailDialog(row = null) {
+  emailEditingId.value = row?.id || ''
+  const targets = Array.isArray(row?.recipient_targets) ? row.recipient_targets : []
+  Object.assign(emailForm, {
+    display_name: row?.display_name || '',
+    host: row?.host || '',
+    port: row?.port || 587,
+    security: row?.security || 'starttls',
+    username: row?.username || '',
+    password: '',
+    clear_password: false,
+    has_password: Boolean(row?.has_password),
+    from_address: row?.from_address || '',
+    from_name: row?.from_name || 'Nexora',
+    reply_to: row?.reply_to || '',
+    connect_timeout_seconds: row?.connect_timeout_seconds || 10,
+    send_timeout_seconds: row?.send_timeout_seconds || 20,
+    rate_limit_per_minute: row?.rate_limit_per_minute || 60,
+    group_names: targets.filter(item => item.kind === 'group').map(item => item.group_name),
+    user_ids: targets.filter(item => item.kind === 'user').map(item => item.user_id),
+    enabled: Boolean(row?.enabled),
+  })
+  emailDialogVisible.value = true
+  try {
+    await loadEmailRecipients()
+  } catch (error) {
+    ElMessage.error(errorText(error, '读取收件人目录失败'))
+  }
+}
+
+async function saveEmailProfile() {
+  if (!emailForm.host.trim()) {
+    ElMessage.warning('请填写 SMTP 服务器地址')
+    return
+  }
+  if (!emailForm.from_address.trim()) {
+    ElMessage.warning('请填写发件人地址')
+    return
+  }
+  if (!emailForm.group_names.length && !emailForm.user_ids.length) {
+    ElMessage.warning('至少要选择一个用户组或收件账号')
+    return
+  }
+  const payload = {
+    display_name: emailForm.display_name.trim(),
+    host: emailForm.host.trim(),
+    port: Number(emailForm.port) || 587,
+    security: emailForm.security,
+    username: emailForm.username.trim(),
+    clear_password: Boolean(emailForm.clear_password),
+    from_address: emailForm.from_address.trim(),
+    from_name: emailForm.from_name.trim(),
+    reply_to: emailForm.reply_to.trim(),
+    connect_timeout_seconds: Number(emailForm.connect_timeout_seconds) || 10,
+    send_timeout_seconds: Number(emailForm.send_timeout_seconds) || 20,
+    rate_limit_per_minute: Number(emailForm.rate_limit_per_minute) || 60,
+    enabled: Boolean(emailForm.enabled),
+    recipient_targets: [
+      ...emailForm.group_names.map(name => ({ kind: 'group', group_name: name })),
+      ...emailForm.user_ids.map(id => ({ kind: 'user', user_id: id })),
+    ],
+  }
+  if (emailForm.password.trim()) payload.password = emailForm.password.trim()
+  emailSaving.value = true
+  try {
+    if (emailEditingId.value) {
+      await updateAlertEmailProfile(emailEditingId.value, payload)
+    } else {
+      await createAlertEmailProfile(payload)
+    }
+    ElMessage.success('邮件通道已保存')
+    emailDialogVisible.value = false
+    await loadEmailProfiles()
+  } catch (error) {
+    ElMessage.error(errorText(error, '保存邮件通道失败'))
+  } finally {
+    emailSaving.value = false
+  }
+}
+
+async function toggleEmailEnabled(row, value) {
+  try {
+    await setAlertEmailProfileEnabled(row.id, Boolean(value))
+    ElMessage.success(value ? '邮件通道已启用' : '邮件通道已停用')
+  } catch (error) {
+    row.enabled = !value
+    ElMessage.error(errorText(error, '切换邮件通道状态失败'))
+  }
+}
+
+async function testEmailConnection(row) {
+  emailTestingId.value = row.id
+  try {
+    const data = await testAlertEmailProfileConnection(row.id)
+    ElMessage.success(data?.authenticated ? 'SMTP 连接与认证成功' : 'SMTP 连接成功（未认证）')
+  } catch (error) {
+    ElMessage.error(errorText(error, 'SMTP 连接测试失败'))
+  } finally {
+    emailTestingId.value = ''
+  }
+}
+
+async function testEmailSend(row) {
+  let recipient = ''
+  try {
+    const result = await ElMessageBox.prompt(
+      '填写收件邮箱；留空则发送到当前账号邮箱。',
+      '测试发送邮件',
+      { inputPlaceholder: '可选', confirmButtonText: '发送', cancelButtonText: '取消' },
+    )
+    recipient = String(result?.value || '').trim()
+  } catch {
+    return
+  }
+  emailTestingId.value = row.id
+  try {
+    const data = await testAlertEmailProfileSend(row.id, recipient)
+    ElMessage.success(`测试邮件已发送（${data?.recipient_count || 1} 位收件人）`)
+  } catch (error) {
+    ElMessage.error(errorText(error, '测试发信失败'))
+  } finally {
+    emailTestingId.value = ''
+  }
+}
+
+async function removeEmailProfile(row) {
+  try {
+    await ElMessageBox.confirm(
+      `删除邮件通道「${row.display_name}」？删除后该档案不再参与告警投递。`,
+      '删除邮件通道',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await deleteAlertEmailProfile(row.id)
+    ElMessage.success('邮件通道已删除')
+    await loadEmailProfiles()
+  } catch (error) {
+    ElMessage.error(errorText(error, '删除邮件通道失败'))
+  }
+}
+
 onMounted(loadAll)
 </script>
 
@@ -1160,6 +1524,18 @@ onMounted(loadAll)
   font-size: 12px;
   line-height: 1.5;
   margin-top: 2px;
+}
+
+.email-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 20px 0 12px;
+}
+
+.email-section-title {
+  font-weight: 600;
 }
 
 .insights-stats {
