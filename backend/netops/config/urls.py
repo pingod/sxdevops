@@ -10,6 +10,8 @@ from .views import (
     ConfigBackupStatsView,
     ConfigRetentionView,
     ConfigRunNowView,
+    ConfigSchedulePreviewView,
+    ConfigScheduleView,
     ConfigSnapshotViewSet,
 )
 from .wave2_views import (
@@ -37,6 +39,11 @@ router.register('textfsm-templates', TextfsmTemplateViewSet, basename='netops-te
 router.register('compliance', ComplianceViewSet, basename='netops-compliance')
 
 urlpatterns = [
+    path('schedule/', ConfigScheduleView.as_view(), name='netops-config-schedule'),
+    path(
+        'schedule/preview/', ConfigSchedulePreviewView.as_view(),
+        name='netops-config-schedule-preview',
+    ),
     path('retention/', ConfigRetentionView.as_view(), name='netops-config-retention'),
     path('run-now/', ConfigRunNowView.as_view(), name='netops-config-run-now'),
     path(

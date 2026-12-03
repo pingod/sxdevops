@@ -140,6 +140,9 @@ export const getBackupStats = (params = {}) => request.get('/netops/backup-stats
 export const getBackupCoverage = (params = {}) => request.get('/netops/backup-coverage/', { params })
 export const getConfigRetention = () => request.get('/netops/retention/')
 export const updateConfigRetention = (data) => request.put('/netops/retention/', data)
+export const getConfigSchedule = () => request.get('/netops/schedule/')
+export const updateConfigSchedule = (data) => request.put('/netops/schedule/', data)
+export const getConfigSchedulePreview = (params = {}) => request.get('/netops/schedule/preview/', { params })
 
 export const listBackupPolicies = (params = {}) => request.get('/netops/backup-policies/', { params })
 export const getBackupPolicy = (id) => request.get(`/netops/backup-policies/${id}/`)

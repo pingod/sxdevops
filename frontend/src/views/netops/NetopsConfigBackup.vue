@@ -44,6 +44,7 @@
             立即备份
           </el-button>
           <el-button v-if="canManage" @click="openRetention">保留策略</el-button>
+          <el-button v-if="canManage" @click="openSchedule">备份调度</el-button>
         </div>
       </div>
 
@@ -377,6 +378,42 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="scheduleDialog.visible" title="配置备份调度" width="720px">
+      <div v-loading="scheduleDialog.loading">
+        <el-form label-width="110px">
+          <el-form-item label="启用调度">
+            <el-switch v-model="scheduleDialog.enabled" />
+          </el-form-item>
+          <el-form-item label="cron 表达式">
+            <el-input v-model="scheduleDialog.cron" placeholder="0 2 * * *" maxlength="100" />
+            <span class="netops-stat-label" style="margin-left: 8px">标准 5 段格式，按平台默认时区执行</span>
+          </el-form-item>
+        </el-form>
+        <el-descriptions :column="2" border size="small">
+          <el-descriptions-item label="候选设备">{{ scheduleDialog.deviceCount }} 台</el-descriptions-item>
+          <el-descriptions-item label="未来执行">{{ scheduleDialog.upcoming.length }} 次</el-descriptions-item>
+        </el-descriptions>
+        <div class="netops-overview-title" style="margin: 10px 0 8px">未来执行时间</div>
+        <el-timeline v-if="scheduleDialog.upcoming.length">
+          <el-timeline-item v-for="item in scheduleDialog.upcoming" :key="item" :timestamp="item" />
+        </el-timeline>
+        <el-empty v-else description="调度未启用或暂无执行时间" :image-size="50" />
+        <div class="netops-overview-title" style="margin: 10px 0 8px">候选设备</div>
+        <el-table v-if="scheduleDialog.devices.length" :data="scheduleDialog.devices" size="small" stripe max-height="260">
+          <el-table-column prop="hostname" label="设备" min-width="140" />
+          <el-table-column prop="ip_address" label="管理 IP" width="140" />
+          <el-table-column prop="platform" label="平台" width="120" />
+          <el-table-column prop="status" label="状态" width="90" />
+        </el-table>
+        <el-empty v-else description="没有可备份的在线设备" :image-size="50" />
+      </div>
+      <template #footer>
+        <el-button @click="scheduleDialog.visible = false">取消</el-button>
+        <el-button @click="loadSchedulePreview">刷新预览</el-button>
+        <el-button type="primary" :loading="scheduleDialog.saving" :disabled="scheduleDialog.loading" @click="saveSchedule">保存</el-button>
+      </template>
+    </el-dialog>
+
     <el-drawer v-model="contentVisible" :title="`配置内容 · ${contentMeta.hostname || ''}`" size="720px">
       <pre class="netops-config-content">{{ contentText }}</pre>
     </el-drawer>
@@ -410,12 +447,15 @@ import {
   getBackupRun,
   getBackupStats,
   getConfigRetention,
+  getConfigSchedule,
+  getConfigSchedulePreview,
   getSnapshotContent,
   listBackupPolicies,
   listBackupRuns,
   listSnapshots,
   runBackupNow,
   updateConfigRetention,
+  updateConfigSchedule,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
 
@@ -423,6 +463,16 @@ const authStore = useAuthStore()
 const canBackup = computed(() => authStore.hasPermission('netops.config.backup'))
 const canManage = computed(() => authStore.hasPermission('netops.config.manage'))
 const retention = reactive({ visible: false, loading: false, saving: false, max_days: 90, max_per_device: 30 })
+const scheduleDialog = reactive({
+  visible: false,
+  loading: false,
+  saving: false,
+  enabled: true,
+  cron: '0 2 * * *',
+  upcoming: [],
+  devices: [],
+  deviceCount: 0,
+})
 
 const activeTab = ref('overview')
 const loading = ref(false)
@@ -676,6 +726,54 @@ async function removeSnapshot(row) {
 async function openRun(row) {
   currentRun.value = await getBackupRun(row.id)
   runVisible.value = true
+}
+
+async function loadSchedulePreview() {
+  try {
+    const data = await getConfigSchedulePreview({ n: 10 })
+    scheduleDialog.upcoming = data?.upcoming || []
+    scheduleDialog.devices = data?.devices || []
+    scheduleDialog.deviceCount = data?.device_count || 0
+  } catch (error) {
+    ElMessage.error(retentionError(error, '加载调度预览失败'))
+  }
+}
+
+async function openSchedule() {
+  scheduleDialog.visible = true
+  scheduleDialog.loading = true
+  try {
+    const data = await getConfigSchedule()
+    scheduleDialog.enabled = data?.enabled !== false
+    scheduleDialog.cron = data?.cron || '0 2 * * *'
+    await loadSchedulePreview()
+  } catch (error) {
+    ElMessage.error(retentionError(error, '加载备份调度失败'))
+  } finally {
+    scheduleDialog.loading = false
+  }
+}
+
+async function saveSchedule() {
+  if (!String(scheduleDialog.cron || '').trim()) {
+    ElMessage.warning('cron 表达式不能为空')
+    return
+  }
+  scheduleDialog.saving = true
+  try {
+    const data = await updateConfigSchedule({
+      enabled: scheduleDialog.enabled,
+      cron: String(scheduleDialog.cron).trim(),
+    })
+    scheduleDialog.enabled = data?.enabled !== false
+    scheduleDialog.cron = data?.cron || scheduleDialog.cron
+    ElMessage.success('备份调度已保存')
+    await loadSchedulePreview()
+  } catch (error) {
+    ElMessage.error(retentionError(error, '保存备份调度失败'))
+  } finally {
+    scheduleDialog.saving = false
+  }
 }
 
 function retentionError(error, fallback) {

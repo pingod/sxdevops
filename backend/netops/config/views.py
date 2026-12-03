@@ -13,7 +13,7 @@ from netops.core.audit import mirror_event
 from netops.core.db import engine_connection
 from netops.core.views import NetopsAPIView, NetopsServiceViewSet, translate_engine_exception
 
-from . import backup_stats, coverage, retention_ops, service
+from . import backup_stats, coverage, retention_ops, schedule_ops, service
 from .runner import cancel_backup_run, enqueue_backup_run, new_run_id
 
 POLICY_FIELDS = (
@@ -415,6 +415,54 @@ class ConfigRetentionView(NetopsAPIView):
             resource_type='config_retention',
             metadata=payload,
         )
+        return Response(payload)
+
+
+class ConfigScheduleView(NetopsAPIView):
+    """配置备份全局调度策略：启停、cron 与默认策略同步。"""
+
+    required_permissions = ('netops.config.view',)
+    netops_module = 'config'
+
+    def get(self, request):
+        try:
+            payload = schedule_ops.get_schedule()
+        except Exception as exc:  # noqa: BLE001 - 统一映射为 DRF 异常
+            raise translate_engine_exception(exc) from exc
+        return Response(payload)
+
+    def put(self, request):
+        from rbac.services import user_has_permissions
+
+        if not user_has_permissions(request.user, ['netops.config.manage']):
+            raise PermissionDenied('没有管理备份调度策略的权限。')
+        data = request.data if isinstance(request.data, dict) else {}
+        try:
+            payload = schedule_ops.update_schedule(data)
+        except Exception as exc:  # noqa: BLE001 - 统一映射为 DRF 异常
+            raise translate_engine_exception(exc) from exc
+        mirror_event(
+            request,
+            action='netops.config.schedule.update',
+            title='更新配置备份调度策略',
+            summary=('启用' if payload.get('enabled') else '停用') + f" / {payload.get('cron')}",
+            resource_type='config_schedule',
+            metadata=payload,
+        )
+        return Response(payload)
+
+
+class ConfigSchedulePreviewView(NetopsAPIView):
+    """按当前调度策略预览未来执行时间与候选设备。"""
+
+    required_permissions = ('netops.config.view',)
+    netops_module = 'config'
+
+    def get(self, request):
+        try:
+            payload = schedule_ops.get_preview(request.query_params.get('n'))
+        except Exception as exc:  # noqa: BLE001 - 统一映射为 DRF 异常
+            raise translate_engine_exception(exc) from exc
         return Response(payload)
 
 
