@@ -23,6 +23,7 @@ from . import (
     replay,
     risk,
     services,
+    session_summary_ops,
     tacacs,
     terminal,
     transfers,
@@ -75,6 +76,7 @@ class PamSessionViewSet(NetopsServiceViewSet):
         'files': 'netops.pam.view',
         'transfers': 'netops.pam.view',
         'command_risk': 'netops.pam.view',
+        'summary': 'netops.pam.view',
         'file_download': 'netops.pam.operate',
         'file_upload': 'netops.pam.operate',
         'file_upload_init': 'netops.pam.operate',
@@ -144,6 +146,16 @@ class PamSessionViewSet(NetopsServiceViewSet):
     @action(detail=True, methods=['get'])
     def commands(self, request, pk=None):
         return Response(_run(services.list_session_commands, pk))
+
+    @action(detail=True, methods=['get'])
+    def summary(self, request, pk=None):
+        """确定性的会话操作摘要：命令计数、配置变更、高风险与阻断统计。"""
+        with engine_connection() as conn:
+            payload = _run(
+                session_summary_ops.get_summary, conn, pk,
+                tenant_id=str(self.netops_user().get('tenant_id') or ''),
+            )
+        return Response(payload)
 
     @action(detail=True, methods=['get'], url_path='command-risk')
     def command_risk(self, request, pk=None):

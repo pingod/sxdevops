@@ -973,6 +973,7 @@ export const saveTicketSlaNotificationSettings = (data) => request.post('/netops
 export const listPamSessions = (params = {}) => request.get('/netops/pam/sessions/', { params })
 export const getPamSession = (id) => request.get(`/netops/pam/sessions/${id}/`)
 export const getPamSessionCommands = (id) => request.get(`/netops/pam/sessions/${id}/commands/`)
+export const getPamSessionSummary = (id) => request.get(`/netops/pam/sessions/${id}/summary/`)
 export const getPamSessionRecording = (id) => request.get(`/netops/pam/sessions/${id}/recording/`, { responseType: 'blob' })
 export const getPamSessionReplay = (id) => request.get(`/netops/pam/sessions/${id}/replay/`)
 export const listPamSessionInterventions = (id) => request.get(`/netops/pam/sessions/${id}/interventions/`)

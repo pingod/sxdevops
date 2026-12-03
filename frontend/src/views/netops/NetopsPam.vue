@@ -411,6 +411,29 @@
           </el-timeline>
           <el-empty v-else description="暂无干预记录" :image-size="60" />
 
+          <div class="netops-drawer-section-title">
+            <span>操作摘要</span>
+            <span class="netops-device-sub">由命令流水确定性聚合，不调用外部模型</span>
+          </div>
+          <template v-if="detail.summary">
+            <div class="pam-risk-summary">
+              <el-tag size="small" type="info">命令 {{ detail.summary.command_count }}</el-tag>
+              <el-tag size="small">配置变更 {{ detail.summary.configuration_command_count }}</el-tag>
+              <el-tag size="small" type="danger">高风险 {{ detail.summary.high_risk_count }}</el-tag>
+              <el-tag size="small" type="warning">阻断 {{ detail.summary.blocked_count }}</el-tag>
+              <el-tag size="small" :type="detail.summary.final_verification === 'PASS' ? 'success' : 'warning'">
+                核验 {{ detail.summary.final_verification }}
+              </el-tag>
+              <span class="netops-device-sub">生成于 {{ formatTime(detail.summary.generated_at) }}</span>
+            </div>
+            <el-table v-if="summaryActions.length" :data="summaryActions" size="small" stripe max-height="220">
+              <el-table-column prop="action" label="动作" min-width="180" />
+              <el-table-column prop="count" label="命令数" width="100" />
+            </el-table>
+            <el-empty v-else description="暂无按动作统计" :image-size="50" />
+          </template>
+          <el-empty v-else description="暂无操作摘要" :image-size="60" />
+
           <div class="netops-drawer-section-title">命令流水</div>
           <el-timeline v-if="detail.commands.length">
             <el-timeline-item
@@ -841,6 +864,7 @@ import {
   getPamSessionCommandRisk,
   getPamSessionCommands,
   getPamSessionRecording,
+  getPamSessionSummary,
   intervenePamSession,
   killPamSession,
   listPamAccessRequests,
@@ -905,7 +929,10 @@ function emptyJitForm() {
   }
 }
 
-const detail = reactive({ visible: false, loading: false, session: null, commands: [], interventions: [], risk: null })
+const detail = reactive({ visible: false, loading: false, session: null, commands: [], interventions: [], risk: null, summary: null })
+const summaryActions = computed(() => Object.entries(detail.summary?.commands_by_action || {})
+  .map(([action, count]) => ({ action, count }))
+  .sort((left, right) => right.count - left.count))
 const riskyCommands = computed(() => (detail.risk?.commands || []).filter(
   (item) => item.level === 'high' || item.level === 'critical',
 ))
@@ -1286,17 +1313,20 @@ async function openSession(row) {
   detail.commands = []
   detail.interventions = []
   detail.risk = null
+  detail.summary = null
   try {
-    const [session, commandData, interventionData, riskData] = await Promise.all([
+    const [session, commandData, interventionData, riskData, summaryData] = await Promise.all([
       getPamSession(row.id),
       getPamSessionCommands(row.id),
       listPamSessionInterventions(row.id),
       getPamSessionCommandRisk(row.id),
+      getPamSessionSummary(row.id).catch(() => null),
     ])
     detail.session = session || null
     detail.commands = commandData?.commands || []
     detail.interventions = interventionData?.items || []
     detail.risk = riskData || null
+    detail.summary = summaryData || null
   } catch (error) {
     ElMessage.error(errorMessage(error, '加载会话详情失败'))
   } finally {
