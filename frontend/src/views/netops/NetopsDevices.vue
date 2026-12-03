@@ -429,6 +429,12 @@
 
     <NetopsHardwareSensorsDialog v-model="hardwareVisible" :device="hardwareDevice" />
 
+    <NetopsDeviceDiagnosticDialog
+      v-model="diagnosticVisible"
+      :device="diagnosticDevice"
+      :can-manage="canManage"
+    />
+
     <NetopsDevicePanoramaDialog v-model="panoramaVisible" :device="panoramaDevice" />
 
     <el-dialog v-model="stackImportVisible" title="导入堆叠成员" width="860px" destroy-on-close>
@@ -523,6 +529,7 @@
             <el-button link type="primary" size="small" @click="openOperationalData(detail)">运营数据</el-button>
             <el-button v-if="canManage" link type="primary" size="small" @click="openParsedCommand(detail)">自定义查询</el-button>
             <el-button v-if="canManage" link type="primary" size="small" @click="openOnboard(detail)">入网</el-button>
+            <el-button link type="primary" size="small" @click="openDeviceDiagnostic(detail)">只读诊断</el-button>
             <el-button link type="primary" size="small" @click="openHardwareSensors(detail)">硬件传感器</el-button>
             <el-button v-if="canViewPanorama" link type="primary" size="small" @click="openPanorama(detail)">全息视图</el-button>
           </div>
@@ -668,6 +675,7 @@ import NetopsOperationalDataDialog from '@/components/netops/NetopsOperationalDa
 import NetopsParsedCommandDialog from '@/components/netops/NetopsParsedCommandDialog.vue'
 import NetopsDeviceOnboardDialog from '@/components/netops/NetopsDeviceOnboardDialog.vue'
 import NetopsHardwareSensorsDialog from '@/components/netops/NetopsHardwareSensorsDialog.vue'
+import NetopsDeviceDiagnosticDialog from '@/components/netops/NetopsDeviceDiagnosticDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
@@ -758,6 +766,9 @@ const onboardTarget = ref({})
 
 const hardwareVisible = ref(false)
 const hardwareDevice = ref({})
+
+const diagnosticVisible = ref(false)
+const diagnosticDevice = ref({})
 
 const panoramaVisible = ref(false)
 const panoramaDevice = ref({})
@@ -1312,6 +1323,12 @@ async function openSnmpDiagnostics(row) {
   snmpDiagResult.value = null
   snmpDiagVisible.value = true
   await runSnmpDiagnostics()
+}
+
+function openDeviceDiagnostic(row) {
+  if (!row?.id) return
+  diagnosticDevice.value = row
+  diagnosticVisible.value = true
 }
 
 async function openLibrenmsProbe(row) {

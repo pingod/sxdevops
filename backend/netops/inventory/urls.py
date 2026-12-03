@@ -11,6 +11,12 @@ from .asset_views import (
     ServerAssetOptionsView,
     ServerAssetVerifyView,
 )
+from .diagnostic_views import (
+    DiagnosticOptionsView,
+    DiagnosticPasteView,
+    DiagnosticPlanView,
+    DiagnosticRunView,
+)
 from .views import (
     CredentialViewSet,
     DeviceViewSet,
@@ -73,6 +79,26 @@ urlpatterns = [
         'assets/servers/<str:asset_id>/',
         ServerAssetDetailView.as_view(),
         name='netops-server-asset-detail',
+    ),
+    path(
+        'devices/diagnostic-options/',
+        DiagnosticOptionsView.as_view(),
+        name='netops-device-diagnostic-options',
+    ),
+    path(
+        'devices/<str:device_id>/diagnostic-plan/',
+        DiagnosticPlanView.as_view(),
+        name='netops-device-diagnostic-plan',
+    ),
+    path(
+        'devices/<str:device_id>/diagnostic-run/',
+        DiagnosticRunView.as_view(),
+        name='netops-device-diagnostic-run',
+    ),
+    path(
+        'devices/<str:device_id>/diagnostic-paste/',
+        DiagnosticPasteView.as_view(),
+        name='netops-device-diagnostic-paste',
     ),
     *router.urls,
 ]
