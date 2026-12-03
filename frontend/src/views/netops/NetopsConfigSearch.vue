@@ -87,6 +87,7 @@
           搜索
         </el-button>
         <el-button :disabled="!queryText" @click="openSaveDialog">保存条件</el-button>
+        <el-button v-if="canManage" :disabled="!queryText.trim()" @click="openRuleDialog">生成规则</el-button>
         <el-dropdown trigger="click" :disabled="!queryText.trim()" @command="handleExport">
           <el-button :disabled="!queryText.trim()" :loading="exporting">
             导出结果
@@ -390,6 +391,59 @@
         <el-button type="primary" :loading="saveLoading" :disabled="!saveForm.name" @click="saveSearch">保存</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="ruleVisible" title="从搜索生成合规规则" width="560px">
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        :title="ruleForm.search_type === 'REGEX' ? '匹配内容按正则写入合规规则' : '匹配内容会转义为字面量后写入合规规则'"
+        style="margin-bottom: 12px"
+      />
+      <el-form label-width="96px">
+        <el-form-item label="查询">
+          <el-input :model-value="ruleForm.query" disabled />
+        </el-form-item>
+        <el-form-item label="规则名称">
+          <el-input v-model="ruleForm.name" maxlength="160" placeholder="例如：禁止明文口令" />
+        </el-form-item>
+        <el-form-item label="规则类型">
+          <el-select v-model="ruleForm.rule_type" style="width: 100%">
+            <el-option label="要求存在（命中次数达标）" value="require" />
+            <el-option label="禁止出现（命中次数超限即不合规）" value="forbid" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="级别">
+          <el-select v-model="ruleForm.severity" style="width: 100%">
+            <el-option label="严重" value="critical" />
+            <el-option label="高" value="high" />
+            <el-option label="中" value="medium" />
+            <el-option label="低" value="low" />
+            <el-option label="提示" value="info" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="最少次数">
+          <el-input-number v-model="ruleForm.minimum_count" :min="1" :max="1000" controls-position="right" />
+        </el-form-item>
+        <el-form-item label="说明">
+          <el-input v-model="ruleForm.description" maxlength="2000" type="textarea" :rows="2" />
+        </el-form-item>
+        <el-form-item label="整改建议">
+          <el-input v-model="ruleForm.remediation" maxlength="2000" type="textarea" :rows="2" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="ruleVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="ruleSaving"
+          :disabled="!ruleForm.name.trim()"
+          @click="saveComplianceRule"
+        >
+          生成规则
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -399,6 +453,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowDown, Collection, Refresh, RefreshRight, Search } from '@element-plus/icons-vue'
 import {
   clearRecentConfigSearches,
+  createComplianceRuleFromSearch,
   createSavedConfigSearch,
   deleteSavedConfigSearch,
   exportConfigSearch,
@@ -431,6 +486,22 @@ const searchResult = ref({})
 const indexStatus = ref({})
 const rebuilding = ref(false)
 const exporting = ref(false)
+const ruleVisible = ref(false)
+const ruleSaving = ref(false)
+const ruleForm = ref(emptyRuleForm())
+
+function emptyRuleForm() {
+  return {
+    query: '',
+    search_type: 'AUTO',
+    name: '',
+    rule_type: 'require',
+    severity: 'medium',
+    minimum_count: 1,
+    description: '',
+    remediation: '',
+  }
+}
 const indexJobsVisible = ref(false)
 const indexJobsLoading = ref(false)
 const indexJobs = ref([])
@@ -510,6 +581,45 @@ function searchPayload() {
     include_sensitive: includeSensitive.value,
     sensitive_confirmed: includeSensitive.value,
     sensitive_reason: includeSensitive.value ? sensitiveReason.value.trim() : '',
+  }
+}
+
+function openRuleDialog() {
+  const query = queryText.value.trim()
+  if (!query) {
+    ElMessage.warning('请先输入查询条件')
+    return
+  }
+  ruleForm.value = {
+    ...emptyRuleForm(),
+    query,
+    search_type: searchType.value,
+    name: query.slice(0, 60),
+  }
+  ruleVisible.value = true
+}
+
+async function saveComplianceRule() {
+  if (ruleSaving.value) return
+  ruleSaving.value = true
+  try {
+    const payload = {
+      query: ruleForm.value.query,
+      search_type: ruleForm.value.search_type,
+      name: ruleForm.value.name.trim(),
+      rule_type: ruleForm.value.rule_type,
+      severity: ruleForm.value.severity,
+      minimum_count: ruleForm.value.minimum_count,
+      description: ruleForm.value.description,
+      remediation: ruleForm.value.remediation,
+    }
+    await createComplianceRuleFromSearch(payload)
+    ElMessage.success('合规规则已生成，可在配置 Diff 的「规则管理」中查看')
+    ruleVisible.value = false
+  } catch {
+    // 请求拦截器已统一提示错误原因。
+  } finally {
+    ruleSaving.value = false
   }
 }
 

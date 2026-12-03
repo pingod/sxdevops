@@ -16,6 +16,7 @@ MAX_DESCRIPTION = 2000
 MAX_PATTERN = 2000
 MAX_REMEDIATION = 2000
 MAX_MINIMUM_COUNT = 1000
+MAX_QUERY = 512
 RULE_TYPES = ('require', 'forbid')
 SEVERITIES = ('critical', 'high', 'medium', 'low', 'info')
 
@@ -196,6 +197,44 @@ def save_rule(conn, payload, user, rule_id=None, actor=''):
     )
     conn.commit()
     return {'id': new_id, 'success': True, 'created': True}
+
+
+def create_from_search(conn, payload, user):
+    """把一次配置搜索条件固化成合规规则。
+
+    ``REGEX`` 查询保留用户写的正则；其余搜索类型按字面量转义，
+    避免 ``.``、``*`` 等字符在合规检查时被当成正则元字符。
+    """
+    from . import search_service
+
+    payload = payload if isinstance(payload, dict) else {}
+    query = str(payload.get('query') or '').strip()
+    if not query:
+        raise ValueError('查询条件不能为空。')
+    if len(query) > MAX_QUERY:
+        raise ValueError(f'查询条件不能超过 {MAX_QUERY} 字符。')
+    search_type, _scope = search_service.validate_options(
+        payload.get('search_type') or 'AUTO', 'LATEST_VALID_RUNNING',
+    )
+    pattern = query if search_type == 'REGEX' else re.escape(query)
+    result = save_rule(
+        conn,
+        {
+            'name': payload.get('name'),
+            'description': payload.get('description'),
+            'pattern': pattern,
+            'rule_type': payload.get('rule_type'),
+            'severity': payload.get('severity') or 'medium',
+            'minimum_count': payload.get('minimum_count'),
+            'scope': payload.get('scope') or {},
+            'remediation': payload.get('remediation'),
+            'enabled': payload.get('enabled', True),
+        },
+        user,
+    )
+    result['rule_type'] = _text(payload.get('rule_type') or 'require', 16)
+    result['pattern'] = pattern
+    return result
 
 
 def delete_rule(conn, rule_id):

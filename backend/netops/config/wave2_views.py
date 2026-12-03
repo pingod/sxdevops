@@ -1189,6 +1189,7 @@ class ConfigSearchViewSet(NetopsServiceViewSet):
         'device_matches': 'netops.config.view',
         'associations': 'netops.config.view',
         'export': 'netops.config.view',
+        'compliance_rule_from_search': 'netops.config.manage',
         'recent': 'netops.config.view',
         'saved': 'netops.config.view',
         'saved_item': 'netops.config.view',
@@ -1262,6 +1263,43 @@ class ConfigSearchViewSet(NetopsServiceViewSet):
             f'attachment; filename="{result["filename"]}"'
         )
         return response
+
+    @action(
+        detail=False, methods=['post'], url_path='compliance-rules',
+    )
+    def compliance_rule_from_search(self, request):
+        payload = request.data if isinstance(request.data, dict) else {}
+        try:
+            with engine_connection() as conn:
+                result = _run(
+                    compliance_rule_ops.create_from_search,
+                    conn, payload, request.user,
+                )
+        except Exception:
+            mirror_failure(
+                request,
+                action='netops.config.search.compliance_rule',
+                title='从配置搜索生成合规规则',
+                error='合规规则生成失败，请检查查询条件与规则参数。',
+                resource_type='netops.config.compliance_rule',
+                resource_id='',
+            )
+            raise
+        mirror_event(
+            request,
+            action='netops.config.search.compliance_rule',
+            title=f"从配置搜索生成合规规则 {payload.get('name', '')}",
+            summary=f"{payload.get('rule_type', '')} · {payload.get('severity', '')}",
+            resource_type='netops.config.compliance_rule',
+            resource_id=result.get('id'),
+            resource_name=str(payload.get('name') or ''),
+            metadata={
+                'rule_type': payload.get('rule_type'),
+                'severity': payload.get('severity'),
+                'search_type': payload.get('search_type') or 'AUTO',
+            },
+        )
+        return Response(result, status=status.HTTP_201_CREATED)
 
     @action(detail=False, methods=['get'])
     def associations(self, request):
