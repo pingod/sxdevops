@@ -10,6 +10,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from . import push_service, template_service
+
 MAX_ID = 128
 
 
@@ -31,7 +33,6 @@ def _object(value, field: str) -> dict[str, Any]:
 
 def create_draft(conn, payload, user, actor=''):
     """按模板与参数生成任务草稿；渲染失败不写库。"""
-    from . import template_service
 
     payload = payload if isinstance(payload, dict) else {}
     template_id = _text(payload.get('template_id') or payload.get('id'))
@@ -281,3 +282,25 @@ def delete_draft(conn, draft_id, actor=''):
     conn.execute('DELETE FROM config_template_task_drafts WHERE id = ?', (draft_id,))
     conn.commit()
     return {'id': draft_id, 'deleted': True, 'status': status_value}
+
+
+def push_draft(conn, draft_id, payload, actor=''):
+    """按草稿固化的参数下发：模板版本必须仍是草稿生成时的版本。"""
+    draft = get_draft(conn, draft_id)
+    template_id = draft.get('template_id') or ''
+    template = template_service.get_template(conn, template_id)
+    draft_version = str(draft.get('template_version') or '')
+    current_version = str(template.get('current_version') or '')
+    if draft_version != current_version:
+        raise ValueError('模板已更新到新版本，请重新生成任务草稿后再下发。')
+
+    data = payload if isinstance(payload, dict) else {}
+    request_data = dict(data)
+    request_data['parameters'] = dict(draft.get('parameters') or {})
+    result = push_service.push_template(conn, template_id, request_data, actor=actor)
+    return {
+        'draft_id': draft.get('id') or '',
+        'template_id': template_id,
+        'template_version': draft_version,
+        **result,
+    }

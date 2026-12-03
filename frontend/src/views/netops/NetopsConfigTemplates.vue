@@ -984,7 +984,68 @@
         </template>
       </div>
       <template #footer>
+        <el-button v-if="canCreateTask && draftDetail?.status === 'draft'" type="primary" @click="openDraftPush">按草稿下发</el-button>
         <el-button @click="draftDetailVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="draftPushVisible" title="按任务草稿下发" width="720px" destroy-on-close>
+      <el-form label-width="100px">
+        <el-form-item label="模板">
+          <span>{{ draftDetail?.template_name || draftDetail?.template_id }} · v{{ draftDetail?.template_version }}</span>
+        </el-form-item>
+        <el-form-item label="目标设备" required>
+          <el-select
+            v-model="draftPushForm.device_ids"
+            multiple
+            filterable
+            remote
+            reserve-keyword
+            :remote-method="searchDraftPushDevices"
+            :loading="draftPushDeviceLoading"
+            placeholder="搜索主机名并选择设备"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="device in draftPushDevices"
+              :key="device.id"
+              :label="`${device.hostname || device.id} ${device.ip_address || ''}`"
+              :value="device.id"
+            />
+          </el-select>
+          <div class="netops-form-hint">
+            单次最多 20 台；使用草稿保存的参数重新渲染后下发，模板版本必须与草稿一致。
+          </div>
+        </el-form-item>
+        <el-form-item label="保存配置">
+          <el-switch v-model="draftPushForm.save" />
+        </el-form-item>
+        <el-form-item label="备份与回滚">
+          <el-switch v-model="draftPushForm.backup" />
+          <el-switch v-model="draftPushForm.rollback" style="margin-left: 12px" />
+          <span class="netops-muted" style="margin-left: 8px">左侧备份快照，右侧下发失败时回滚</span>
+        </el-form-item>
+      </el-form>
+      <el-alert
+        v-if="draftPushResult"
+        :type="draftPushResult.failed ? 'warning' : 'success'"
+        :closable="false"
+        show-icon
+        :title="`下发完成：成功 ${draftPushResult.succeeded || 0} 台，失败 ${draftPushResult.failed || 0} 台`"
+      />
+      <el-table v-if="draftPushResult" :data="draftPushResult.items || []" size="small" stripe style="margin-top: 10px">
+        <el-table-column label="设备" min-width="160">
+          <template #default="{ row }">{{ row.hostname || row.device_id }}</template>
+        </el-table-column>
+        <el-table-column prop="status" label="状态" width="100" />
+        <el-table-column label="保存" width="80">
+          <template #default="{ row }">{{ row.saved ? '是' : '否' }}</template>
+        </el-table-column>
+        <el-table-column prop="error" label="错误" min-width="180" show-overflow-tooltip />
+      </el-table>
+      <template #footer>
+        <el-button @click="draftPushVisible = false">关闭</el-button>
+        <el-button type="primary" :loading="draftPushSaving" :disabled="Boolean(draftPushResult)" @click="submitDraftPush">确认下发</el-button>
       </template>
     </el-dialog>
   </div>
@@ -1012,6 +1073,7 @@ import {
   deleteConfigTemplateTaskDraft,
   getConfigTemplateTaskDraft,
   listConfigTemplateTaskDrafts,
+  pushConfigTemplateTaskDraft,
   getConfigTemplate,
   getConfigTemplateStatistics,
   listConfigTemplates,
@@ -1079,6 +1141,17 @@ const draftStatus = ref('')
 const draftDetailVisible = ref(false)
 const draftDetailLoading = ref(false)
 const draftDetail = ref(null)
+const draftPushVisible = ref(false)
+const draftPushSaving = ref(false)
+const draftPushDeviceLoading = ref(false)
+const draftPushDevices = ref([])
+const draftPushResult = ref(null)
+const draftPushForm = ref({
+  device_ids: [],
+  save: true,
+  backup: true,
+  rollback: false,
+})
 const renderProfiles = ref([])
 const renderProfileId = ref('')
 const renderStatistics = ref(null)
@@ -1952,6 +2025,69 @@ async function removeDraft(row) {
     await loadDrafts()
   } catch {
     // 请求拦截器已统一提示错误原因。
+  }
+}
+
+async function openDraftPush() {
+  draftPushResult.value = null
+  draftPushForm.value = { device_ids: [], save: true, backup: true, rollback: false }
+  draftPushDevices.value = []
+  draftPushVisible.value = true
+  await searchDraftPushDevices('')
+}
+
+async function searchDraftPushDevices(keyword = '') {
+  draftPushDeviceLoading.value = true
+  try {
+    const data = await listDevices({ search: keyword, page_size: 50 })
+    draftPushDevices.value = data?.items || []
+  } catch {
+    // 请求拦截器已统一提示错误原因。
+  } finally {
+    draftPushDeviceLoading.value = false
+  }
+}
+
+async function submitDraftPush() {
+  if (!draftDetail.value) return
+  const deviceIds = draftPushForm.value.device_ids || []
+  if (!deviceIds.length) {
+    ElMessage.warning('请选择目标设备')
+    return
+  }
+  if (deviceIds.length > 20) {
+    ElMessage.warning('单次最多下发 20 台设备')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `将按草稿参数向 ${deviceIds.length} 台设备下发配置${draftPushForm.value.save ? '并保存' : ''}，确认继续？`,
+      '按草稿下发',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  draftPushSaving.value = true
+  try {
+    draftPushResult.value = await pushConfigTemplateTaskDraft(draftDetail.value.id, {
+      device_ids: deviceIds,
+      save: draftPushForm.value.save,
+      backup: draftPushForm.value.backup,
+      rollback: draftPushForm.value.rollback,
+      confirm: true,
+    })
+    const failed = draftPushResult.value?.failed || 0
+    if (failed) {
+      ElMessage.warning(`下发完成，${failed} 台失败`)
+    } else {
+      ElMessage.success('下发完成')
+    }
+    await loadDrafts()
+  } catch {
+    // 请求拦截器已统一提示错误原因。
+  } finally {
+    draftPushSaving.value = false
   }
 }
 

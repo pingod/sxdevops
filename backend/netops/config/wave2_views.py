@@ -699,6 +699,7 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
         'template_statistics': 'netops.config.view',
         'task_draft': 'netops.job.view',
         'task_draft_detail': 'netops.job.view',
+        'task_draft_push': 'netops.job.manage',
         'template_tests': 'netops.config.view',
         'add_template_test': 'netops.config.manage',
         'run_template_test': 'netops.config.manage',
@@ -1284,6 +1285,45 @@ class ConfigTemplateViewSet(NetopsServiceViewSet):
             title='删除配置模板任务草稿',
             resource_type='netops.config.task_draft',
             resource_id=str(draft_id or ''),
+        )
+        return Response(result)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'task-drafts/(?P<draft_id>[^/.]+)/push',
+    )
+    def task_draft_push(self, request, draft_id=None):
+        payload = request.data if isinstance(request.data, dict) else {}
+        try:
+            with engine_connection() as conn:
+                result = _run(
+                    template_draft_ops.push_draft,
+                    conn, draft_id, payload, actor=request.user.username,
+                )
+        except Exception:
+            mirror_failure(
+                request,
+                action='netops.config.template.task_draft.push',
+                title='按任务草稿下发配置',
+                error='按草稿下发失败，请检查模板版本、设备与确认参数。',
+                resource_type='netops.config.task_draft',
+                resource_id=str(draft_id or ''),
+            )
+            raise
+        mirror_event(
+            request,
+            action='netops.config.template.task_draft.push',
+            title='按任务草稿下发配置',
+            summary=f"成功 {result.get('succeeded') or 0} / 失败 {result.get('failed') or 0}",
+            resource_type='netops.config.task_draft',
+            resource_id=str(draft_id or ''),
+            resource_name=str(result.get('template_id') or ''),
+            metadata={
+                'devices': len(result.get('items') or []),
+                'succeeded': result.get('succeeded') or 0,
+                'failed': result.get('failed') or 0,
+                'saved': bool(payload.get('save')),
+            },
         )
         return Response(result)
 

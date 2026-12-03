@@ -192,6 +192,7 @@ export const createConfigTemplateTaskDraft = (data) => request.post('/netops/con
 export const listConfigTemplateTaskDrafts = (params = {}) => request.get('/netops/config-templates/task-drafts/', { params })
 export const getConfigTemplateTaskDraft = (id) => request.get(`/netops/config-templates/task-drafts/${id}/`)
 export const deleteConfigTemplateTaskDraft = (id) => request.delete(`/netops/config-templates/task-drafts/${id}/`)
+export const pushConfigTemplateTaskDraft = (id, data) => request.post(`/netops/config-templates/task-drafts/${id}/push/`, data)
 export const listConfigTemplateParameterProfiles = (id) => request.get(`/netops/config-templates/${id}/parameter-profiles/`)
 export const saveConfigTemplateParameterProfile = (id, data) => request.post(`/netops/config-templates/${id}/parameter-profiles/`, data)
 export const updateConfigTemplateParameterProfile = (id, profileId, data) => request.put(`/netops/config-templates/${id}/parameter-profiles/${profileId}/`, data)
