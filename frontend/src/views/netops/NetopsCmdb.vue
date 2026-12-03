@@ -899,6 +899,21 @@
           <el-table-column prop="start_u" label="起始 U" width="90" />
           <el-table-column prop="height_u" label="高度" width="80" />
           <el-table-column prop="position" label="安装面" width="100" />
+          <el-table-column label="视觉资产" width="150">
+            <template #default="{ row }">
+              <el-button
+                v-if="row.resolved_asset_key"
+                link
+                type="primary"
+                size="small"
+                @click="openRackAssets(); resolveRackAsset(row)"
+              >
+                {{ rackAssetFidelityLabels[row.asset_resolution_level] || row.asset_resolution_level }}
+                <span class="rack-asset-inline">{{ row.asset_available ? '可渲染' : '程序化' }}</span>
+              </el-button>
+              <span v-else>-</span>
+            </template>
+          </el-table-column>
           <el-table-column label="端口" width="90">
             <template #default="{ row }">
               <el-button link type="primary" size="small" @click="openPorts(row)">档案</el-button>
@@ -922,6 +937,7 @@
           <span class="netops-device-sub">拖动机柜内设备到另一机柜的 U 位即可加入迁移批次；同机柜内调整请用布局视图</span>
           <div class="netops-drawer-toolbar-spacer" />
           <el-checkbox v-model="rackHall.perspective">透视</el-checkbox>
+          <el-button size="small" @click="openRackAssets">资产目录</el-button>
           <el-button size="small" @click="loadRackHall">刷新</el-button>
         </div>
         <el-alert
@@ -980,11 +996,16 @@
                 :class="{ 'rack-hall-device--draggable': canManage, 'rack-hall-device--rear': dev.position === 'rear' }"
                 :draggable="canManage"
                 :style="hallDeviceStyle(rack, dev)"
-                :title="`${dev.name} · U${dev.start_u} · ${dev.height_u}U`"
+                :title="`${dev.name} · U${dev.start_u} · ${dev.height_u}U${assetBadge(dev) ? ` · ${assetBadge(dev)}` : ''}`"
                 @dragstart="onHallDragStart(dev, rack)"
                 @dragend="onHallDragEnd"
               >
                 <span>{{ dev.name }}</span>
+                <i
+                  v-if="dev.resolved_asset_key"
+                  class="rack-hall-asset-dot"
+                  :class="{ 'rack-hall-asset-dot--ready': dev.asset_available }"
+                />
               </div>
             </div>
           </div>
@@ -1018,6 +1039,69 @@
         </el-table>
       </div>
     </el-drawer>
+
+    <el-dialog v-model="rackAsset.visible" title="机架视觉资产目录" width="1080px">
+      <div class="netops-drawer-toolbar">
+        <el-input v-model="rackAsset.filters.vendor" clearable placeholder="厂商（如 h3c）" style="width: 180px" />
+        <el-input v-model="rackAsset.filters.device_type" clearable placeholder="设备类型（如 switch）" style="width: 200px" />
+        <el-select v-model="rackAsset.filters.status" clearable placeholder="发布状态" style="width: 140px">
+          <el-option label="草稿" value="draft" />
+          <el-option label="待审" value="review" />
+          <el-option label="已发布" value="approved" />
+          <el-option label="已弃用" value="deprecated" />
+        </el-select>
+        <el-button type="primary" size="small" @click="loadRackAssets">查询</el-button>
+        <div class="netops-drawer-toolbar-spacer" />
+        <el-input v-model="rackAsset.resolveModel" clearable placeholder="按型号试算，如 S6800-54QF" style="width: 240px" />
+        <el-button size="small" :loading="rackAsset.resolveLoading" @click="resolveRackAsset()">试算</el-button>
+      </div>
+      <div v-if="rackAsset.summary" class="rack-asset-summary">
+        <span>共 {{ rackAsset.summary.total }} 个资产</span>
+        <span>可渲染 {{ rackAsset.summary.available }}</span>
+        <span>厂商 {{ (rackAsset.summary.vendors || []).join(' / ') || '-' }}</span>
+        <span>类型 {{ (rackAsset.summary.device_types || []).join(' / ') || '-' }}</span>
+      </div>
+      <el-alert
+        v-if="rackAsset.resolve"
+        type="info"
+        :closable="true"
+        show-icon
+        style="margin-bottom: 12px"
+        :title="`${rackAsset.resolve.asset_key} · ${rackAsset.resolve.fidelity_label || rackAsset.resolve.fidelity} · ${rackAsset.resolve.available ? '可渲染 GLB' : '程序化回退'}`"
+        @close="rackAsset.resolve = null"
+      >
+        <div>请求：{{ [rackAsset.resolve.request?.vendor, rackAsset.resolve.request?.model, rackAsset.resolve.request?.device_type].filter(Boolean).join(' / ') || '-' }}</div>
+        <div>系列 {{ rackAsset.resolve.family || '-' }} · 渲染策略 {{ rackAsset.resolve.render_strategy || '-' }} · 状态 {{ rackAsset.resolve.status_label || rackAsset.resolve.status || '-' }}</div>
+        <div v-if="rackAsset.resolve.fallback_reason">回退原因：{{ rackAsset.resolve.fallback_reason }}</div>
+        <div>公开路径：{{ rackAsset.resolve.asset_url || '无（尚未发布 GLB）' }}</div>
+      </el-alert>
+      <el-table v-loading="rackAsset.loading" :data="rackAsset.items" size="small" stripe max-height="480">
+        <el-table-column prop="asset_key" label="资产键" min-width="200" />
+        <el-table-column prop="vendor" label="厂商" width="100" />
+        <el-table-column prop="family" label="系列" min-width="150" />
+        <el-table-column prop="device_type" label="类型" width="120" />
+        <el-table-column label="型号" width="100">
+          <template #default="{ row }">{{ row.model_count }}{{ row.models_truncated ? '+' : '' }}</template>
+        </el-table-column>
+        <el-table-column label="高度" width="80">
+          <template #default="{ row }">{{ row.height_u ? `${row.height_u}U` : '-' }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">{{ row.status_label || row.status || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="可渲染" width="90">
+          <template #default="{ row }">
+            <el-tag :type="row.available ? 'success' : 'info'" size="small">{{ row.available ? '是' : '否' }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="" width="90" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="resolveRackAsset({ model: (row.exact_models || [])[0] || row.family, vendor: row.vendor, device_type: row.device_type, height_u: row.height_u, model_key: row.asset_key })">试算</el-button>
+          </template>
+        </el-table-column>
+        <template #empty><el-empty description="没有匹配的视觉资产" :image-size="70" /></template>
+      </el-table>
+    </el-dialog>
 
     <el-dialog v-model="batchDialog.visible" title="批量上架" width="920px">
       <el-alert
@@ -1535,11 +1619,13 @@ import {
   listCmdbSites,
   listCmdbVlans,
   listCmdbVrfs,
-  listTagDefinitions,
   listRackQualityIssues,
+  listRackVisualAssets,
+  listTagDefinitions,
   listVlanBusinessBindings,
   reconcileCmdbVlans,
   resolveRackQualityIssue,
+  resolveRackVisualAsset,
   syncCmdbInterfaces,
   updateCmdbDeviceType,
   updateCmdbInterfaceMonitoringProfile,
@@ -1759,6 +1845,18 @@ const rackHall = reactive({
 })
 const hallDrag = reactive({ deviceId: '', rackId: '' })
 const hallHover = ref('')
+
+const rackAsset = reactive({
+  visible: false,
+  loading: false,
+  filters: { vendor: '', device_type: '', status: '' },
+  items: [],
+  summary: null,
+  resolve: null,
+  resolveLoading: false,
+  resolveModel: '',
+})
+const rackAssetFidelityLabels = { exact: '精确型号', family: '同系列', vendor: '厂商通用', generic: '全局通用' }
 
 const rackRows = computed(() => {
   const total = Number(rackLayout.rack?.total_u) || 0
@@ -2727,6 +2825,51 @@ async function loadRackHall() {
   }
 }
 
+function openRackAssets() {
+  rackAsset.visible = true
+  rackAsset.resolve = null
+  loadRackAssets()
+}
+
+async function loadRackAssets() {
+  rackAsset.loading = true
+  try {
+    const data = await listRackVisualAssets({ ...rackAsset.filters })
+    rackAsset.items = data?.items || []
+    rackAsset.summary = data?.summary || null
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载机架视觉资产目录失败'))
+  } finally {
+    rackAsset.loading = false
+  }
+}
+
+async function resolveRackAsset(device = null) {
+  const params = device
+    ? {
+        vendor: device.vendor || '',
+        model: device.model || '',
+        device_type: device.device_role || device.device_type || 'other',
+        height_u: device.height_u || device.u_height || undefined,
+        model_key: device.model_key || '',
+      }
+    : { model: rackAsset.resolveModel, vendor: rackAsset.filters.vendor }
+  rackAsset.resolveLoading = true
+  try {
+    rackAsset.resolve = await resolveRackVisualAsset(params)
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '试算视觉资产失败'))
+  } finally {
+    rackAsset.resolveLoading = false
+  }
+}
+
+function assetBadge(device) {
+  if (!device?.resolved_asset_key) return ''
+  const level = rackAssetFidelityLabels[device.asset_resolution_level] || device.asset_resolution_level
+  return device.asset_available ? `${level} · 可渲染` : `${level} · 程序化`
+}
+
 function hallUDevices(rack) {
   return (rack.devices || []).filter(
     (device) => (device.mount_kind || 'u_mount') === 'u_mount' && device.start_u,
@@ -3624,6 +3767,34 @@ onMounted(async () => {
 .rack-hall-device span {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.rack-hall-asset-dot {
+  background: var(--el-color-info-light-5);
+  border-radius: 50%;
+  flex: 0 0 5px;
+  height: 5px;
+  margin-left: auto;
+  width: 5px;
+}
+
+.rack-hall-asset-dot--ready {
+  background: var(--el-color-success);
+}
+
+.rack-asset-inline {
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+  margin-left: 4px;
+}
+
+.rack-asset-summary {
+  color: var(--el-text-color-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 12px;
+  gap: 16px;
+  margin-bottom: 10px;
 }
 
 .site-import-hint {

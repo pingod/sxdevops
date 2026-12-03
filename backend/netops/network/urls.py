@@ -24,6 +24,8 @@ from .views import (
     LeaseViewSet,
     OdfViewSet,
     PoolViewSet,
+    RackAssetCatalogView,
+    RackAssetResolveView,
     RackDeviceViewSet,
     RackQualityViewSet,
     RackTypeViewSet,
@@ -93,6 +95,16 @@ urlpatterns = [
         'cmdb/interfaces/',
         CmdbInterfaceListView.as_view(),
         name='netops-cmdb-interface-list',
+    ),
+    path(
+        'rack-assets/catalog/',
+        RackAssetCatalogView.as_view(),
+        name='netops-rack-asset-catalog',
+    ),
+    path(
+        'rack-assets/resolve/',
+        RackAssetResolveView.as_view(),
+        name='netops-rack-asset-resolve',
     ),
     path(
         'cmdb/interfaces/sync/',

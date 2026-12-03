@@ -31,6 +31,7 @@ from . import mac_vendor_ops
 from . import odf_ops
 from . import panorama_ops
 from . import prefix_classification_ops
+from . import rack_asset_ops
 from . import rack_ops_service
 from . import rack_quality_ops
 from . import rack_type_ops
@@ -3049,6 +3050,26 @@ class CmdbInterfaceMonitoringProfileView(NetopsAPIView):
             },
         )
         return Response(projected)
+
+
+class RackAssetCatalogView(NetopsAPIView):
+    """机架视觉资产目录：只读登记表，不访问数据库、不写事件墙。"""
+
+    netops_module = 'cmdb'
+    required_permissions = ('netops.cmdb.view',)
+
+    def get(self, request):
+        return Response(_run(rack_asset_ops.list_catalog, request.query_params))
+
+
+class RackAssetResolveView(NetopsAPIView):
+    """按厂商/型号试算三维资产；只读，不访问数据库、不写事件墙。"""
+
+    netops_module = 'cmdb'
+    required_permissions = ('netops.cmdb.view',)
+
+    def get(self, request):
+        return Response(_run(rack_asset_ops.resolve_asset, request.query_params))
 
 
 class DevicePanoramaView(NetopsAPIView):
