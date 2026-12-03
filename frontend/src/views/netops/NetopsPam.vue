@@ -331,6 +331,10 @@
           </div>
         </el-tab-pane>
 
+        <el-tab-pane label="变更事务" name="changes">
+          <PamChangeTransactions v-if="activeTab === 'changes'" />
+        </el-tab-pane>
+
         <el-tab-pane label="Windows 资产" name="windows">
           <PamWindowsAssets v-if="activeTab === 'windows'" />
         </el-tab-pane>
@@ -821,6 +825,7 @@ import PamSessionFilesDialog from '@/components/netops/PamSessionFilesDialog.vue
 import PamSessionReplayDialog from '@/components/netops/PamSessionReplayDialog.vue'
 import PamTakeoverDialog from '@/components/netops/PamTakeoverDialog.vue'
 import PamTerminalDialog from '@/components/netops/PamTerminalDialog.vue'
+import PamChangeTransactions from '@/components/netops/PamChangeTransactions.vue'
 import PamWindowsAssets from '@/components/netops/PamWindowsAssets.vue'
 import {
   approvePamAccessRequest,

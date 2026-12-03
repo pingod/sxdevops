@@ -42,6 +42,7 @@ class PamRouteTests(SimpleTestCase):
                 'pam/batch-operations',
                 'pam/tacacs',
                 'pam/windows',
+                'pam/change-transactions',
             },
         )
 

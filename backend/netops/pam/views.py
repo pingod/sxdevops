@@ -10,10 +10,23 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 
-from netops.core.audit import mirror_event
+from netops.core.audit import mirror_event, mirror_failure
+from netops.core.db import engine_connection
 from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 
-from . import control, jit, operations, remote_desktop, replay, risk, services, tacacs, terminal, transfers
+from . import (
+    change_transaction_ops,
+    control,
+    jit,
+    operations,
+    remote_desktop,
+    replay,
+    risk,
+    services,
+    tacacs,
+    terminal,
+    transfers,
+)
 
 
 def _run(function, *args, **kwargs):
@@ -895,5 +908,129 @@ class PamTacacsViewSet(NetopsServiceViewSet):
             severity='info' if not (payload.get('mismatch') or payload.get('unmatched')) else 'warning',
             resource_type='netops_pam_tacacs_collection',
             resource_id=str(payload.get('source') or ''),
+        )
+        return Response(payload)
+
+
+class PamChangeTransactionViewSet(NetopsServiceViewSet):
+    """PAM 变更事务、回滚检查点与检查点健康校验。"""
+
+    netops_module = 'pam'
+    rbac_permissions = {
+        'list': 'netops.pam.view',
+        'retrieve': 'netops.pam.view',
+        'create': 'netops.pam.operate',
+        'checkpoints': 'netops.pam.operate',
+        'verify_checkpoint': 'netops.pam.operate',
+    }
+
+    def list(self, request):
+        with engine_connection() as conn:
+            payload = _run(
+                change_transaction_ops.list_transactions, conn, request.query_params,
+            )
+        return Response(payload)
+
+    def retrieve(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = _run(change_transaction_ops.load_transaction, conn, pk)
+        return Response(payload)
+
+    def create(self, request):
+        user = self.netops_user()
+        try:
+            payload = _run(
+                change_transaction_ops.create_transaction,
+                request.data if isinstance(request.data, dict) else {},
+                user.get('username') or '',
+            )
+        except Exception:
+            mirror_failure(
+                request,
+                action='netops.pam.change_transaction.create',
+                title='新建 PAM 变更事务',
+                error='变更事务创建失败，请检查风险等级、变更说明与回滚计划。',
+                resource_type='netops_pam_change_transaction',
+                resource_id='',
+            )
+            raise
+        mirror_event(
+            request,
+            action='netops.pam.change_transaction.create',
+            title=f"新建 PAM 变更事务 {payload.get('id')}",
+            summary=(
+                f"目标 {payload.get('target_name') or payload.get('device_id') or '-'}"
+                f" · 风险 {payload.get('risk_level')}"
+            ),
+            resource_type='netops_pam_change_transaction',
+            resource_id=str(payload.get('id') or ''),
+            resource_name=str(payload.get('target_name') or ''),
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'], url_path='checkpoints')
+    def checkpoints(self, request, pk=None):
+        try:
+            with engine_connection() as conn:
+                payload = _run(
+                    change_transaction_ops.create_checkpoint, conn, pk, request.data,
+                )
+        except Exception:
+            mirror_failure(
+                request,
+                action='netops.pam.rollback_checkpoint.create',
+                title=f'新增回滚检查点 {pk}',
+                error='检查点创建失败，请确认变更事务存在且检查点类型合法。',
+                resource_type='netops_pam_change_transaction',
+                resource_id=str(pk or ''),
+            )
+            raise
+        mirror_event(
+            request,
+            action='netops.pam.rollback_checkpoint.create',
+            title=f"新增回滚检查点 {payload.get('id')}",
+            summary=f"类型 {payload.get('checkpoint_type')}",
+            resource_type='netops_pam_change_transaction',
+            resource_id=str(pk or ''),
+            metadata={'checkpoint_id': payload.get('id')},
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    @action(
+        detail=True, methods=['post'],
+        url_path=r'checkpoints/(?P<checkpoint_id>[^/]+)/verify',
+    )
+    def verify_checkpoint(self, request, pk=None, checkpoint_id=None):
+        try:
+            with engine_connection() as conn:
+                payload = _run(
+                    change_transaction_ops.verify_checkpoint,
+                    conn, pk, checkpoint_id, request.data,
+                )
+        except Exception:
+            mirror_failure(
+                request,
+                action='netops.pam.rollback_checkpoint.verify',
+                title=f'校验回滚检查点 {checkpoint_id}',
+                error='检查点校验失败，请确认检查点归属与健康状态。',
+                resource_type='netops_pam_change_transaction',
+                resource_id=str(pk or ''),
+            )
+            raise
+        mirror_event(
+            request,
+            action='netops.pam.rollback_checkpoint.verify',
+            title=f"校验回滚检查点 {payload.get('id')}",
+            summary=(
+                f"健康 {payload.get('health_state')} · "
+                f"校验 {payload.get('verification_state')}"
+            ),
+            severity='info' if payload.get('verification_state') == 'passed' else 'warning',
+            resource_type='netops_pam_change_transaction',
+            resource_id=str(pk or ''),
+            metadata={
+                'checkpoint_id': payload.get('id'),
+                'rollback_state': payload.get('rollback_state'),
+            },
         )
         return Response(payload)

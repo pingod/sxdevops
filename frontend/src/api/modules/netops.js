@@ -900,6 +900,12 @@ export const listPamSessionTransfers = (id, params = {}) => request.get(`/netops
 export const listPamBatchOperations = (params = {}) => request.get('/netops/pam/batch-operations/', { params })
 export const createPamBatchOperation = (data) => request.post('/netops/pam/batch-operations/', data)
 export const updatePamBatchOperationProgress = (id, data) => request.post(`/netops/pam/batch-operations/${id}/progress/`, data)
+export const listPamChangeTransactions = (params = {}) => request.get('/netops/pam/change-transactions/', { params })
+export const getPamChangeTransaction = (id) => request.get(`/netops/pam/change-transactions/${id}/`)
+export const createPamChangeTransaction = (data) => request.post('/netops/pam/change-transactions/', data)
+export const createPamRollbackCheckpoint = (id, data) => request.post(`/netops/pam/change-transactions/${id}/checkpoints/`, data)
+export const verifyPamRollbackCheckpoint = (id, checkpointId, data) =>
+  request.post(`/netops/pam/change-transactions/${id}/checkpoints/${checkpointId}/verify/`, data)
 export const listPamTacacs = (params = {}) => request.get('/netops/pam/tacacs/', { params })
 export const reconcilePamTacacs = (data) => request.post('/netops/pam/tacacs/reconcile/', data)
 export const getPamTacacsCollector = () => request.get('/netops/pam/tacacs/collector/')

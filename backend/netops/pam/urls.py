@@ -5,6 +5,7 @@ from .views import (
     PamAccessRequestViewSet,
     PamAssetViewSet,
     PamBatchOperationViewSet,
+    PamChangeTransactionViewSet,
     PamJitGrantViewSet,
     PamRemoteDesktopViewSet,
     PamSessionViewSet,
@@ -30,6 +31,11 @@ router.register(
     basename='netops-pam-batch-operation',
 )
 router.register('pam/tacacs', PamTacacsViewSet, basename='netops-pam-tacacs')
+router.register(
+    'pam/change-transactions',
+    PamChangeTransactionViewSet,
+    basename='netops-pam-change-transaction',
+)
 router.register('pam/windows', PamWindowsViewSet, basename='netops-pam-windows')
 
 urlpatterns = [*router.urls]
