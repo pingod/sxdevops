@@ -24,7 +24,8 @@ from .device_import import (
     prepare_import,
 )
 from . import (
-    discovery_ops, hardware_sensor_ops, hardware_status_ops, interface_refresh_ops,
+    discovery_ops, hardware_diagnostic_ops, hardware_sensor_ops, hardware_status_ops,
+    interface_refresh_ops,
     librenms_probe_ops, onboarding_ops, operational_data_ops,
     parsed_command_ops, snmp_diagnostics, stack_member_ops,
 )
@@ -544,6 +545,7 @@ class DeviceViewSet(NetopsServiceViewSet):
         'hardware_capabilities': 'netops.device.view',
         'hardware_discovery_runs': 'netops.device.view',
         'hardware_status': 'netops.device.view',
+        'hardware_diagnostic': 'netops.device.view',
         'import_devices': 'netops.device.manage',
         'import_template': 'netops.device.view',
         'import_jobs': 'netops.device.view',
@@ -998,6 +1000,14 @@ class DeviceViewSet(NetopsServiceViewSet):
         if not Device.objects.filter(pk=pk).exists():
             raise NotFound('设备不存在。')
         payload = self._hardware_read(hardware_status_ops.get_status, pk)
+        return Response(payload)
+
+    @action(detail=True, methods=['get'], url_path='hardware-diagnostic')
+    def hardware_diagnostic(self, request, pk=None):
+        """按设备诊断已保存的 SNMP 硬件库存状态（只读，不触发采集）。"""
+        if not Device.objects.filter(pk=pk).exists():
+            raise NotFound('设备不存在。')
+        payload = self._hardware_read(hardware_diagnostic_ops.diagnose, pk)
         return Response(payload)
 
     @action(detail=True, methods=['post'], url_path='interfaces/refresh-inventory')

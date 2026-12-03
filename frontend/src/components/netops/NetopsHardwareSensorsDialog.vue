@@ -142,6 +142,112 @@
         </el-table>
       </el-tab-pane>
 
+      <el-tab-pane label="发现诊断" name="diagnostic">
+        <div class="hardware-toolbar">
+          <div class="hardware-toolbar-left">
+            <el-tag v-if="diagnostic" size="small" :type="diagnosticTagType(diagnostic.state)" effect="plain">
+              {{ diagnostic.state_label || diagnostic.state }}
+            </el-tag>
+            <span class="hardware-hint">只读取已保存库存，不触发即时采集。</span>
+          </div>
+          <div class="hardware-toolbar-right">
+            <el-button size="small" :loading="diagLoading" @click="loadDiagnostic">刷新诊断</el-button>
+          </div>
+        </div>
+
+        <template v-if="diagnostic">
+          <el-alert
+            :type="diagnosticTagType(diagnostic.state)"
+            :closable="false"
+            show-icon
+            :title="diagnostic.message || '暂无诊断说明'"
+            :description="diagnostic.generated_at ? `生成时间：${formatTime(diagnostic.generated_at)}` : ''"
+          />
+
+          <el-descriptions :column="3" size="small" border class="hardware-diag-meta">
+            <el-descriptions-item label="最近发现">
+              {{ formatTime(diagnostic.collection?.last_discovered) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="最近轮询">
+              {{ formatTime(diagnostic.collection?.last_polled) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="采样间隔">
+              {{ diagnostic.collection?.poll_interval_seconds != null ? `${diagnostic.collection.poll_interval_seconds} 秒` : '-' }}
+            </el-descriptions-item>
+            <el-descriptions-item label="过期阈值">
+              {{ diagnostic.collection?.stale_after_seconds != null ? `${diagnostic.collection.stale_after_seconds} 秒` : '-' }}
+            </el-descriptions-item>
+            <el-descriptions-item label="传感器">
+              {{ diagnostic.active_sensor_count || 0 }} / {{ diagnostic.sensor_count || 0 }} 在用
+            </el-descriptions-item>
+            <el-descriptions-item label="省略">
+              {{ diagnostic.omitted_sensor_count || 0 }} 条
+            </el-descriptions-item>
+          </el-descriptions>
+
+          <div class="hardware-diag-section-title">分组摘要</div>
+          <el-table :data="diagnostic.groups || []" size="small" max-height="240" border>
+            <el-table-column label="来源" width="130" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.source_type || row.source || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="部件类别" width="110">
+              <template #default="{ row }">{{ classLabel(row.component_class) }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="96">
+              <template #default="{ row }">
+                <el-tag size="small" :type="groupStatusType(row.status)" effect="plain">
+                  {{ groupStatusLabel(row.status) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="entity_count" label="实体" width="70" />
+            <el-table-column prop="active_count" label="在用" width="70" />
+            <el-table-column prop="fresh_count" label="新鲜" width="70" />
+            <el-table-column label="最近采样" min-width="160">
+              <template #default="{ row }">{{ formatTime(row.latest_sample_at) }}</template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无分组摘要" :image-size="60" />
+            </template>
+          </el-table>
+
+          <div class="hardware-diag-section-title">传感器新鲜度（{{ (diagnostic.sensors || []).length }}）</div>
+          <el-table :data="diagnostic.sensors || []" size="small" max-height="300" border>
+            <el-table-column prop="sensor_descr" label="传感器" min-width="150" show-overflow-tooltip />
+            <el-table-column label="部件类别" width="110">
+              <template #default="{ row }">{{ classLabel(row.sensor_class) }}</template>
+            </el-table-column>
+            <el-table-column label="新鲜度" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="freshnessType(row.freshness)" effect="plain">
+                  {{ freshnessLabel(row.freshness) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="采样年龄" width="100">
+              <template #default="{ row }">{{ ageText(row.sample_age_seconds) }}</template>
+            </el-table-column>
+            <el-table-column label="质量" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="qualityType(row.quality)" effect="plain">
+                  {{ row.quality || '-' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="在用" width="70">
+              <template #default="{ row }">{{ row.active ? '是' : '否' }}</template>
+            </el-table-column>
+            <el-table-column label="最近采样" min-width="160">
+              <template #default="{ row }">{{ formatTime(row.observed_at) }}</template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="该设备暂无已保存的硬件传感器" :image-size="60" />
+            </template>
+          </el-table>
+        </template>
+        <el-empty v-else-if="!diagLoading" description="打开本页签即可读取发现诊断" :image-size="70" />
+      </el-tab-pane>
+
       <el-tab-pane :label="`发现记录（${runs.length}）`" name="runs">
         <el-table :data="runs" size="small" max-height="420" border>
           <el-table-column prop="source_type" label="来源" width="130" show-overflow-tooltip />
@@ -190,6 +296,7 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
+  getDeviceHardwareDiagnostic,
   getDeviceHardwareStatus,
   listDeviceHardwareCapabilities,
   listDeviceHardwareDiscoveryRuns,
@@ -232,6 +339,8 @@ const sensors = ref([])
 const capabilities = ref([])
 const runs = ref([])
 const statusSummary = ref(null)
+const diagnostic = ref(null)
+const diagLoading = ref(false)
 
 const componentOptions = computed(() => {
   const seen = new Set()
@@ -267,10 +376,15 @@ watch(
     capabilities.value = []
     runs.value = []
     statusSummary.value = null
+    diagnostic.value = null
     loadedAt.value = ''
     loadAll()
   },
 )
+
+watch(activeTab, (value) => {
+  if (value === 'diagnostic' && !diagnostic.value) loadDiagnostic()
+})
 
 async function loadAll() {
   if (!props.device?.id || loading.value) return
@@ -291,6 +405,18 @@ async function loadAll() {
     ElMessage.error(error?.response?.data?.detail || '读取硬件传感器失败')
   } finally {
     loading.value = false
+  }
+}
+
+async function loadDiagnostic() {
+  if (!props.device?.id || diagLoading.value) return
+  diagLoading.value = true
+  try {
+    diagnostic.value = await getDeviceHardwareDiagnostic(props.device.id)
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '读取硬件发现诊断失败')
+  } finally {
+    diagLoading.value = false
   }
 }
 
@@ -348,6 +474,43 @@ function componentStatusType(value) {
   if (value === 'warning' || value === 'unknown') return 'warning'
   if (value === 'failed') return 'danger'
   return 'info'
+}
+
+function diagnosticTagType(state) {
+  if (state === 'available') return 'success'
+  if (state === 'metadata_only' || state === 'pending') return 'warning'
+  if (state === 'unavailable') return 'danger'
+  return 'info'
+}
+
+function groupStatusType(value) {
+  if (value === 'available') return 'success'
+  if (value === 'stale' || value === 'unknown') return 'warning'
+  if (value === 'missing') return 'info'
+  return 'info'
+}
+
+function groupStatusLabel(value) {
+  return { available: '可用', stale: '过期', unknown: '未知', missing: '缺失' }[value] || value || '-'
+}
+
+function freshnessType(value) {
+  if (value === 'fresh') return 'success'
+  if (value === 'stale') return 'warning'
+  return 'info'
+}
+
+function freshnessLabel(value) {
+  return { fresh: '新鲜', stale: '过期', unknown: '未知' }[value] || value || '-'
+}
+
+function ageText(value) {
+  if (value === null || value === undefined) return '-'
+  const seconds = Number(value)
+  if (!Number.isFinite(seconds)) return '-'
+  if (seconds < 60) return `${Math.round(seconds)} 秒`
+  if (seconds < 3600) return `${Math.round(seconds / 60)} 分钟`
+  return `${(seconds / 3600).toFixed(1)} 小时`
 }
 
 function qualityType(value) {
@@ -424,6 +587,16 @@ function formatTime(value) {
 .hardware-status-name {
   font-weight: 600;
   color: var(--el-text-color-regular);
+}
+
+.hardware-diag-meta {
+  margin: 10px 0;
+}
+
+.hardware-diag-section-title {
+  margin: 14px 0 6px;
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .hardware-class-tag {
