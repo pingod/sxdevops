@@ -1123,6 +1123,8 @@ export const enableKnowledgeSource = (id) => request.post(`/netops/knowledge/sou
 export const disableKnowledgeSource = (id, data = {}) => request.post(`/netops/knowledge/sources/${id}/disable/`, data)
 export const deleteKnowledgeSource = (id) => request.delete(`/netops/knowledge/sources/${id}/`)
 export const listKnowledgeSourceVersions = (id, params = {}) => request.get(`/netops/knowledge/sources/${id}/versions/`, { params })
+export const registerKnowledgeSourceVersion = (id, data) => request.post(`/netops/knowledge/sources/${id}/versions/`, data)
+export const fetchKnowledgeSource = (id, data = {}) => request.post(`/netops/knowledge/sources/${id}/fetch/`, data)
 export const listKnowledgeSourceRefreshObservations = (id, params = {}) => request.get(`/netops/knowledge/sources/${id}/refresh-observations/`, { params })
 export const getKnowledgeSourceRefreshStatus = (id) => request.get(`/netops/knowledge/sources/${id}/refresh-status/`)
 export const getKnowledgeCatalog = (params = {}) => request.get('/netops/knowledge/catalog/', { params })

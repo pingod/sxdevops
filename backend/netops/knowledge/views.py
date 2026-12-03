@@ -19,6 +19,7 @@ from . import (
     ingestion,
     official_source_ops,
     services,
+    source_collect_ops,
     sources,
     traces,
     uat,
@@ -39,6 +40,16 @@ def _summary_text(payload, *keys):
         if value:
             return str(value)
     return ''
+
+
+def _require_manage(request):
+    """版本登记等写操作要求知识库管理权限（RBAC 之外的二次确认）。"""
+    from rest_framework.exceptions import PermissionDenied
+
+    from rbac.services import user_has_permissions
+
+    if not user_has_permissions(request.user, ['netops.knowledge.manage']):
+        raise PermissionDenied('没有管理知识来源版本的权限。')
 
 
 class KnowledgeOverviewViewSet(NetopsServiceViewSet):
@@ -147,6 +158,7 @@ class KnowledgeSourceViewSet(NetopsServiceViewSet):
         'enable': 'netops.knowledge.manage',
         'disable': 'netops.knowledge.manage',
         'versions': 'netops.knowledge.view',
+        'fetch': 'netops.knowledge.manage',
         'refresh_observations': 'netops.knowledge.view',
         'refresh_status': 'netops.knowledge.view',
     }
@@ -242,10 +254,48 @@ class KnowledgeSourceViewSet(NetopsServiceViewSet):
         )
         return Response(payload)
 
-    @action(detail=True, methods=['get'], url_path='versions')
+    @action(detail=True, methods=['get', 'post'], url_path='versions')
     def versions(self, request, pk=None):
+        if request.method == 'GET':
+            payload = _run(
+                sources.list_versions, pk, request.query_params, self.netops_user()
+            )
+            return Response(payload)
+        _require_manage(request)
         payload = _run(
-            sources.list_versions, pk, request.query_params, self.netops_user()
+            source_collect_ops.register_version, pk, request.data or {}, self.netops_user()
+        )
+        mirror_event(
+            request=request,
+            action='knowledge.source.version.register',
+            title=f'登记知识来源版本 {pk}',
+            summary=(
+                f'版本 {payload.get("id") or ""}，'
+                f'{"内容未变化（幂等重放）" if payload.get("deduplicated") else "新版本"}'
+            ),
+            resource_type='netops_knowledge_source_version',
+            resource_id=str(payload.get('id') or ''),
+            resource_name=_summary_text(payload, 'content_hash'),
+        )
+        return Response(payload, status=201)
+
+    @action(detail=True, methods=['post'], url_path='fetch')
+    def fetch(self, request, pk=None):
+        payload = _run(
+            source_collect_ops.collect_source, pk, request.data or {}, self.netops_user()
+        )
+        refresh = payload.get('refresh') or {}
+        version = payload.get('version') or {}
+        mirror_event(
+            request=request,
+            action='knowledge.source.fetch',
+            title=f'抓取知识来源 {pk}',
+            summary=(
+                f'结果 {refresh.get("outcome") or "-"}'
+                f'，版本 {version.get("id") or "-"}'
+            ),
+            resource_type='netops_knowledge_source',
+            resource_id=pk,
         )
         return Response(payload)
 

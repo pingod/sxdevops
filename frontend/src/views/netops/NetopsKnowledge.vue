@@ -1386,6 +1386,11 @@
               </span>
             </div>
             <div class="workbench-card-actions">
+              <el-button v-if="canManage" :loading="sourceFetchDialog.running" @click="openSourceFetch">
+                <el-icon><Download /></el-icon>
+                手动抓取
+              </el-button>
+              <el-button v-if="canManage" @click="openSourceVersionDialog">登记版本</el-button>
               <el-button :loading="sourceDetail.loading" @click="reloadSourceDetail">刷新</el-button>
             </div>
           </div>
@@ -1528,6 +1533,125 @@
       <template #footer>
         <el-button @click="sourceDialog.visible = false">取消</el-button>
         <el-button type="primary" :loading="sourceDialog.saving" @click="submitSource">创建</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="sourceFetchDialog.visible" title="手动抓取知识来源" width="600px">
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 14px"
+        title="抓取会先按来源登记的 robots 与白名单策略执行一次受控 GET/HEAD 请求；成功时自动登记版本，不保存正文。"
+      />
+      <el-form label-width="100px">
+        <el-form-item label="抓取方式">
+          <el-radio-group v-model="sourceFetchDialog.method">
+            <el-radio value="GET">GET（抓取并登记版本）</el-radio>
+            <el-radio value="HEAD">HEAD（仅探测可访问性）</el-radio>
+          </el-radio-group>
+        </el-form-item>
+      </el-form>
+      <div v-if="sourceFetchDialog.result" class="source-fetch-result">
+        <el-descriptions :column="2" border size="small">
+          <el-descriptions-item label="抓取结果">
+            {{ sourceFetchDialog.result.refresh?.outcome || '-' }}
+          </el-descriptions-item>
+          <el-descriptions-item label="HTTP 状态">
+            {{ sourceFetchDialog.result.fetch?.status_code ?? '-' }}
+          </el-descriptions-item>
+          <el-descriptions-item label="内容未变化">
+            {{ sourceFetchDialog.result.fetch?.not_modified ? '是' : '否' }}
+          </el-descriptions-item>
+          <el-descriptions-item label="读取字节">
+            {{ sourceFetchDialog.result.fetch?.bytes_read ?? 0 }}
+          </el-descriptions-item>
+          <el-descriptions-item label="robots 结果">
+            {{ sourceFetchDialog.result.robots?.outcome || '-' }}
+          </el-descriptions-item>
+          <el-descriptions-item label="检测类型">
+            {{ sourceFetchDialog.result.refresh?.detection_type || '-' }}
+          </el-descriptions-item>
+          <el-descriptions-item label="版本" :span="2">
+            {{ sourceFetchDialog.result.version?.id || '未产生新版本' }}
+          </el-descriptions-item>
+        </el-descriptions>
+      </div>
+      <template #footer>
+        <el-button @click="sourceFetchDialog.visible = false">关闭</el-button>
+        <el-button
+          type="primary"
+          :loading="sourceFetchDialog.running"
+          @click="submitSourceFetch"
+        >
+          开始抓取
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="sourceVersionDialog.visible" title="登记知识来源版本" width="620px">
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 14px"
+        title="登记版本只接收内容哈希与解析器固定信息；同一哈希会按幂等重放处理，不重复建版本。"
+      />
+      <el-form label-width="120px">
+        <el-form-item label="content_hash" required>
+          <el-input v-model="sourceVersionDialog.contentHash" maxlength="64" placeholder="64 位十六进制 SHA-256" />
+        </el-form-item>
+        <el-form-item label="parser_name" required>
+          <el-input v-model="sourceVersionDialog.parserName" maxlength="128" placeholder="如 html" />
+        </el-form-item>
+        <el-form-item label="parser_version" required>
+          <el-input v-model="sourceVersionDialog.parserVersion" maxlength="64" placeholder="如 1.0.0" />
+        </el-form-item>
+        <el-form-item label="HTTP 状态">
+          <el-input-number v-model="sourceVersionDialog.httpStatus" :min="100" :max="599" />
+        </el-form-item>
+        <el-form-item label="字节数">
+          <el-input-number v-model="sourceVersionDialog.byteSize" :min="0" :max="100000000" />
+        </el-form-item>
+        <el-form-item label="版本状态">
+          <el-select v-model="sourceVersionDialog.status" style="width: 100%">
+            <el-option label="已抓取" value="fetched" />
+            <el-option label="已校验" value="verified" />
+            <el-option label="草稿" value="draft" />
+            <el-option label="失败" value="failed" />
+            <el-option label="已隔离" value="quarantined" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="抓取时间">
+          <el-input v-model="sourceVersionDialog.fetchedAt" maxlength="128" placeholder="可选，ISO 时间" />
+        </el-form-item>
+      </el-form>
+      <el-descriptions
+        v-if="sourceVersionDialog.result"
+        :column="2"
+        border
+        size="small"
+        style="margin-top: 8px"
+      >
+        <el-descriptions-item label="版本">{{ sourceVersionDialog.result.id || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="版本号">{{ sourceVersionDialog.result.version_no ?? '-' }}</el-descriptions-item>
+        <el-descriptions-item label="幂等重放">
+          {{ sourceVersionDialog.result.deduplicated ? '是（内容未变化）' : '否' }}
+        </el-descriptions-item>
+        <el-descriptions-item label="状态">
+          {{ sourceVersionDialog.result.status_label || sourceVersionDialog.result.status || '-' }}
+        </el-descriptions-item>
+      </el-descriptions>
+      <template #footer>
+        <el-button @click="sourceVersionDialog.visible = false">关闭</el-button>
+        <el-button
+          type="primary"
+          :loading="sourceVersionDialog.saving"
+          :disabled="!sourceVersionDialog.contentHash.trim() || !sourceVersionDialog.parserName.trim() || !sourceVersionDialog.parserVersion.trim()"
+          @click="submitSourceVersion"
+        >
+          登记
+        </el-button>
       </template>
     </el-dialog>
 
@@ -2197,6 +2321,8 @@ import {
   listKnowledgeSourceVersions,
   listKnowledgeSourceRefreshObservations,
   getKnowledgeSourceRefreshStatus,
+  fetchKnowledgeSource,
+  registerKnowledgeSourceVersion,
   performKnowledgeDocumentAction,
   reindexKnowledgeDocument,
   renameKnowledgeDirectory,
@@ -2290,6 +2416,24 @@ const sourceDetail = reactive({
   status: null,
   versions: { items: [], total: 0, page: 1, pageSize: 10 },
   observations: { items: [], total: 0, page: 1, pageSize: 10 },
+})
+const sourceFetchDialog = reactive({
+  visible: false,
+  running: false,
+  method: 'GET',
+  result: null,
+})
+const sourceVersionDialog = reactive({
+  visible: false,
+  saving: false,
+  contentHash: '',
+  parserName: 'html',
+  parserVersion: '1.0.0',
+  httpStatus: null,
+  byteSize: null,
+  status: 'fetched',
+  fetchedAt: '',
+  result: null,
 })
 const catalog = reactive({ items: [], total: 0, collectionKind: '' })
 const catalogSearch = ref('')
@@ -3129,6 +3273,83 @@ async function sourceAction(row, action) {
     await loadSources()
   } catch (error) {
     // 错误提示由请求层统一处理
+  }
+}
+
+function openSourceFetch() {
+  if (!sourceDetail.source?.id) return
+  Object.assign(sourceFetchDialog, { visible: true, running: false, result: null })
+}
+
+async function submitSourceFetch() {
+  if (!sourceDetail.source?.id) return
+  sourceFetchDialog.running = true
+  try {
+    const data = await fetchKnowledgeSource(sourceDetail.source.id, {
+      method: sourceFetchDialog.method,
+    })
+    sourceFetchDialog.result = data || null
+    const outcome = data?.refresh?.outcome || '已完成'
+    if (data?.version?.id) {
+      ElMessage.success(
+        data.version.deduplicated ? `抓取完成：内容未变化（${outcome}）` : `抓取完成：已登记版本 ${data.version.id}`
+      )
+    } else {
+      ElMessage.success(`抓取完成：${outcome}`)
+    }
+    await reloadSourceDetail()
+    await loadSources()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    sourceFetchDialog.running = false
+  }
+}
+
+function openSourceVersionDialog() {
+  if (!sourceDetail.source?.id) return
+  Object.assign(sourceVersionDialog, {
+    visible: true,
+    saving: false,
+    contentHash: '',
+    parserName: 'html',
+    parserVersion: '1.0.0',
+    httpStatus: null,
+    byteSize: null,
+    status: 'fetched',
+    fetchedAt: '',
+    result: null,
+  })
+}
+
+async function submitSourceVersion() {
+  if (!sourceDetail.source?.id) return
+  const payload = {
+    content_hash: sourceVersionDialog.contentHash.trim(),
+    parser_name: sourceVersionDialog.parserName.trim(),
+    parser_version: sourceVersionDialog.parserVersion.trim(),
+    status: sourceVersionDialog.status,
+  }
+  if (sourceVersionDialog.httpStatus !== null && sourceVersionDialog.httpStatus !== undefined) {
+    payload.http_status = sourceVersionDialog.httpStatus
+  }
+  if (sourceVersionDialog.byteSize !== null && sourceVersionDialog.byteSize !== undefined) {
+    payload.byte_size = sourceVersionDialog.byteSize
+  }
+  if (sourceVersionDialog.fetchedAt.trim()) {
+    payload.fetched_at = sourceVersionDialog.fetchedAt.trim()
+  }
+  sourceVersionDialog.saving = true
+  try {
+    const data = await registerKnowledgeSourceVersion(sourceDetail.source.id, payload)
+    sourceVersionDialog.result = data || null
+    ElMessage.success(data?.deduplicated ? '内容未变化，已按幂等重放处理' : '版本已登记')
+    await reloadSourceDetail()
+    await loadSources()
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    sourceVersionDialog.saving = false
   }
 }
 
