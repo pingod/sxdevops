@@ -9,7 +9,14 @@ from rest_framework.exceptions import APIException, NotFound, PermissionDenied, 
 from rest_framework.response import Response
 
 from netops.core.audit import mirror_event
-from netops.core.views import NetopsServiceViewSet, translate_engine_exception
+from netops.core.db import engine_connection
+from netops.core.views import (
+    NetopsAPIView,
+    NetopsServiceViewSet,
+    translate_engine_exception,
+)
+
+from . import outbound_egress_ops
 
 
 class OutboundUnavailable(APIException):
@@ -237,3 +244,17 @@ class OutboundProbeViewSet(NetopsServiceViewSet):
             summary=str(result.get('status') or '') if isinstance(result, dict) else '',
         )
         return Response(result)
+
+
+class OutboundEgressEventsView(NetopsAPIView):
+    """出口 IP 观测历史（对齐上游 outbound-egress-events 端点）。"""
+
+    netops_module = 'monitoring'
+    required_permissions = ('netops.monitoring.view',)
+
+    def get(self, request):
+        with engine_connection() as conn:
+            payload = _run(
+                outbound_egress_ops.egress_events, conn, request.query_params,
+            )
+        return Response(payload)

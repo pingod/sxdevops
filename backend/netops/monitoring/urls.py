@@ -20,7 +20,7 @@ from .network_device_views import (
     NetworkDeviceSearchView,
     SearchDevicesView,
 )
-from .outbound_views import OutboundProbeViewSet
+from .outbound_views import OutboundEgressEventsView, OutboundProbeViewSet
 from .telemetry_views import TelemetryViewSet
 from .views import (
     AlertViewSet,
@@ -156,6 +156,11 @@ urlpatterns = [
         'monitoring/search-devices/',
         SearchDevicesView.as_view(),
         name='netops-monitoring-search-devices',
+    ),
+    path(
+        'monitoring/outbound-egress-events/',
+        OutboundEgressEventsView.as_view(),
+        name='netops-monitoring-outbound-egress-events',
     ),
     path(
         'monitoring/device/<str:device_id>/realtime/',

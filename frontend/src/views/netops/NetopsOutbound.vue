@@ -156,6 +156,62 @@
             </template>
           </el-table>
         </el-tab-pane>
+
+        <el-tab-pane label="出口 IP 历史" name="egress">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-select v-model="egressLimit" style="width: 130px" @change="loadEgressEvents">
+                <el-option label="最近 20 条" :value="20" />
+                <el-option label="最近 50 条" :value="50" />
+                <el-option label="最近 100 条" :value="100" />
+                <el-option label="最近 200 条" :value="200" />
+              </el-select>
+              <span class="netops-device-sub">共 {{ egressTotal }} 条出口 IP 观测记录</span>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button :loading="egressLoading" @click="loadEgressEvents">
+                <el-icon><RefreshRight /></el-icon>
+                刷新
+              </el-button>
+            </div>
+          </div>
+          <el-table v-loading="egressLoading" :data="egressEvents" size="small" stripe max-height="420">
+            <el-table-column label="观测时间" width="180">
+              <template #default="{ row }">{{ formatTime(row.observed_at) }}</template>
+            </el-table-column>
+            <el-table-column label="节点" min-width="140">
+              <template #default="{ row }">{{ row.node_name || row.node_id || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="确认出口 IP" min-width="140">
+              <template #default="{ row }">{{ row.confirmed_ip || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="上一出口 IP" min-width="140">
+              <template #default="{ row }">{{ row.previous_ip || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="变更" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.changed ? 'warning' : 'info'">{{ row.changed ? '已变更' : '未变更' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="来源 A / B" min-width="200">
+              <template #default="{ row }">{{ row.source_a_ip || '-' }} / {{ row.source_b_ip || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="一致性" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.consistent ? 'success' : 'danger'">{{ row.consistent ? '一致' : '不一致' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="公网来源" width="110">
+              <template #default="{ row }">{{ egressSourceLabel(row.public_ip_source) }}</template>
+            </el-table-column>
+            <el-table-column label="错误" min-width="160">
+              <template #default="{ row }">{{ row.error_message || '-' }}</template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="暂无出口 IP 观测记录" :image-size="80" />
+            </template>
+          </el-table>
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -245,6 +301,7 @@ import echarts from '@/lib/echarts'
 import {
   createOutboundTarget,
   deleteOutboundTarget,
+  getOutboundEgressEvents,
   getOutboundStatus,
   getOutboundTargetHistory,
   runOutboundProbe,
@@ -263,6 +320,10 @@ const status = ref({})
 const targets = ref([])
 const unavailableMessage = ref('')
 const schedulerHint = ref('')
+const egressEvents = ref([])
+const egressLoading = ref(false)
+const egressLimit = ref(50)
+const egressTotal = ref(0)
 
 const targetGroupFilter = ref('')
 const targetKeyword = ref('')
@@ -352,6 +413,15 @@ function probeTypeLabel(value) {
     DNS_RESOLVE: 'DNS 解析',
     ICMP_PING: 'ICMP Ping',
   }[value] || value || '-'
+}
+
+function egressSourceLabel(value) {
+  return {
+    detected: '自动检测',
+    static_override: '静态配置',
+    cached: '缓存',
+    unknown: '未知',
+  }[value] || value || '未知'
 }
 
 function targetResult(row) {
@@ -590,10 +660,27 @@ async function runProbe() {
   }
 }
 
+async function loadEgressEvents() {
+  egressLoading.value = true
+  try {
+    const data = await getOutboundEgressEvents({ limit: egressLimit.value })
+    egressEvents.value = data?.items || []
+    egressTotal.value = data?.total ?? egressEvents.value.length
+  } catch (error) {
+    egressEvents.value = []
+    egressTotal.value = 0
+    ElMessage.error(errorText(error, '加载出口 IP 历史失败'))
+  } finally {
+    egressLoading.value = false
+  }
+}
+
 watch(activeTab, async (tab) => {
   if (tab === 'history') {
     await nextTick()
     renderHistory()
+  } else if (tab === 'egress') {
+    await loadEgressEvents()
   }
 })
 

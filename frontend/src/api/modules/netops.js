@@ -463,6 +463,7 @@ export const deleteOutboundTarget = (id) => request.delete(`/netops/outbound-pro
 export const getOutboundTargetHistory = (id, params = {}) => request.get(`/netops/outbound-probes/targets/${id}/history/`, { params })
 export const recordOutboundEgress = () => request.post('/netops/outbound-probes/egress/')
 export const runOutboundProbe = (data = {}) => request.post('/netops/outbound-probes/run/', data)
+export const getOutboundEgressEvents = (params = {}) => request.get('/netops/monitoring/outbound-egress-events/', { params })
 
 export const getDeviceHealthOverview = (params = {}) => request.get('/netops/device-health/overview/', { params })
 export const getDeviceHealthHistory = (params = {}) => request.get('/netops/device-health/history/', { params })
