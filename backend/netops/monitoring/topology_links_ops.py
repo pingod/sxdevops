@@ -83,13 +83,13 @@ def normalize_rack_id(value) -> str | None:
     return _normalize_id(value, 'rack_id')
 
 
-def _scope(conn, user):
+def resolve_scope(conn, user):
     from netops.engine.services.rack_scope_service import allowed_resource_scope
 
     return allowed_resource_scope(conn, user, 'asset', 'view')
 
 
-def _authorized_device_ids(conn, scope) -> list[str] | None:
+def authorized_device_ids(conn, scope) -> list[str] | None:
     if scope is not None and scope.site_ids is not None and not scope.site_ids:
         return []
     clauses: list[str] = []
@@ -321,8 +321,8 @@ def list_links(conn, user, params) -> dict:
     include_stale = normalize_include_stale(query.get('include_stale'))
 
     actor = user if isinstance(user, dict) else {}
-    scope = _scope(conn, actor)
-    authorized_ids = _authorized_device_ids(conn, scope)
+    scope = resolve_scope(conn, actor)
+    authorized_ids = authorized_device_ids(conn, scope)
     if site_id:
         _enforce_site(conn, actor, site_id)
     if rack_id:

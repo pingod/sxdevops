@@ -59,6 +59,7 @@
           <el-button @click="openRunsDrawer">采集记录</el-button>
           <el-button @click="openProtocolDrawer">协议证据</el-button>
           <el-button @click="openLinksDialog">链路清单</el-button>
+          <el-button @click="openSitesDialog">站点概览</el-button>
           <el-button v-if="canManage" @click="openIconsDialog">图标管理</el-button>
         </div>
       </div>
@@ -368,6 +369,48 @@
       </div>
     </el-drawer>
 
+    <el-dialog v-model="sitesDialogVisible" title="站点概览" width="1040px">
+      <div class="link-summary-row">
+        <el-tag size="small" effect="plain">站点 {{ siteCards.length }} 个</el-tag>
+        <el-tag size="small" effect="plain">设备 {{ siteTotals.devices }} 台</el-tag>
+        <el-tag size="small" effect="plain">链路 {{ siteTotals.links }} 条</el-tag>
+        <el-tag v-if="siteTotals.stale" size="small" type="warning" effect="plain">
+          失效链路 {{ siteTotals.stale }} 条
+        </el-tag>
+        <el-button size="small" :loading="sitesLoading" @click="loadSites">刷新</el-button>
+      </div>
+      <el-table v-loading="sitesLoading" :data="siteCards" size="small" stripe max-height="520">
+        <el-table-column label="站点" min-width="170" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.site_name || row.site_code || '未分配' }}</template>
+        </el-table-column>
+        <el-table-column prop="site_code" label="编码" width="120" show-overflow-tooltip />
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.site_status === 'active' ? 'success' : 'info'">
+              {{ row.site_status || 'active' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="device_count" label="设备" width="80" />
+        <el-table-column label="在线 / 离线" width="120">
+          <template #default="{ row }">{{ row.online_devices }} / {{ row.offline_devices }}</template>
+        </el-table-column>
+        <el-table-column prop="link_count" label="链路" width="80" />
+        <el-table-column prop="cross_site_links" label="跨站点" width="90" />
+        <el-table-column prop="stale_links" label="失效" width="80" />
+        <el-table-column prop="orphan_devices" label="未解析" width="90" />
+        <el-table-column label="最近采集" width="170">
+          <template #default="{ row }">{{ formatTime(row.last_discovery_at) }}</template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="暂无站点拓扑数据" :image-size="70" />
+        </template>
+      </el-table>
+      <template #footer>
+        <el-button @click="sitesDialogVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="linksDialogVisible" title="物理链路清单" width="1080px">
       <div class="netops-detail-toolbar">
         <el-select v-model="linkFilters.site_id" clearable placeholder="全部站点" style="width: 170px">
@@ -485,6 +528,7 @@ import {
   getTopologyGraph,
   getTopologyLinks,
   getTopologyNodeLayouts,
+  getTopologySites,
   listTopologyDiscoveryRuns,
   listTopologyIcons,
   listTopologyProtocolEvidence,
@@ -612,6 +656,15 @@ const linkSummary = ref({
   unmanagedCount: 0,
   collectionAnomalies: 0,
 })
+
+const sitesDialogVisible = ref(false)
+const sitesLoading = ref(false)
+const siteCards = ref([])
+const siteTotals = computed(() => siteCards.value.reduce((acc, card) => ({
+  devices: acc.devices + (card.device_count || 0),
+  links: acc.links + (card.link_count || 0),
+  stale: acc.stale + (card.stale_links || 0),
+}), { devices: 0, links: 0, stale: 0 }))
 
 const deviceTypes = [
   { value: 'switch', label: '交换机' },
@@ -753,6 +806,24 @@ async function loadLinks() {
     ElMessage.error(errorText(error, '链路清单加载失败'))
   } finally {
     linksLoading.value = false
+  }
+}
+
+function openSitesDialog() {
+  sitesDialogVisible.value = true
+  loadSites()
+}
+
+async function loadSites() {
+  sitesLoading.value = true
+  try {
+    const data = await getTopologySites()
+    siteCards.value = data?.items || []
+  } catch (error) {
+    siteCards.value = []
+    ElMessage.error(errorText(error, '站点概览加载失败'))
+  } finally {
+    sitesLoading.value = false
   }
 }
 

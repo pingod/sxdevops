@@ -781,6 +781,7 @@ class TopologyViewSet(NetopsServiceViewSet):
         'find_path': 'netops.topology.view',
         'protocol_evidence': 'netops.topology.view',
         'links': 'netops.topology.view',
+        'sites': 'netops.topology.view',
     }
 
     def get_permissions(self):
@@ -830,6 +831,16 @@ class TopologyViewSet(NetopsServiceViewSet):
                 conn,
                 self.netops_user(),
                 request.query_params,
+            )
+        return Response(payload)
+
+    @action(detail=False, methods=['get'], url_path='sites')
+    def sites(self, request):
+        from . import topology_site_ops
+
+        with engine_connection() as conn:
+            payload = _run(
+                topology_site_ops.list_sites, conn, self.netops_user(),
             )
         return Response(payload)
 

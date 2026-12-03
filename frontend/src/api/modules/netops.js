@@ -376,6 +376,7 @@ export const listAlertEmailRecipients = () => request.get('/netops/alert-email-p
 
 export const getTopologyGraph = (params = {}) => request.get('/netops/topology/', { params })
 export const getTopologyLinks = (params = {}) => request.get('/netops/topology/links/', { params })
+export const getTopologySites = () => request.get('/netops/topology/sites/')
 export const searchTopologyGraph = (params = {}) => request.get('/netops/topology/search/', { params })
 export const findTopologyPath = (data) => request.post('/netops/topology/path/', data)
 export const getKnowledgeGraph = (params = {}) => request.get('/netops/knowledge-graph/', { params })
