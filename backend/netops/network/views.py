@@ -24,6 +24,7 @@ from . import ipam_native_ops
 from . import ipam_pool_lease_ops
 from . import ipam_prefix_ops
 from . import ipam_utilization_ops
+from . import interface_sync_ops
 from . import locator_ops_service
 from . import mac_locate_ops
 from . import odf_ops
@@ -2943,6 +2944,58 @@ class CmdbInterfaceListView(NetopsAPIView):
                 'cmdb_service', 'list_cmdb_interfaces', conn, **filters,
             )
         return Response(cmdb_interface_ops.project_page(payload))
+
+
+class CmdbInterfaceSyncView(NetopsAPIView):
+    """触发全部在线网络设备的接口状态采集；作业只入队，由后台 worker 执行。"""
+
+    netops_module = 'cmdb'
+    required_permissions = ('netops.cmdb.manage',)
+
+    def post(self, request):
+        try:
+            with engine_connection() as conn:
+                payload = _run(
+                    interface_sync_ops.start_sync, conn, self.netops_user(),
+                )
+        except Exception:
+            mirror_failure(
+                request,
+                action='netops.cmdb.interface_sync',
+                title='触发 CMDB 接口采集失败',
+                error='接口采集任务创建失败，请稍后重试。',
+                resource_type='netops_job',
+            )
+            raise
+        mirror_event(
+            request,
+            action='netops.cmdb.interface_sync',
+            title='触发 CMDB 接口采集',
+            summary=(
+                f"{'复用执行中任务' if payload.get('reused') else '新建采集任务'} "
+                f"{payload.get('job_id')}"
+            ),
+            resource_type='netops_job',
+            resource_id=payload.get('job_id'),
+            metadata={
+                'reused': bool(payload.get('reused')),
+                'target_count': payload.get('target_count') or 0,
+                'collector': payload.get('collector'),
+            },
+        )
+        return Response(payload, status=status.HTTP_202_ACCEPTED)
+
+
+class CmdbInterfaceSyncStatusView(NetopsAPIView):
+    """读取接口采集任务的设备级进度；只读，不写事件墙。"""
+
+    netops_module = 'cmdb'
+    required_permissions = ('netops.cmdb.view',)
+
+    def get(self, request, job_id):
+        with engine_connection() as conn:
+            payload = _run(interface_sync_ops.sync_status, conn, job_id)
+        return Response(payload)
 
 
 class CmdbInterfaceMonitoringProfileView(NetopsAPIView):

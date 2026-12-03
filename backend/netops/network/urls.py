@@ -11,6 +11,8 @@ from .views import (
     AsnViewSet,
     CmdbInterfaceListView,
     CmdbInterfaceMonitoringProfileView,
+    CmdbInterfaceSyncStatusView,
+    CmdbInterfaceSyncView,
     CmdbMappingViewSet,
     CmdbResourceViewSet,
     DevicePanoramaView,
@@ -91,6 +93,16 @@ urlpatterns = [
         'cmdb/interfaces/',
         CmdbInterfaceListView.as_view(),
         name='netops-cmdb-interface-list',
+    ),
+    path(
+        'cmdb/interfaces/sync/',
+        CmdbInterfaceSyncView.as_view(),
+        name='netops-cmdb-interface-sync',
+    ),
+    path(
+        'cmdb/interfaces/sync/<str:job_id>/',
+        CmdbInterfaceSyncStatusView.as_view(),
+        name='netops-cmdb-interface-sync-status',
     ),
     path(
         'cmdb/interfaces/<path:interface_id>/monitoring-profile/',

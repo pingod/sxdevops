@@ -577,6 +577,8 @@ export const listCmdbTenants = () => request.get('/netops/cmdb-resources/tenants
 export const getCmdbFieldAuthority = () => request.get('/netops/cmdb-resources/field-authority/')
 export const backfillCmdbFieldAuthority = () => request.post('/netops/cmdb-resources/backfill-authority/', {}, { timeout: 120000 })
 export const listCmdbInterfaces = (params = {}) => request.get('/netops/cmdb/interfaces/', { params })
+export const syncCmdbInterfaces = () => request.post('/netops/cmdb/interfaces/sync/')
+export const getCmdbInterfaceSync = (jobId) => request.get(`/netops/cmdb/interfaces/sync/${encodeURIComponent(jobId)}/`)
 export const updateCmdbInterfaceMonitoringProfile = (id, data) => request.patch(
   `/netops/cmdb/interfaces/${encodeURIComponent(id)}/monitoring-profile/`, data,
 )

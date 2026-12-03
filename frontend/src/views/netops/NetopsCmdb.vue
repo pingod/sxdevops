@@ -370,6 +370,7 @@
               <el-tag size="small" type="info" effect="plain">
                 已配地址 {{ interfaceSummary.with_ip || 0 }} · UP {{ interfaceSummary.oper_up || 0 }} · 有链路 {{ interfaceSummary.with_links || 0 }}
               </el-tag>
+              <el-button v-if="canManage" :loading="interfaceSync.loading" @click="startInterfaceSync">采集接口状态</el-button>
             </div>
           </div>
           <el-table v-loading="loading.interfaces" :data="interfaces" stripe>
@@ -1406,6 +1407,58 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="interfaceSync.visible" title="接口状态采集" width="780px" @closed="stopInterfaceSyncPolling">
+      <div class="netops-diff-meta">
+        <span>{{ interfaceSync.job?.task_name || '接口状态采集' }}</span>
+        <el-tag size="small" :type="interfaceSyncTagType">{{ interfaceSyncStatusLabel }}</el-tag>
+        <span>进度 {{ interfaceSync.job?.progress ?? 0 }}%</span>
+        <span>成功 {{ interfaceSync.job?.success_count || 0 }} · 失败 {{ interfaceSync.job?.failed_count || 0 }} / 共 {{ interfaceSync.job?.total_targets || 0 }}</span>
+      </div>
+      <el-alert
+        v-if="interfaceSync.message"
+        type="info"
+        :closable="false"
+        show-icon
+        style="margin: 12px 0"
+        :title="interfaceSync.message"
+      />
+      <el-alert
+        v-if="interfaceSync.job?.targets_truncated"
+        type="warning"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 12px"
+        title="目标过多，仅展示前 100 台设备的进度。"
+      />
+      <el-table v-loading="interfaceSync.polling && !interfaceSync.job" :data="interfaceSync.job?.targets || []" size="small" stripe max-height="420">
+        <el-table-column label="设备" min-width="170">
+          <template #default="{ row }">
+            <span class="netops-device-name">{{ row.target_hostname || row.target_id }}</span>
+            <span class="netops-device-sub">{{ row.target_ip || '' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="110">
+          <template #default="{ row }">
+            <el-tag size="small" :type="interfaceSyncTagTypeOf(row.status)">{{ interfaceSyncStatusLabelOf(row.status) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="开始" width="170">
+          <template #default="{ row }">{{ formatDateTime(row.started_at) }}</template>
+        </el-table-column>
+        <el-table-column label="结束" width="170">
+          <template #default="{ row }">{{ formatDateTime(row.finished_at) }}</template>
+        </el-table-column>
+        <el-table-column label="失败原因" min-width="200" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.error_message || '-' }}</template>
+        </el-table-column>
+        <template #empty><el-empty description="暂无采集目标" :image-size="80" /></template>
+      </el-table>
+      <template #footer>
+        <el-button :loading="interfaceSync.polling" @click="refreshInterfaceSync">刷新</el-button>
+        <el-button type="primary" @click="interfaceSync.visible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="qualityDialog.visible" title="处置数据质量问题" width="540px">
       <div class="netops-device-cell">
         <span class="netops-device-name">{{ qualityCodeLabel(qualityDialog.row?.issue_code) }}</span>
@@ -1438,7 +1491,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { OfficeBuilding } from '@element-plus/icons-vue'
 import {
@@ -1467,6 +1520,7 @@ import {
   exportCmdbSites,
   exportCmdbVlans,
   getCmdbFieldAuthority,
+  getCmdbInterfaceSync,
   getCmdbRackLayout,
   getCmdbRacksHall,
   getCmdbVlanDetails,
@@ -1486,6 +1540,7 @@ import {
   listVlanBusinessBindings,
   reconcileCmdbVlans,
   resolveRackQualityIssue,
+  syncCmdbInterfaces,
   updateCmdbDeviceType,
   updateCmdbInterfaceMonitoringProfile,
   updateCmdbRack,
@@ -1585,6 +1640,37 @@ const interfaceProfileDialog = reactive({
   visible: false, saving: false, row: null,
   form: { interface_role: 'unclassified', utilization_warn_pct: 60, utilization_high_pct: 75, utilization_critical_pct: 90 },
 })
+const INTERFACE_SYNC_ACTIVE = ['queued', 'running']
+const interfaceSyncStatusLabels = {
+  queued: '排队中',
+  running: '执行中',
+  succeeded: '已完成',
+  partially_failed: '部分失败',
+  failed: '失败',
+  cancelled: '已取消',
+  timeout: '超时',
+}
+const interfaceSyncTagTypes = {
+  queued: 'info',
+  running: 'warning',
+  succeeded: 'success',
+  partially_failed: 'warning',
+  failed: 'danger',
+  cancelled: 'info',
+  timeout: 'danger',
+}
+const interfaceSync = reactive({
+  visible: false, loading: false, polling: false, jobId: '', job: null, message: '',
+})
+let interfaceSyncTimer = null
+
+const interfaceSyncStatusLabel = computed(
+  () => interfaceSyncStatusLabels[interfaceSync.job?.status] || interfaceSync.job?.status || '-',
+)
+const interfaceSyncTagType = computed(
+  () => interfaceSyncTagTypes[interfaceSync.job?.status] || 'info',
+)
+
 const fieldAuthority = reactive({
   summary: null,
   issues: [],
@@ -3225,6 +3311,69 @@ async function removeVrf(row) {
     ElMessage.error(errorMessage(error, '删除 VRF 失败'))
   }
 }
+
+function interfaceSyncStatusLabelOf(status) {
+  return interfaceSyncStatusLabels[status] || status || '-'
+}
+
+function interfaceSyncTagTypeOf(status) {
+  return interfaceSyncTagTypes[status] || 'info'
+}
+
+function stopInterfaceSyncPolling() {
+  if (interfaceSyncTimer) {
+    clearInterval(interfaceSyncTimer)
+    interfaceSyncTimer = null
+  }
+  interfaceSync.polling = false
+}
+
+async function refreshInterfaceSync() {
+  if (!interfaceSync.jobId) return
+  interfaceSync.polling = true
+  try {
+    const data = await getCmdbInterfaceSync(interfaceSync.jobId)
+    interfaceSync.job = data || null
+    if (!INTERFACE_SYNC_ACTIVE.includes(data?.status)) {
+      stopInterfaceSyncPolling()
+      if (data?.status === 'succeeded' || data?.status === 'partially_failed') {
+        loadInterfaces()
+      }
+    }
+  } catch (error) {
+    stopInterfaceSyncPolling()
+    ElMessage.error(errorMessage(error, '加载采集进度失败'))
+  } finally {
+    interfaceSync.polling = false
+  }
+}
+
+function startInterfaceSyncPolling() {
+  stopInterfaceSyncPolling()
+  refreshInterfaceSync()
+  interfaceSyncTimer = setInterval(refreshInterfaceSync, 3000)
+}
+
+async function startInterfaceSync() {
+  interfaceSync.loading = true
+  try {
+    const data = await syncCmdbInterfaces()
+    interfaceSync.jobId = data?.job_id || ''
+    interfaceSync.job = data?.job || null
+    interfaceSync.message = data?.reused
+      ? '已有接口采集任务在执行，已为你打开进度。'
+      : '接口采集任务已入队，由后台 worker 执行。'
+    interfaceSync.visible = true
+    if (interfaceSync.jobId) startInterfaceSyncPolling()
+    ElMessage.success(data?.reused ? '已复用执行中的采集任务' : '接口采集任务已入队')
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '触发接口采集失败'))
+  } finally {
+    interfaceSync.loading = false
+  }
+}
+
+onBeforeUnmount(stopInterfaceSyncPolling)
 
 onMounted(async () => {
   await Promise.all([loadSites(), loadStats()])
