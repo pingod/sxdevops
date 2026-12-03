@@ -96,9 +96,10 @@
             <el-table-column label="更新时间" width="170">
               <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="230" fixed="right">
+            <el-table-column label="操作" width="300" fixed="right">
               <template #default="{ row }">
                 <el-button link type="primary" size="small" @click="openPreview(row)">预览</el-button>
+                <el-button link type="primary" size="small" @click="openCompileTest(row)">编译自检</el-button>
                 <template v-if="canManage">
                   <el-button link type="primary" size="small" @click="openPlanDialog(row)">编辑</el-button>
                   <el-button
@@ -440,6 +441,75 @@
         </el-table>
       </div>
     </el-dialog>
+    <el-dialog v-model="compileTestVisible" title="采集计划编译自检" width="900px">
+      <div v-loading="compileTestLoading">
+        <el-alert
+          v-if="compileTestResult"
+          :type="compileTestResult.valid ? 'success' : 'error'"
+          :closable="false"
+          show-icon
+          :title="compileTestResult.valid
+            ? '编译校验通过，计划可按当前启用目录编译。'
+            : `发现 ${compileTestResult.error_count} 项问题，需先处理后再编译。`"
+        />
+        <el-descriptions v-if="compileTestResult" :column="3" border size="small" style="margin-top: 12px">
+          <el-descriptions-item label="计划">{{ compileTestResult.plan_name || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="模块条目">{{ compileTestResult.module_count ?? 0 }}</el-descriptions-item>
+          <el-descriptions-item label="可编译模块">{{ compileTestResult.exported_module_count ?? 0 }}</el-descriptions-item>
+          <el-descriptions-item label="启用模块">{{ compileTestResult.enabled_module_count ?? 0 }}</el-descriptions-item>
+          <el-descriptions-item label="启用变体">{{ compileTestResult.enabled_variant_count ?? 0 }}</el-descriptions-item>
+          <el-descriptions-item label="计划状态">
+            <el-tag size="small" :type="compileTestResult.plan_enabled ? 'success' : 'info'">
+              {{ compileTestResult.plan_enabled ? '启用' : '停用' }}
+            </el-tag>
+          </el-descriptions-item>
+        </el-descriptions>
+        <el-table
+          v-if="compileTestResult && compileTestResult.errors.length"
+          :data="compileTestResult.errors"
+          size="small"
+          stripe
+          style="margin-top: 12px"
+        >
+          <el-table-column prop="code" label="问题码" width="220" />
+          <el-table-column prop="module_key" label="模块" width="150" />
+          <el-table-column prop="variant_key" label="变体" width="150" />
+          <el-table-column prop="message" label="说明" min-width="240" />
+        </el-table>
+        <el-table
+          v-if="compileTestResult && compileTestResult.checks.length"
+          :data="compileTestResult.checks"
+          size="small"
+          stripe
+          style="margin-top: 12px"
+        >
+          <el-table-column prop="module_key" label="模块" min-width="150" />
+          <el-table-column prop="variant_key" label="变体" min-width="150" />
+          <el-table-column label="变体状态" width="110">
+            <template #default="{ row }">
+              <el-tag v-if="row.variant_status" size="small" :type="variantStatusType(row.variant_status)">
+                {{ row.variant_status }}
+              </el-tag>
+              <span v-else class="netops-muted">-</span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="interval" label="周期(s)" width="90" />
+          <el-table-column prop="scrape_timeout" label="超时(s)" width="90" />
+          <el-table-column label="结果" width="90">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.ok ? 'success' : 'danger'">{{ row.ok ? '通过' : '异常' }}</el-tag>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div v-if="compileTestResult && compileTestResult.truncated" class="netops-muted" style="margin-top: 8px">
+          问题条目过多，仅展示前 100 条。
+        </div>
+      </div>
+      <template #footer>
+        <el-button @click="compileTestVisible = false">关闭</el-button>
+        <el-button type="primary" :loading="compileTestLoading" @click="runCompileTest">重新自检</el-button>
+      </template>
+    </el-dialog>
     <el-dialog v-model="collectorDialogVisible"
       :title="collectorEditing ? '编辑 SNMP 采集器' : '新建 SNMP 采集器'" width="560px">
       <el-form label-width="110px">
@@ -523,6 +593,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Connection, Plus, RefreshRight } from '@element-plus/icons-vue'
 import {
   compileSnmpCollector,
+  compileTestSnmpPlan,
   createSnmpCollector,
   createSnmpModule,
   createSnmpModuleVariant,
@@ -631,6 +702,11 @@ const variantForm = reactive({
 const previewVisible = ref(false)
 const previewLoading = ref(false)
 const preview = ref(null)
+
+const compileTestVisible = ref(false)
+const compileTestLoading = ref(false)
+const compileTestPlanId = ref('')
+const compileTestResult = ref(null)
 
 const enabledPlans = computed(() => plans.value.filter(item => item.enabled).length)
 const enabledModulesList = computed(() => modules.value.filter(item => item.enabled))
@@ -810,6 +886,26 @@ async function openPreview(row) {
     previewVisible.value = false
   } finally {
     previewLoading.value = false
+  }
+}
+
+function openCompileTest(row) {
+  compileTestPlanId.value = row.id
+  compileTestResult.value = null
+  compileTestVisible.value = true
+  runCompileTest()
+}
+
+async function runCompileTest() {
+  if (!compileTestPlanId.value) return
+  compileTestLoading.value = true
+  try {
+    compileTestResult.value = await compileTestSnmpPlan(compileTestPlanId.value)
+  } catch (error) {
+    ElMessage.error(errorText(error, '采集计划编译自检失败'))
+    compileTestVisible.value = false
+  } finally {
+    compileTestLoading.value = false
   }
 }
 

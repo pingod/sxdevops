@@ -13,6 +13,7 @@ from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 from . import (
     collector_compile_service,
     metric_profile_ops,
+    plan_compile_test,
     snmp_module_ops,
     snmp_service,
     telemetry_publish_service,
@@ -927,6 +928,18 @@ class TelemetryViewSet(NetopsServiceViewSet):
         with engine_connection() as conn:
             try:
                 result = snmp_service.preview_plan(conn, plan_id)
+            except Exception as exc:  # noqa: BLE001
+                raise translate_engine_exception(exc) from exc
+        return Response(result)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'collection-plans/(?P<plan_id>[^/]+)/compile-test',
+    )
+    def compile_test_plan(self, request, plan_id=None):
+        with engine_connection() as conn:
+            try:
+                result = plan_compile_test.compile_test_plan(conn, plan_id)
             except Exception as exc:  # noqa: BLE001
                 raise translate_engine_exception(exc) from exc
         return Response(result)

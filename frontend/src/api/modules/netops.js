@@ -514,6 +514,7 @@ export const createSnmpPlan = (data) => request.post('/netops/telemetry/collecti
 export const updateSnmpPlan = (id, data) => request.patch(`/netops/telemetry/collection-plans/${id}/`, data)
 export const deleteSnmpPlan = (id) => request.delete(`/netops/telemetry/collection-plans/${id}/`)
 export const previewSnmpPlan = (id) => request.get(`/netops/telemetry/collection-plans/${id}/preview/`)
+export const compileTestSnmpPlan = (id) => request.post(`/netops/telemetry/collection-plans/${id}/compile-test/`)
 
 // ── SNMP 型号指标模板 ──
 export const listSnmpMetricProfiles = (params = {}) => request.get('/netops/telemetry/metric-profiles/', { params })
