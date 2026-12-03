@@ -58,6 +58,7 @@
           <el-button v-if="canManage" type="primary" @click="openDiscoveryDialog">发起采集</el-button>
           <el-button @click="openRunsDrawer">采集记录</el-button>
           <el-button @click="openProtocolDrawer">协议证据</el-button>
+          <el-button @click="openLinksDialog">链路清单</el-button>
           <el-button v-if="canManage" @click="openIconsDialog">图标管理</el-button>
         </div>
       </div>
@@ -367,6 +368,77 @@
       </div>
     </el-drawer>
 
+    <el-dialog v-model="linksDialogVisible" title="物理链路清单" width="1080px">
+      <div class="netops-detail-toolbar">
+        <el-select v-model="linkFilters.site_id" clearable placeholder="全部站点" style="width: 170px">
+          <el-option v-for="site in topologySiteOptions" :key="site" :label="site" :value="site" />
+        </el-select>
+        <el-input v-model="linkFilters.rack_id" clearable placeholder="机架 ID / 编码" style="width: 170px" />
+        <el-input v-model="linkFilters.limit" clearable placeholder="limit（不填返回全部）" style="width: 170px" />
+        <el-checkbox v-model="linkFilters.include_stale">包含失效链路</el-checkbox>
+        <el-button :loading="linksLoading" @click="loadLinks">查询</el-button>
+      </div>
+      <div class="link-summary-row">
+        <el-tag size="small" effect="plain">共 {{ linkSummary.total }} 条链路</el-tag>
+        <el-tag v-if="linkSummary.readModel" size="small" effect="plain">
+          读取模型：{{ linkSummary.readModel }}
+        </el-tag>
+        <el-tag v-if="linkSummary.unmanagedCount" size="small" type="warning" effect="plain">
+          未管理链路 {{ linkSummary.unmanagedCount }} 条
+        </el-tag>
+        <el-tag v-if="linkSummary.collectionAnomalies" size="small" type="danger" effect="plain">
+          采集异常设备 {{ linkSummary.collectionAnomalies }} 台
+        </el-tag>
+      </div>
+      <el-alert
+        v-if="linkSummary.truncated"
+        type="warning"
+        :closable="false"
+        show-icon
+        title="结果已按 limit 截断，请缩小站点或机架范围。"
+        style="margin-bottom: 12px"
+      />
+      <el-table v-loading="linksLoading" :data="linkItems" size="small" stripe max-height="520">
+        <el-table-column label="源设备" min-width="160" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.source_hostname || row.source_device_id || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="源接口" width="120" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.source_port_normalized || row.source_port || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="对端设备" min-width="160" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.target_hostname || row.target_device_id || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="对端接口" width="120" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.target_port_normalized || row.target_port || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="站点" min-width="120" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.source_site_name || row.source_site_id || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="类型" width="100">
+          <template #default="{ row }">{{ row.link_kind || 'physical' }}</template>
+        </el-table-column>
+        <el-table-column label="链路状态" width="100">
+          <template #default="{ row }">
+            <el-tag size="small" :type="linkStateType(row.operational_state || row.status)">
+              {{ linkStateLabel(row.operational_state || row.status) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="证据" width="130">
+          <template #default="{ row }">{{ evidenceLabel(row.evidence_status) }}</template>
+        </el-table-column>
+        <el-table-column label="最近观测" width="170">
+          <template #default="{ row }">{{ formatTime(row.last_seen) }}</template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="暂无物理链路，请先执行拓扑采集" :image-size="70" />
+        </template>
+      </el-table>
+      <template #footer>
+        <el-button @click="linksDialogVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="iconsDialogVisible" title="拓扑图标与布局" width="760px">
       <div class="netops-detail-toolbar">
         <el-select v-model="iconForm.device_type" style="width: 150px">
@@ -411,6 +483,7 @@ import {
   findTopologyPath,
   getTopologyDiscoveryRun,
   getTopologyGraph,
+  getTopologyLinks,
   getTopologyNodeLayouts,
   listTopologyDiscoveryRuns,
   listTopologyIcons,
@@ -470,6 +543,10 @@ const nodeOptions = computed(() => [...nodes.value]
   .sort((left, right) => nodeLabel(left).localeCompare(nodeLabel(right), 'zh-CN'))
   .map(node => ({ id: String(node.id), label: nodeLabel(node) })))
 
+const topologySiteOptions = computed(() => [...new Set(
+  nodes.value.map(node => String(node.site_id || '').trim()).filter(Boolean),
+)].sort((left, right) => left.localeCompare(right, 'zh-CN')))
+
 const relationOptions = [
   { value: 'L2_NEIGHBOR', label: 'L2 邻居（直连）' },
   { value: 'L3_NEIGHBOR', label: 'L3 邻居（路由）' },
@@ -523,6 +600,18 @@ const iconDefaults = ref({})
 const iconOverrides = ref({})
 const iconFileRef = ref(null)
 const iconForm = reactive({ device_type: 'switch', name: '' })
+
+const linksDialogVisible = ref(false)
+const linksLoading = ref(false)
+const linkItems = ref([])
+const linkFilters = reactive({ site_id: '', rack_id: '', limit: '2000', include_stale: false })
+const linkSummary = ref({
+  total: 0,
+  truncated: false,
+  readModel: '',
+  unmanagedCount: 0,
+  collectionAnomalies: 0,
+})
 
 const deviceTypes = [
   { value: 'switch', label: '交换机' },
@@ -595,6 +684,76 @@ function errorText(error, fallback) {
   if (typeof data === 'string' && data) return data
   if (data?.detail) return data.detail
   return fallback
+}
+
+function linkStateType(state) {
+  return {
+    up: 'success',
+    degraded: 'warning',
+    down: 'danger',
+    stale: 'info',
+    unknown: 'info',
+  }[state] || 'info'
+}
+
+function linkStateLabel(state) {
+  return {
+    up: '正常',
+    degraded: '降级',
+    down: '中断',
+    stale: '失效',
+    unknown: '未知',
+  }[state] || '未知'
+}
+
+function evidenceLabel(status) {
+  return {
+    bidirectional_confirmed: '双向确认',
+    single_sided_evidence: '单向证据',
+    'neighbor_mismatch': '对端不一致',
+    stale: '证据过期',
+    not_applicable: '不适用',
+    unknown: '未知',
+  }[status] || '未知'
+}
+
+function openLinksDialog() {
+  linksDialogVisible.value = true
+  loadLinks()
+}
+
+async function loadLinks() {
+  linksLoading.value = true
+  try {
+    const params = {}
+    if (linkFilters.site_id) params.site_id = linkFilters.site_id
+    const rackId = String(linkFilters.rack_id || '').trim()
+    if (rackId) params.rack_id = rackId
+    const limit = String(linkFilters.limit || '').trim()
+    if (limit) params.limit = limit
+    if (linkFilters.include_stale) params.include_stale = 'true'
+    const data = await getTopologyLinks(params)
+    linkItems.value = data?.links || []
+    linkSummary.value = {
+      total: linkItems.value.length,
+      truncated: Boolean(data?.truncated),
+      readModel: data?.graph_read_model || '',
+      unmanagedCount: (data?.unmanaged_links || []).length,
+      collectionAnomalies: Object.keys(data?.device_collection_status || {}).length,
+    }
+  } catch (error) {
+    linkItems.value = []
+    linkSummary.value = {
+      total: 0,
+      truncated: false,
+      readModel: '',
+      unmanagedCount: 0,
+      collectionAnomalies: 0,
+    }
+    ElMessage.error(errorText(error, '链路清单加载失败'))
+  } finally {
+    linksLoading.value = false
+  }
 }
 
 function nodeLabel(node) {
@@ -1150,6 +1309,14 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 12px;
+  margin-bottom: 12px;
+}
+
+.link-summary-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
   margin-bottom: 12px;
 }
 
