@@ -135,6 +135,7 @@
           </el-select>
           <el-button v-if="canManage" type="primary" :disabled="!baselineSnapshotId" @click="setBaseline">设为基线</el-button>
           <el-button v-if="canManage" :disabled="!activeDevice" @click="clearBaseline">清除基线</el-button>
+          <el-button :disabled="!baselineSnapshotId" @click="openRollbackPreview">回滚预览</el-button>
         </div>
 
         <el-table :data="deviceSnapshots" stripe size="small" max-height="240">
@@ -173,6 +174,87 @@
         <el-empty v-else description="暂无差异内容" :image-size="80" />
       </div>
     </el-drawer>
+
+    <el-dialog v-model="rollbackVisible" title="配置回滚预览" width="820px">
+      <el-alert
+        type="warning"
+        :closable="false"
+        show-icon
+        title="回滚预览只生成候选命令与风险守卫结果，不写库、不连接设备、不下发配置；正式恢复必须走变更工单与厂商恢复驱动。"
+        style="margin-bottom: 14px"
+      />
+      <el-form label-width="120px">
+        <el-form-item label="目标快照">
+          <span class="netops-rollback-meta">{{ rollbackSnapshotText || '-' }}</span>
+        </el-form-item>
+        <el-form-item label="命令行号">
+          <el-input
+            v-model="rollbackSelectedLines"
+            placeholder="留空为全量预览；填写差异新增行号，如 1,3,5"
+            clearable
+          />
+          <div class="netops-rollback-hint">行号按差异中新增行的顺序编号，留空时返回全量配置且不可直接执行。</div>
+        </el-form-item>
+      </el-form>
+      <div v-loading="rollbackLoading">
+        <template v-if="rollbackResult">
+          <div class="netops-detail-toolbar">
+            <el-tag size="small" :type="rollbackResult.mode === 'full' ? 'info' : 'primary'">
+              {{ rollbackResult.mode === 'full' ? '全量预览' : '按行预览' }}
+            </el-tag>
+            <el-tag size="small" :type="rollbackResult.executable ? 'success' : 'danger'">
+              {{ rollbackResult.executable ? '可进入执行审批' : '不可执行' }}
+            </el-tag>
+            <el-tag size="small" :type="rollbackRiskType(rollbackResult.guard?.max_risk)">
+              风险 {{ rollbackRiskLabel(rollbackResult.guard?.max_risk) }}
+            </el-tag>
+            <el-tag size="small" type="info">命令 {{ rollbackResult.line_count }} 条</el-tag>
+          </div>
+          <el-alert
+            v-if="rollbackResult.warning"
+            type="warning"
+            :closable="false"
+            show-icon
+            :title="rollbackResult.warning"
+            style="margin-bottom: 12px"
+          />
+          <el-alert
+            v-for="(item, index) in rollbackResult.blockers || []"
+            :key="`blocker-${index}`"
+            type="error"
+            :closable="false"
+            show-icon
+            :title="item"
+            style="margin-bottom: 8px"
+          />
+          <div v-if="rollbackResult.guard?.findings?.length" class="netops-section-title">风险命中</div>
+          <el-table
+            v-if="rollbackResult.guard?.findings?.length"
+            :data="rollbackResult.guard.findings"
+            size="small"
+            stripe
+            max-height="200"
+          >
+            <el-table-column prop="line" label="行" width="70" />
+            <el-table-column prop="reason" label="原因" width="170" />
+            <el-table-column label="等级" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="rollbackRiskType(row.risk)">{{ rollbackRiskLabel(row.risk) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="command" label="命令" min-width="240" show-overflow-tooltip />
+          </el-table>
+          <div class="netops-section-title">候选命令</div>
+          <pre v-if="rollbackResult.commands?.length" class="netops-drift-pre"><code>{{ (rollbackResult.commands || []).join('\n') }}</code></pre>
+          <el-empty v-else description="没有匹配的候选命令" :image-size="70" />
+        </template>
+        <el-empty v-else description="填写行号后生成预览" :image-size="80" />
+      </div>
+      <template #footer>
+        <el-button @click="rollbackVisible = false">关闭</el-button>
+        <el-button type="primary" :loading="rollbackLoading" @click="submitRollbackPreview">生成预览</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="historyVisible" :title="`漂移历史 · ${historyDeviceName}`" width="880px">
       <el-table v-loading="historyLoading" :data="historyRows" stripe size="small" max-height="460">
@@ -269,6 +351,7 @@ import {
   getDriftDeviceDiff,
   listConfigDriftNotifications,
   listDriftDeviceSnapshots,
+  previewConfigRollback,
   scanConfigDrift,
   setDriftDeviceBaseline,
   updateConfigDriftNotificationPolicy,
@@ -295,6 +378,15 @@ const baselineSnapshotId = ref('')
 const currentSnapshotId = ref('')
 const compareMode = ref('normalized')
 const diff = ref({})
+
+const rollbackVisible = ref(false)
+const rollbackLoading = ref(false)
+const rollbackSelectedLines = ref('')
+const rollbackResult = ref(null)
+const rollbackSnapshotText = computed(() => {
+  const item = deviceSnapshots.value.find((snapshot) => snapshot.id === baselineSnapshotId.value)
+  return item ? snapshotLabel(item) : baselineSnapshotId.value
+})
 
 const historyVisible = ref(false)
 const historyLoading = ref(false)
@@ -403,6 +495,47 @@ async function loadDiff() {
     current_id: currentSnapshotId.value,
     mode: compareMode.value,
   })
+}
+
+function parseLineNumbers(value) {
+  const text = String(value || '').trim()
+  if (!text) return []
+  return text
+    .split(/[,\s]+/)
+    .filter(Boolean)
+    .map((item) => Number(item))
+    .filter((item) => Number.isInteger(item) && item > 0)
+}
+
+function rollbackRiskLabel(value) {
+  return { low: '低', high: '高', critical: '严重' }[value] || '低'
+}
+
+function rollbackRiskType(value) {
+  return { low: 'success', high: 'warning', critical: 'danger' }[value] || 'info'
+}
+
+function openRollbackPreview() {
+  rollbackSelectedLines.value = ''
+  rollbackResult.value = null
+  rollbackVisible.value = true
+}
+
+async function submitRollbackPreview() {
+  if (!activeDevice.value || !baselineSnapshotId.value) {
+    ElMessage.warning('请先选择目标快照')
+    return
+  }
+  rollbackLoading.value = true
+  try {
+    rollbackResult.value = await previewConfigRollback({
+      device_id: activeDevice.value.device_id,
+      snapshot_id: baselineSnapshotId.value,
+      selected_lines: parseLineNumbers(rollbackSelectedLines.value),
+    })
+  } finally {
+    rollbackLoading.value = false
+  }
 }
 
 async function setBaseline() {
@@ -557,5 +690,17 @@ onUnmounted(() => clearTimeout(pollTimer))
 .netops-policy-muted {
   font-size: 12px;
   color: var(--el-text-color-placeholder);
+}
+
+.netops-rollback-meta {
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+}
+
+.netops-rollback-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--el-text-color-secondary);
 }
 </style>

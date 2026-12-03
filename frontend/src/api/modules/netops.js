@@ -157,6 +157,7 @@ export const listDriftDeviceSnapshots = (deviceId) => request.get(`/netops/confi
 export const getDriftDeviceDiff = (deviceId, params = {}) => request.get(`/netops/config-drift/devices/${deviceId}/diff/`, { params })
 export const setDriftDeviceBaseline = (deviceId, data) => request.put(`/netops/config-drift/devices/${deviceId}/baseline/`, data)
 export const clearDriftDeviceBaseline = (deviceId) => request.delete(`/netops/config-drift/devices/${deviceId}/baseline/`)
+export const previewConfigRollback = (data = {}) => request.post('/netops/config-drift/rollback-preview/', data)
 
 export const getComplianceOverview = () => request.get('/netops/compliance/overview/')
 export const listComplianceRules = () => request.get('/netops/compliance/rules/')

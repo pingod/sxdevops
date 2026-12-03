@@ -20,6 +20,7 @@ from . import (
     drift_notifications,
     drift_service,
     push_service,
+    rollback_preview_ops,
     search_service,
     template_render_ops,
     template_profile_ops,
@@ -404,6 +405,7 @@ class ConfigDriftViewSet(NetopsServiceViewSet):
         'device_snapshots': 'netops.config.view',
         'device_diff': 'netops.config.view',
         'set_baseline': 'netops.config.manage',
+        'rollback_preview': 'netops.config.view',
         'notification_policy': 'netops.config.view',
         'notification_log': 'netops.config.view',
     }
@@ -461,6 +463,14 @@ class ConfigDriftViewSet(NetopsServiceViewSet):
                 mode=str(params.get('mode') or 'normalized'),
             )
         return Response(result)
+
+    @action(detail=False, methods=['post'], url_path='rollback-preview')
+    def rollback_preview(self, request):
+        with engine_connection() as conn:
+            payload = _run(
+                rollback_preview_ops.preview, conn, request.data or {},
+            )
+        return Response(payload)
 
     @action(
         detail=False,
