@@ -1,6 +1,8 @@
 """Wave 2 配置全文搜索：查询、建议、索引、最近与保存的搜索。"""
 from __future__ import annotations
 
+import csv
+import io
 import json
 import uuid
 from datetime import datetime, timezone
@@ -135,6 +137,149 @@ ASSOCIATION_IPAM_LIMIT = 50
 ASSOCIATION_TOPOLOGY_LIMIT = 100
 
 INDEX_JOB_LIMIT = 100
+
+
+EXPORT_FORMATS = ('csv', 'xlsx', 'json', 'markdown')
+EXPORT_PAGE_SIZE = 100
+EXPORT_COLUMNS = (
+    '设备', '管理IP', '厂商', '平台', '站点', '快照时间',
+    '对象类型', '对象名称', '匹配类型', '行号', '内容',
+)
+
+
+def _export_rows(payload):
+    rows = []
+    for result in payload.get('results') or []:
+        for match in result.get('matches') or []:
+            rows.append((
+                result.get('hostname') or result.get('device_id') or '',
+                result.get('ip_address') or '',
+                result.get('vendor') or '',
+                result.get('platform') or '',
+                result.get('site') or '',
+                result.get('snapshot_time') or '',
+                match.get('object_type') or '',
+                match.get('object_key') or '',
+                match.get('match_reason') or '',
+                int(match.get('line') or 0),
+                match.get('content') or '',
+            ))
+    return rows
+
+
+def _export_markdown(query, payload):
+    interpretation = payload.get('interpretation') or {}
+    summary = payload.get('summary') or {}
+    lines = [
+        '# 配置搜索结果',
+        '',
+        f'- 查询：`{query}`',
+        f"- 类型：{interpretation.get('search_type') or ''}",
+        f"- 作用域：{payload.get('scope') or ''}",
+        f"- 命中设备：{summary.get('devices') or 0}",
+        f"- 命中行：{summary.get('matches') or 0}",
+        '',
+    ]
+    for result in payload.get('results') or []:
+        name = result.get('hostname') or result.get('device_id') or ''
+        lines.extend([
+            f"## {name} ({result.get('ip_address') or '-'})",
+            '',
+            f"快照：{result.get('snapshot_time') or '-'}，命中 {result.get('total_matches') or 0} 行。",
+            '',
+            '```text',
+        ])
+        for match in result.get('matches') or []:
+            lines.append(f"{int(match.get('line') or 0):>6}  {match.get('content') or ''}")
+        lines.extend(['```', ''])
+    return '\n'.join(lines)
+
+
+def _export_xlsx(payload):
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = '配置搜索结果'
+    sheet.append(list(EXPORT_COLUMNS))
+    rows = _export_rows(payload)
+    for row in rows:
+        sheet.append(list(row))
+    for column in sheet.columns:
+        width = max(
+            (len(str(cell.value or '')) for cell in column),
+            default=0,
+        )
+        sheet.column_dimensions[column[0].column_letter].width = min(80, max(12, width + 2))
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def export_search(payload, fmt, actor='', is_admin=False):
+    """按格式导出配置搜索结果；只用查询结果，不写业务表。"""
+    payload = payload if isinstance(payload, dict) else {}
+    fmt = str(fmt or 'csv').strip().lower()
+    if fmt not in EXPORT_FORMATS:
+        raise ValueError('导出格式只支持 csv、xlsx、json 或 markdown。')
+    query_text = str(payload.get('query') or '').strip()
+    if not query_text:
+        raise ValueError('查询条件不能为空。')
+    search_type, scope = validate_options(
+        payload.get('search_type'), payload.get('scope'),
+    )
+    if search_type == 'REGEX' and not is_admin:
+        raise PermissionError('正则配置搜索仅管理员可用')
+    filters = payload.get('filters') or {}
+    if not isinstance(filters, dict):
+        raise ValueError('filters 必须是对象')
+    result = _search_engine()['search_configurations'](
+        query=query_text,
+        requested_type=search_type,
+        scope=scope,
+        filters=filters,
+        page=1,
+        page_size=EXPORT_PAGE_SIZE,
+        context_lines=max(0, min(int(payload.get('context_lines') or 2), 8)),
+        include_sensitive=False,
+        actor_username=actor,
+    )
+    stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+    if fmt == 'json':
+        return {
+            'format': fmt,
+            'content': json.dumps(result, ensure_ascii=False, indent=2),
+            'content_type': 'application/json; charset=utf-8',
+            'filename': f'config_search_{stamp}.json',
+        }
+    if fmt == 'markdown':
+        return {
+            'format': fmt,
+            'content': _export_markdown(query_text, result),
+            'content_type': 'text/markdown; charset=utf-8',
+            'filename': f'config_search_{stamp}.md',
+        }
+    if fmt == 'xlsx':
+        return {
+            'format': fmt,
+            'content': _export_xlsx(result),
+            'content_type': (
+                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            ),
+            'filename': f'config_search_{stamp}.xlsx',
+        }
+    buffer = io.StringIO()
+    buffer.write('\ufeff')
+    writer = csv.writer(buffer)
+    writer.writerow(list(EXPORT_COLUMNS))
+    for row in _export_rows(result):
+        writer.writerow(list(row))
+    return {
+        'format': fmt,
+        'content': buffer.getvalue(),
+        'content_type': 'text/csv; charset=utf-8',
+        'filename': f'config_search_{stamp}.csv',
+    }
 
 
 def _row_dict(row):

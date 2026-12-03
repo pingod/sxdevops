@@ -1093,6 +1093,7 @@ class ConfigSearchViewSet(NetopsServiceViewSet):
         'index_jobs': 'netops.config.manage',
         'device_matches': 'netops.config.view',
         'associations': 'netops.config.view',
+        'export': 'netops.config.view',
         'recent': 'netops.config.view',
         'saved': 'netops.config.view',
         'saved_item': 'netops.config.view',
@@ -1148,6 +1149,24 @@ class ConfigSearchViewSet(NetopsServiceViewSet):
             metadata={'indexed': result.get('indexed_snapshots', 0)},
         )
         return Response(result, status=status.HTTP_202_ACCEPTED)
+
+    @action(detail=False, methods=['post'], url_path='export')
+    def export(self, request):
+        can_manage = bool(_permissions_map(request.user).get('manage'))
+        result = _run(
+            search_service.export_search,
+            request.data or {},
+            request.query_params.get('format') or 'csv',
+            actor=request.user.username,
+            is_admin=can_manage,
+        )
+        response = HttpResponse(
+            result['content'], content_type=result['content_type'],
+        )
+        response['Content-Disposition'] = (
+            f'attachment; filename="{result["filename"]}"'
+        )
+        return response
 
     @action(detail=False, methods=['get'])
     def associations(self, request):

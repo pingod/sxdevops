@@ -209,6 +209,7 @@ export const queryConfigSearch = (data) => request.post('/netops/config-search/q
 export const getConfigSearchSuggestions = (params = {}) => request.get('/netops/config-search/suggestions/', { params })
 export const getConfigSearchDeviceMatches = (deviceId, params = {}) => request.get(`/netops/config-search/devices/${deviceId}/matches/`, { params })
 export const getConfigSearchAssociations = (params = {}) => request.get('/netops/config-search/associations/', { params })
+export const exportConfigSearch = (data, format = 'csv') => request.post('/netops/config-search/export/', data, { params: { format }, responseType: 'blob' })
 export const getConfigSearchIndexStatus = () => request.get('/netops/config-search/index/status/')
 export const rebuildConfigSearchIndex = (data = {}) => request.post('/netops/config-search/index/rebuild/', data)
 export const listConfigSearchIndexJobs = (params = {}) => request.get('/netops/config-search/index/jobs/', { params })

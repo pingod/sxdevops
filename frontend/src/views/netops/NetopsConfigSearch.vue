@@ -87,6 +87,20 @@
           搜索
         </el-button>
         <el-button :disabled="!queryText" @click="openSaveDialog">保存条件</el-button>
+        <el-dropdown trigger="click" :disabled="!queryText.trim()" @command="handleExport">
+          <el-button :disabled="!queryText.trim()" :loading="exporting">
+            导出结果
+            <el-icon class="el-icon--right"><ArrowDown /></el-icon>
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="csv">CSV</el-dropdown-item>
+              <el-dropdown-item command="json">JSON</el-dropdown-item>
+              <el-dropdown-item command="markdown">Markdown</el-dropdown-item>
+              <el-dropdown-item command="xlsx">Excel</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
       </div>
 
       <div class="netops-search-filters">
@@ -382,11 +396,12 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Collection, Refresh, RefreshRight, Search } from '@element-plus/icons-vue'
+import { ArrowDown, Collection, Refresh, RefreshRight, Search } from '@element-plus/icons-vue'
 import {
   clearRecentConfigSearches,
   createSavedConfigSearch,
   deleteSavedConfigSearch,
+  exportConfigSearch,
   getConfigSearchIndexStatus,
   getConfigSearchAssociations,
   getConfigSearchDeviceMatches,
@@ -415,6 +430,7 @@ const searched = ref(false)
 const searchResult = ref({})
 const indexStatus = ref({})
 const rebuilding = ref(false)
+const exporting = ref(false)
 const indexJobsVisible = ref(false)
 const indexJobsLoading = ref(false)
 const indexJobs = ref([])
@@ -494,6 +510,38 @@ function searchPayload() {
     include_sensitive: includeSensitive.value,
     sensitive_confirmed: includeSensitive.value,
     sensitive_reason: includeSensitive.value ? sensitiveReason.value.trim() : '',
+  }
+}
+
+const EXPORT_EXTENSIONS = { csv: 'csv', json: 'json', markdown: 'md', xlsx: 'xlsx' }
+const EXPORT_LABELS = { csv: 'CSV', json: 'JSON', markdown: 'Markdown', xlsx: 'Excel' }
+
+async function handleExport(format) {
+  const query = queryText.value.trim()
+  if (!query || exporting.value) return
+  exporting.value = true
+  try {
+    const payload = {
+      query,
+      search_type: searchType.value,
+      scope: scope.value,
+      filters: activeFilters(),
+      context_lines: contextLines.value,
+    }
+    const response = await exportConfigSearch(payload, format)
+    const blob = response instanceof Blob ? response : new Blob([response])
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')
+    const url = window.URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `config_search_${stamp}.${EXPORT_EXTENSIONS[format] || 'dat'}`
+    link.click()
+    window.URL.revokeObjectURL(url)
+    ElMessage.success(`已导出 ${EXPORT_LABELS[format] || format} 结果（最多 100 条命中设备）`)
+  } catch {
+    // 请求拦截器已统一提示错误原因。
+  } finally {
+    exporting.value = false
   }
 }
 
