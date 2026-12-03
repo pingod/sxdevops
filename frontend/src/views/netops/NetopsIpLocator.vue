@@ -425,6 +425,7 @@
               <span class="netops-device-sub">共 {{ arpStats.total }} 条，TTL {{ arpStats.ttl_seconds || '-' }} 秒</span>
             </div>
             <div class="workbench-card-actions">
+              <el-button v-if="canLocate" type="primary" :loading="arpSweeping" @click="sweepArp">立即采集</el-button>
               <el-button :loading="loading.arp" @click="loadArp">刷新</el-button>
             </div>
           </div>
@@ -450,6 +451,56 @@
               <template #default="{ row }">{{ formatTime(row.updated_at || row.last_seen || row.cached_at) }}</template>
             </el-table-column>
             <template #empty><el-empty description="暂无 ARP 事实" :image-size="70" /></template>
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane label="IP 资产" name="inventory">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-input v-model="inventoryKeyword" clearable placeholder="搜索 IP / 掩码 / 设备 / 类型 / 站点" style="width: 280px" />
+              <span class="netops-device-sub">共 {{ inventoryStats.total }} 条 IP 资产</span>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button :loading="loading.inventory" @click="loadInventory">刷新</el-button>
+            </div>
+          </div>
+          <div v-if="inventoryTypeRows.length || inventorySiteRows.length" class="netops-inventory-stats">
+            <div class="netops-inventory-group">
+              <span class="netops-inventory-label">类型分布</span>
+              <el-tag v-for="[type, count] in inventoryTypeRows" :key="`type-${type}`" size="small" type="info">
+                {{ type || '未知' }} · {{ count }}
+              </el-tag>
+            </div>
+            <div class="netops-inventory-group">
+              <span class="netops-inventory-label">站点分布</span>
+              <el-tag v-for="[site, count] in inventorySiteRows" :key="`site-${site}`" size="small">
+                {{ site || '未归属' }} · {{ count }}
+              </el-tag>
+            </div>
+          </div>
+          <el-table v-loading="loading.inventory" :data="filteredInventory" size="small" stripe max-height="560">
+            <el-table-column prop="ip" label="IP" width="150" />
+            <el-table-column prop="mask" label="掩码" width="140" />
+            <el-table-column label="设备 / 接口" min-width="210">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span>{{ row.device_name || row.device_id || '-' }}</span>
+                  <span class="netops-device-sub">{{ row.interface || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="类型" width="110">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.type === 'static' ? 'success' : 'info'">{{ row.type || '-' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="站点" min-width="140">
+              <template #default="{ row }">{{ row.site_name || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="最近发现" width="170">
+              <template #default="{ row }">{{ formatTime(row.last_seen) }}</template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无 IP 资产" :image-size="70" /></template>
           </el-table>
         </el-tab-pane>
 
@@ -903,6 +954,8 @@ import {
   diagnoseIpPath,
   getArpTable,
   getBgpRoutes,
+  getIpInventory,
+  triggerArpSweep,
   getMacChanges,
   listEndpointHistory,
   getRouteCache,
@@ -1027,8 +1080,8 @@ const macLocating = ref(false)
 const macLocateResult = ref(null)
 const macLocateSites = ref([])
 const macLocateSitesLoaded = ref(false)
-const loading = reactive({ endpoints: false, arp: false })
-const loaded = reactive({ endpoints: false, arp: false, routes: false, bgp: false, neighbors: false, mac: false })
+const loading = reactive({ endpoints: false, arp: false, inventory: false })
+const loaded = reactive({ endpoints: false, arp: false, inventory: false, routes: false, bgp: false, neighbors: false, mac: false })
 const routeLoading = ref(false)
 const bgpLoading = ref(false)
 const neighborLoading = ref(false)
@@ -1054,6 +1107,10 @@ const endpoints = ref([])
 const arpEntries = ref([])
 const endpointKeyword = ref('')
 const arpKeyword = ref('')
+const arpSweeping = ref(false)
+const inventoryEntries = ref([])
+const inventoryKeyword = ref('')
+const inventoryStats = reactive({ total: 0, type_stats: {}, site_stats: {}, table_name: 'ip_inventory', generated_at: '' })
 
 const filteredEndpoints = computed(() => {
   const keyword = endpointKeyword.value.trim().toLowerCase()
@@ -1068,6 +1125,16 @@ const filteredArp = computed(() => {
   return arpEntries.value.filter((row) => ['ip', 'mac', 'device_name', 'device_id', 'interface']
     .some((key) => String(row[key] || '').toLowerCase().includes(keyword)))
 })
+
+const filteredInventory = computed(() => {
+  const keyword = inventoryKeyword.value.trim().toLowerCase()
+  if (!keyword) return inventoryEntries.value
+  return inventoryEntries.value.filter((row) => ['ip', 'mask', 'device_name', 'device_id', 'interface', 'type', 'site_name']
+    .some((key) => String(row[key] || '').toLowerCase().includes(keyword)))
+})
+
+const inventoryTypeRows = computed(() => Object.entries(inventoryStats.type_stats || {}))
+const inventorySiteRows = computed(() => Object.entries(inventoryStats.site_stats || {}).slice(0, 6))
 
 function errorMessage(error, fallback) {
   return error?.response?.data?.detail || fallback
@@ -1344,6 +1411,42 @@ async function loadArp() {
   }
 }
 
+async function sweepArp() {
+  arpSweeping.value = true
+  try {
+    const data = await triggerArpSweep()
+    const table = data?.data || {}
+    arpEntries.value = table.entries || []
+    arpStats.total = table.total ?? arpEntries.value.length
+    arpStats.out_of_scope_total = table.out_of_scope_total || 0
+    arpStats.ttl_seconds = table.ttl_seconds || 0
+    loaded.arp = true
+    if (data?.message) ElMessage.success(data.message)
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '触发 ARP 采集失败'))
+  } finally {
+    arpSweeping.value = false
+  }
+}
+
+async function loadInventory() {
+  loading.inventory = true
+  try {
+    const data = await getIpInventory()
+    inventoryEntries.value = data?.entries || []
+    inventoryStats.total = data?.total ?? inventoryEntries.value.length
+    inventoryStats.type_stats = data?.type_stats || {}
+    inventoryStats.site_stats = data?.site_stats || {}
+    inventoryStats.table_name = data?.table_name || 'ip_inventory'
+    inventoryStats.generated_at = data?.generated_at || ''
+    loaded.inventory = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载 IP 资产明细失败'))
+  } finally {
+    loading.inventory = false
+  }
+}
+
 function neighborStateType(state) {
   const value = String(state || '').toLowerCase()
   if (['established', 'full', 'up', 'two-way'].includes(value)) return 'success'
@@ -1617,6 +1720,7 @@ function onTabChange(name) {
   if (name === 'mac-locate') loadMacLocateSites()
   if (name === 'endpoints' && !loaded.endpoints) loadEndpoints()
   if (name === 'arp' && !loaded.arp) loadArp()
+  if (name === 'inventory' && !loaded.inventory) loadInventory()
   if (name === 'routes' && !loaded.routes) loadRoutes()
   if (name === 'bgp' && !loaded.bgp) loadBgp()
   if (name === 'neighbors' && !loaded.neighbors) loadNeighbors()
@@ -1686,5 +1790,25 @@ onUnmounted(() => {
   display: flex;
   justify-content: flex-end;
   margin-top: 12px;
+}
+
+.netops-inventory-stats {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px 0 12px;
+}
+
+.netops-inventory-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.netops-inventory-label {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  min-width: 64px;
 }
 </style>

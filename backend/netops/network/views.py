@@ -26,6 +26,7 @@ from . import ipam_prefix_ops
 from . import ipam_utilization_ops
 from . import ip_locator_run_ops
 from . import interface_sync_ops
+from . import locator_inventory_ops
 from . import locator_ops_service
 from . import mac_locate_ops
 from . import mac_vendor_ops
@@ -3095,6 +3096,8 @@ class IpLocatorViewSet(NetopsServiceViewSet):
         'mac_vendor': 'netops.locate.view',
         'endpoints': 'netops.locate.view',
         'arp_table': 'netops.locate.view',
+        'arp_sweep': 'netops.locate.operate',
+        'ip_inventory': 'netops.locate.view',
         'mac_changes': 'netops.locate.view',
         'endpoint_history': 'netops.locate.view',
         'route_cache': 'netops.locate.view',
@@ -3198,6 +3201,43 @@ class IpLocatorViewSet(NetopsServiceViewSet):
     @action(detail=False, methods=['get'], url_path='arp-table')
     def arp_table(self, request):
         payload = self.call_service('ip_locator_service', 'get_arp_table')
+        return Response(payload)
+
+    @action(detail=False, methods=['post'], url_path='arp-sweep')
+    def arp_sweep(self, request):
+        try:
+            payload = _run(
+                locator_inventory_ops.trigger_arp_sweep,
+                self._run_async,
+            )
+        except Exception:  # noqa: BLE001 - 失败写事件墙后继续抛出
+            mirror_failure(
+                request,
+                action='netops.locate.arp_sweep',
+                title='ARP 手动采集失败',
+                error='ARP 采集失败，请检查采集锁、设备可达性与 SNMP 策略。',
+                resource_type='netops.locate.arp_sweep',
+            )
+            raise
+        sweep = payload.get('sweep') or {}
+        mirror_event(
+            request,
+            action='netops.locate.arp_sweep',
+            title='手动触发 ARP 采集',
+            summary=str(payload.get('message') or ''),
+            resource_type='netops.locate.arp_sweep',
+            metadata={
+                'skipped': bool(sweep.get('skipped')),
+                'eligible_devices': sweep.get('eligible_devices') or 0,
+                'collected_entries': sweep.get('collected_entries') or 0,
+                'total': (payload.get('data') or {}).get('total') or 0,
+            },
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['get'], url_path='ip-inventory')
+    def ip_inventory(self, request):
+        payload = _run(locator_inventory_ops.ip_inventory)
         return Response(payload)
 
     @action(detail=False, methods=['get'], url_path='mac-changes')

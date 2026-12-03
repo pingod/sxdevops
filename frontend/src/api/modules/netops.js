@@ -760,6 +760,8 @@ export const createIpamRoutingContext = (data) => request.post('/netops/ipam-rou
 export const updateIpamRoutingContext = (id, data) => request.put(`/netops/ipam-routing-contexts/${id}/`, data)
 export const listNetworkEndpoints = () => request.get('/netops/ip-locator/endpoints/')
 export const getArpTable = () => request.get('/netops/ip-locator/arp-table/')
+export const triggerArpSweep = () => request.post('/netops/ip-locator/arp-sweep/')
+export const getIpInventory = () => request.get('/netops/ip-locator/ip-inventory/')
 export const getMacChanges = (params = {}) => request.get('/netops/ip-locator/mac-changes/', { params })
 export const listEndpointHistory = (params = {}) => request.get('/netops/ip-locator/endpoint-history/', { params })
 export const getRouteCache = (params = {}) => request.get('/netops/ip-locator/route-cache/', { params })
