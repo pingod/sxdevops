@@ -463,6 +463,7 @@ export const getDeviceHealthOverview = (params = {}) => request.get('/netops/dev
 export const getDeviceHealthHistory = (params = {}) => request.get('/netops/device-health/history/', { params })
 export const getDeviceHealthDetail = (deviceId) => request.get(`/netops/device-health/devices/${deviceId}/`)
 export const getDeviceHealthTrend = (deviceId, params = {}) => request.get(`/netops/device-health/devices/${deviceId}/trend/`, { params })
+export const getMonitoringHealthDevices = (params = {}) => request.get('/netops/monitoring/health-devices/', { params })
 export const getCapacityForecast = () => request.get('/netops/capacity/forecast/')
 export const getCapacityDeviceTrend = (id, params = {}) => request.get(`/netops/capacity/devices/${id}/trend/`, { params })
 export const listCapacitySnapshots = (params = {}) => request.get('/netops/capacity/snapshots/', { params })

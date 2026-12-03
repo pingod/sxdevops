@@ -18,7 +18,7 @@
         <div class="stat-value">{{ scoreText }}</div>
         <div class="stat-label">平均健康分</div>
       </div>
-      <div class="audit-card audit-card--inline audit-card--warning">
+      <div class="audit-card audit-card--inline audit-card--warning is-clickable" @click="drillDown('critical')">
         <div class="stat-value">{{ summary.critical || 0 }}</div>
         <div class="stat-label">严重设备</div>
       </div>
@@ -136,6 +136,119 @@
           </el-table>
         </el-tab-pane>
 
+        <el-tab-pane label="设备明细" name="devices">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-select v-model="deviceFilters.health_status" style="width: 120px" @change="reloadDevices">
+                <el-option label="全部健康状态" value="all" />
+                <el-option label="健康" value="healthy" />
+                <el-option label="警告" value="warning" />
+                <el-option label="严重" value="critical" />
+                <el-option label="未知" value="unknown" />
+              </el-select>
+              <el-select v-model="deviceFilters.availability_status" style="width: 110px" @change="reloadDevices">
+                <el-option label="全部可用性" value="all" />
+                <el-option label="在线" value="online" />
+                <el-option label="离线" value="offline" />
+                <el-option label="未知" value="unknown" />
+              </el-select>
+              <el-select v-model="deviceFilters.collection_status" style="width: 120px" @change="reloadDevices">
+                <el-option label="全部采集状态" value="all" />
+                <el-option label="正常" value="healthy" />
+                <el-option label="失败" value="failed" />
+                <el-option label="部分失败" value="partial_failed" />
+                <el-option label="过期" value="stale" />
+                <el-option label="未配置" value="unconfigured" />
+                <el-option label="未知" value="unknown" />
+              </el-select>
+              <el-select v-model="deviceFilters.severity" style="width: 120px" @change="reloadDevices">
+                <el-option label="全部告警级别" value="all" />
+                <el-option label="严重告警" value="critical" />
+                <el-option label="重要告警" value="major" />
+                <el-option label="警告告警" value="warning" />
+              </el-select>
+              <el-input
+                v-model="deviceFilters.problem_type"
+                placeholder="问题类型，如 cpu / timeout"
+                clearable
+                style="width: 200px"
+                @keyup.enter="reloadDevices"
+                @clear="reloadDevices"
+              />
+            </div>
+            <div class="workbench-card-actions">
+              <el-button :loading="devicesLoading" @click="loadDevices">
+                <el-icon><RefreshRight /></el-icon>
+                查询
+              </el-button>
+            </div>
+          </div>
+
+          <el-table
+            v-loading="devicesLoading"
+            :data="healthDevices"
+            stripe
+            empty-text="没有符合筛选条件的设备"
+            @row-click="openDetail"
+          >
+            <el-table-column label="设备" min-width="180">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.hostname || row.id }}</span>
+                  <span class="netops-device-sub">{{ row.ip_address || row.id }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="站点 / 角色" min-width="140">
+              <template #default="{ row }">{{ row.site || '-' }} / {{ row.role || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="健康状态" width="110">
+              <template #default="{ row }">
+                <el-tag size="small" :type="healthTagType(row.health_status)">
+                  {{ healthLabel(row.health_status) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="健康分" width="170">
+              <template #default="{ row }">
+                <el-progress
+                  :percentage="healthPercent(row)"
+                  :status="healthProgressStatus(row.health_status)"
+                  :stroke-width="8"
+                />
+              </template>
+            </el-table-column>
+            <el-table-column label="开放告警" width="130">
+              <template #default="{ row }">
+                严重 {{ row.critical_open_alerts || 0 }} / 重要 {{ row.major_open_alerts || 0 }} / 警告 {{ row.warning_open_alerts || 0 }}
+              </template>
+            </el-table-column>
+            <el-table-column label="采集状态" width="110">
+              <template #default="{ row }">
+                <el-tag size="small" :type="collectionTagType(row.collection_status)">
+                  {{ collectionLabel(row.collection_status) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="可用性" width="90">
+              <template #default="{ row }">{{ availabilityLabel(row.availability_status) }}</template>
+            </el-table-column>
+            <el-table-column label="健康摘要" min-width="220">
+              <template #default="{ row }">{{ row.health_summary || '-' }}</template>
+            </el-table-column>
+          </el-table>
+
+          <div class="netops-pagination">
+            <el-pagination
+              v-model:current-page="devicePage"
+              :page-size="deviceLimit"
+              :total="deviceTotal"
+              layout="total, prev, pager, next"
+              @current-change="loadDevices"
+            />
+          </div>
+        </el-tab-pane>
+
         <el-tab-pane label="历史趋势" name="history">
           <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
             <div class="workbench-toolbar-left">
@@ -219,6 +332,7 @@ import {
   getDeviceHealthHistory,
   getDeviceHealthOverview,
   getDeviceHealthTrend,
+  getMonitoringHealthDevices,
   recordHealthSample,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
@@ -234,6 +348,19 @@ const sampleHint = ref('')
 const summary = ref({})
 const topRiskyDevices = ref([])
 const scopeLimited = ref(false)
+
+const deviceFilters = ref({
+  health_status: 'all',
+  availability_status: 'all',
+  collection_status: 'all',
+  severity: 'all',
+  problem_type: '',
+})
+const healthDevices = ref([])
+const devicesLoading = ref(false)
+const deviceTotal = ref(0)
+const devicePage = ref(1)
+const deviceLimit = 20
 
 const historyHours = ref(24)
 const history = ref({})
@@ -348,6 +475,55 @@ async function load() {
     }
   } finally {
     loading.value = false
+  }
+}
+
+async function loadDevices() {
+  devicesLoading.value = true
+  try {
+    const params = {
+      limit: deviceLimit,
+      offset: (devicePage.value - 1) * deviceLimit,
+    }
+    const filters = deviceFilters.value
+    if (filters.health_status && filters.health_status !== 'all') {
+      params.health_status = filters.health_status
+    }
+    if (filters.availability_status && filters.availability_status !== 'all') {
+      params.availability_status = filters.availability_status
+    }
+    if (filters.collection_status && filters.collection_status !== 'all') {
+      params.collection_status = filters.collection_status
+    }
+    if (filters.severity && filters.severity !== 'all') {
+      params.severity = filters.severity
+    }
+    if (filters.problem_type && filters.problem_type.trim()) {
+      params.problem_type = filters.problem_type.trim()
+    }
+    const data = await getMonitoringHealthDevices(params)
+    healthDevices.value = data?.items || []
+    deviceTotal.value = Number(data?.total || 0)
+  } catch (error) {
+    healthDevices.value = []
+    deviceTotal.value = 0
+    ElMessage.error(errorText(error, '加载设备明细失败'))
+  } finally {
+    devicesLoading.value = false
+  }
+}
+
+async function reloadDevices() {
+  devicePage.value = 1
+  await loadDevices()
+}
+
+function drillDown(healthStatus) {
+  deviceFilters.value.health_status = healthStatus || 'all'
+  if (activeTab.value === 'devices') {
+    reloadDevices()
+  } else {
+    activeTab.value = 'devices'
   }
 }
 
@@ -493,6 +669,9 @@ async function sampleNow() {
 }
 
 watch(activeTab, async (tab) => {
+  if (tab === 'devices') {
+    await loadDevices()
+  }
   if (tab === 'history') {
     if (!historySeries.value.length) await loadHistory()
     await nextTick()
@@ -555,5 +734,20 @@ onBeforeUnmount(() => {
 .netops-trend-canvas {
   width: 100%;
   height: 320px;
+}
+
+.audit-card.is-clickable {
+  cursor: pointer;
+  transition: box-shadow 0.2s ease;
+}
+
+.audit-card.is-clickable:hover {
+  box-shadow: 0 0 0 1px var(--el-color-warning-light-5) inset;
+}
+
+.netops-pagination {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
 }
 </style>
