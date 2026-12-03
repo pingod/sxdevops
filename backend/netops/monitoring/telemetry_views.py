@@ -13,6 +13,7 @@ from netops.core.views import NetopsServiceViewSet, translate_engine_exception
 from . import (
     collector_compile_service,
     metric_profile_ops,
+    oid_catalog_ops,
     plan_compile_test,
     snmp_module_ops,
     snmp_service,
@@ -943,6 +944,32 @@ class TelemetryViewSet(NetopsServiceViewSet):
             except Exception as exc:  # noqa: BLE001
                 raise translate_engine_exception(exc) from exc
         return Response(result)
+
+    # ----- 内置 SNMP 指标目录（只读） -----
+
+    @action(detail=False, methods=['get'], url_path='oid-catalog')
+    def oid_catalog(self, request):
+        page, page_size = _page(request)
+        with engine_connection() as conn:
+            payload = _run(
+                oid_catalog_ops.list_catalog, conn,
+                search=request.query_params.get('search') or '',
+                vendor=request.query_params.get('vendor') or '',
+                feature_domain=request.query_params.get('feature_domain') or '',
+                local_state=request.query_params.get('local_state') or '',
+                page=page,
+                page_size=page_size,
+            )
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['get'],
+        url_path=r'oid-catalog/(?P<module_key>[^/]+)',
+    )
+    def oid_catalog_detail(self, request, module_key=None):
+        with engine_connection() as conn:
+            payload = _run(oid_catalog_ops.get_catalog_entry, conn, module_key)
+        return Response(payload)
 
     # ----- SNMP 型号指标模板 -----
 

@@ -39,6 +39,10 @@
             <el-icon><RefreshRight /></el-icon>
             刷新
           </el-button>
+          <el-button @click="openCatalog">
+            <el-icon><Collection /></el-icon>
+            内置目录
+          </el-button>
           <el-button v-if="canManage" type="primary" @click="openPlanDialog()">
             <el-icon><Plus /></el-icon>
             新建计划
@@ -510,6 +514,183 @@
         <el-button type="primary" :loading="compileTestLoading" @click="runCompileTest">重新自检</el-button>
       </template>
     </el-dialog>
+    <el-dialog v-model="catalogVisible" title="内置 SNMP 指标目录" width="1080px">
+      <div class="netops-catalog-toolbar">
+        <el-input
+          v-model="catalogQuery.search"
+          placeholder="模块、变体、指标名或 OID"
+          clearable
+          style="width: 250px"
+          @keyup.enter="applyCatalogFilters"
+        />
+        <el-select
+          v-model="catalogQuery.vendor"
+          clearable
+          placeholder="厂商"
+          style="width: 150px"
+          @change="applyCatalogFilters"
+        >
+          <el-option
+            v-for="vendor in catalogVendors"
+            :key="vendor"
+            :label="vendor.toUpperCase()"
+            :value="vendor"
+          />
+        </el-select>
+        <el-select
+          v-model="catalogQuery.local_state"
+          clearable
+          placeholder="本地目录"
+          style="width: 160px"
+          @change="applyCatalogFilters"
+        >
+          <el-option label="已导入本地" value="imported" />
+          <el-option label="尚未导入" value="missing" />
+        </el-select>
+        <el-button :loading="catalogLoading" @click="applyCatalogFilters">查询</el-button>
+        <span class="netops-muted">目录版本 {{ catalog.catalog_version || '-' }}</span>
+      </div>
+      <div v-if="catalog.summary" class="netops-catalog-stats">
+        <span>内置模块 <b>{{ catalog.summary.module_count }}</b></span>
+        <span>内置变体 <b>{{ catalog.summary.variant_count }}</b></span>
+        <span>覆盖厂商 <b>{{ catalog.summary.vendor_count }}</b></span>
+        <span>指标条目 <b>{{ catalog.summary.metric_count }}</b></span>
+        <span>已导入模块 <b>{{ catalog.summary.imported_module_count }}</b></span>
+        <span>已导入变体 <b>{{ catalog.summary.imported_variant_count }}</b></span>
+      </div>
+      <el-table
+        v-loading="catalogLoading"
+        :data="catalog.items"
+        size="small"
+        stripe
+        style="margin-top: 8px"
+      >
+        <el-table-column prop="module_key" label="模块键" min-width="180" />
+        <el-table-column prop="display_name" label="名称" min-width="170" />
+        <el-table-column label="厂商" width="100">
+          <template #default="{ row }">
+            <el-tag size="small" effect="plain">{{ (row.vendor || '-').toUpperCase() }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="feature_domain" label="指标域" width="100" />
+        <el-table-column label="变体" min-width="190">
+          <template #default="{ row }">
+            <div class="netops-device-cell">
+              <span class="netops-device-name">{{ row.variant.variant_key }}</span>
+              <span class="netops-device-sub">{{ row.variant.status }} · {{ row.variant.metric_count }} 项指标</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="本地" width="110">
+          <template #default="{ row }">
+            <el-tag
+              v-if="row.local.variant_exists"
+              size="small"
+              :type="row.local.variant_enabled ? 'success' : 'info'"
+            >
+              {{ row.local.variant_enabled ? '已启用' : '已停用' }}
+            </el-tag>
+            <el-tag v-else-if="row.local.module_exists" size="small" type="warning">仅模块</el-tag>
+            <el-tag v-else size="small" type="info">未导入</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="90" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="openCatalogEntry(row)">详情</el-button>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="没有匹配的内置模块" :image-size="70" />
+        </template>
+      </el-table>
+      <el-pagination
+        v-if="catalog.total > catalogQuery.page_size"
+        v-model:current-page="catalogQuery.page"
+        :page-size="catalogQuery.page_size"
+        :total="catalog.total"
+        layout="prev, pager, next, total"
+        style="margin-top: 10px"
+        @current-change="loadCatalog"
+      />
+      <template #footer>
+        <el-button @click="catalogVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+    <el-dialog
+      v-model="catalogEntryVisible"
+      :title="catalogEntryTitle"
+      width="960px"
+      append-to-body
+    >
+      <div v-loading="catalogEntryLoading">
+        <el-descriptions v-if="catalogEntry" :column="3" border size="small">
+          <el-descriptions-item label="模块键">{{ catalogEntry.module_key }}</el-descriptions-item>
+          <el-descriptions-item label="厂商">{{ (catalogEntry.vendor || '-').toUpperCase() }}</el-descriptions-item>
+          <el-descriptions-item label="平台">{{ catalogEntry.cli_platform || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="指标域">{{ catalogEntry.feature_domain || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="MIB 包">{{ catalogEntry.variant.mib_bundle_id || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="变体状态">
+            <el-tag size="small" :type="variantStatusType(catalogEntry.variant.status)">
+              {{ catalogEntry.variant.status }}
+            </el-tag>
+          </el-descriptions-item>
+          <el-descriptions-item label="支持平台">
+            {{ catalogEntry.variant.supported_platforms.join('、') || '-' }}
+          </el-descriptions-item>
+          <el-descriptions-item label="支持型号">
+            {{ catalogEntry.variant.supported_models.join('、') || '-' }}
+          </el-descriptions-item>
+          <el-descriptions-item label="本地状态">
+            {{ catalogEntry.local.variant_exists
+              ? `已导入（${catalogEntry.local.variant_enabled ? '启用' : '停用'}）`
+              : catalogEntry.local.module_exists ? '仅模块' : '未导入' }}
+          </el-descriptions-item>
+        </el-descriptions>
+        <template v-if="catalogEntry">
+          <div class="netops-catalog-lists">
+            <div>
+              <span class="netops-muted">WALK</span>
+              <div>{{ catalogEntry.oid_config.walk.join('、') || '-' }}</div>
+            </div>
+            <div>
+              <span class="netops-muted">GET</span>
+              <div>{{ catalogEntry.oid_config.get.join('、') || '-' }}</div>
+            </div>
+            <div>
+              <span class="netops-muted">MIB 来源</span>
+              <div>{{ catalogEntry.oid_config.mib_sources.join('、') || '-' }}</div>
+            </div>
+          </div>
+          <el-table
+            :data="catalogEntry.oid_config.metrics"
+            size="small"
+            stripe
+            style="margin-top: 12px"
+          >
+            <el-table-column prop="name" label="指标" width="180" />
+            <el-table-column prop="oid" label="OID" min-width="200" />
+            <el-table-column prop="type" label="类型" width="110" />
+            <el-table-column label="单位" width="80">
+              <template #default="{ row }">{{ row.unit || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="索引" width="100">
+              <template #default="{ row }">{{ (row.indexes || []).join(',') || '-' }}</template>
+            </el-table-column>
+            <el-table-column prop="help" label="说明" min-width="220" show-overflow-tooltip />
+          </el-table>
+          <div
+            v-if="catalogEntry.oid_config.metrics_truncated"
+            class="netops-muted"
+            style="margin-top: 8px"
+          >
+            指标条目过多，仅展示前 200 条。
+          </div>
+        </template>
+      </div>
+      <template #footer>
+        <el-button @click="catalogEntryVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
     <el-dialog v-model="collectorDialogVisible"
       :title="collectorEditing ? '编辑 SNMP 采集器' : '新建 SNMP 采集器'" width="560px">
       <el-form label-width="110px">
@@ -590,7 +771,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Connection, Plus, RefreshRight } from '@element-plus/icons-vue'
+import { Collection, Connection, Plus, RefreshRight } from '@element-plus/icons-vue'
 import {
   compileSnmpCollector,
   compileTestSnmpPlan,
@@ -602,10 +783,12 @@ import {
   deleteSnmpModule,
   deleteSnmpModuleVariant,
   deleteSnmpPlan,
+  getSnmpOidCatalogEntry,
   listSnmpCollectorConfigs,
   listSnmpCollectors,
   listSnmpModuleVariants,
   listSnmpModules,
+  listSnmpOidCatalog,
   listSnmpPlans,
   previewSnmpPlan,
   publishSnmpCollector,
@@ -707,6 +890,33 @@ const compileTestVisible = ref(false)
 const compileTestLoading = ref(false)
 const compileTestPlanId = ref('')
 const compileTestResult = ref(null)
+
+const catalogVisible = ref(false)
+const catalogLoading = ref(false)
+const catalog = ref({
+  items: [],
+  total: 0,
+  summary: null,
+  vendors: [],
+  catalog_version: '',
+})
+const catalogQuery = reactive({
+  search: '',
+  vendor: '',
+  local_state: '',
+  page: 1,
+  page_size: 20,
+})
+const catalogVendors = computed(() => catalog.value.vendors || [])
+
+const catalogEntryVisible = ref(false)
+const catalogEntryLoading = ref(false)
+const catalogEntry = ref(null)
+const catalogEntryTitle = computed(() => (
+  catalogEntry.value
+    ? `内置目录 · ${catalogEntry.value.display_name || catalogEntry.value.module_key}`
+    : '内置目录详情'
+))
 
 const enabledPlans = computed(() => plans.value.filter(item => item.enabled).length)
 const enabledModulesList = computed(() => modules.value.filter(item => item.enabled))
@@ -906,6 +1116,54 @@ async function runCompileTest() {
     compileTestVisible.value = false
   } finally {
     compileTestLoading.value = false
+  }
+}
+
+function openCatalog() {
+  catalogVisible.value = true
+  loadCatalog()
+}
+
+function applyCatalogFilters() {
+  catalogQuery.page = 1
+  loadCatalog()
+}
+
+async function loadCatalog() {
+  catalogLoading.value = true
+  try {
+    const data = await listSnmpOidCatalog({
+      search: catalogQuery.search.trim() || undefined,
+      vendor: catalogQuery.vendor || undefined,
+      local_state: catalogQuery.local_state || undefined,
+      page: catalogQuery.page,
+      page_size: catalogQuery.page_size,
+    })
+    catalog.value = {
+      items: data?.items || [],
+      total: data?.total || 0,
+      summary: data?.summary || null,
+      vendors: data?.vendors || [],
+      catalog_version: data?.catalog_version || '',
+    }
+  } catch (error) {
+    ElMessage.error(errorText(error, '读取内置指标目录失败'))
+  } finally {
+    catalogLoading.value = false
+  }
+}
+
+async function openCatalogEntry(row) {
+  catalogEntry.value = null
+  catalogEntryVisible.value = true
+  catalogEntryLoading.value = true
+  try {
+    catalogEntry.value = await getSnmpOidCatalogEntry(row.module_key)
+  } catch (error) {
+    ElMessage.error(errorText(error, '读取内置目录详情失败'))
+    catalogEntryVisible.value = false
+  } finally {
+    catalogEntryLoading.value = false
   }
 }
 
@@ -1323,5 +1581,40 @@ onMounted(loadAll)
 .netops-muted {
   color: var(--el-text-color-secondary);
   font-size: 12px;
+}
+
+.netops-catalog-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.netops-catalog-stats {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: var(--el-fill-color-lighter);
+  color: var(--el-text-color-regular);
+  font-size: 12px;
+}
+
+.netops-catalog-stats b {
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+}
+
+.netops-catalog-lists {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-all;
 }
 </style>

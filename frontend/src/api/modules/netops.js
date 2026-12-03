@@ -508,6 +508,8 @@ export const testSnmpModule = (id) => request.post(`/netops/telemetry/modules/${
 export const publishSnmpModule = (id) => request.post(`/netops/telemetry/modules/${id}/publish/`)
 export const testSnmpModuleVariant = (id) => request.post(`/netops/telemetry/module-variants/${id}/test/`)
 export const publishSnmpModuleVariant = (id) => request.post(`/netops/telemetry/module-variants/${id}/publish/`)
+export const listSnmpOidCatalog = (params = {}) => request.get('/netops/telemetry/oid-catalog/', { params })
+export const getSnmpOidCatalogEntry = (moduleKey) => request.get(`/netops/telemetry/oid-catalog/${encodeURIComponent(moduleKey)}/`)
 export const listSnmpPlans = (params = {}) => request.get('/netops/telemetry/collection-plans/', { params })
 export const getSnmpPlan = (id) => request.get(`/netops/telemetry/collection-plans/${id}/`)
 export const createSnmpPlan = (data) => request.post('/netops/telemetry/collection-plans/', data)
