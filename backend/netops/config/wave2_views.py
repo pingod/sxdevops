@@ -1090,6 +1090,7 @@ class ConfigSearchViewSet(NetopsServiceViewSet):
         'suggestions': 'netops.config.view',
         'index_status': 'netops.config.view',
         'index_rebuild': 'netops.config.manage',
+        'index_jobs': 'netops.config.manage',
         'recent': 'netops.config.view',
         'saved': 'netops.config.view',
         'saved_item': 'netops.config.view',
@@ -1145,6 +1146,16 @@ class ConfigSearchViewSet(NetopsServiceViewSet):
             metadata={'indexed': result.get('indexed_snapshots', 0)},
         )
         return Response(result, status=status.HTTP_202_ACCEPTED)
+
+    @action(detail=False, methods=['get'], url_path='index/jobs')
+    def index_jobs(self, request):
+        with engine_connection() as conn:
+            result = _run(
+                search_service.list_index_jobs,
+                conn,
+                limit=request.query_params.get('limit') or 20,
+            )
+        return Response(result)
 
     @action(detail=False, methods=['get', 'delete'])
     def recent(self, request):

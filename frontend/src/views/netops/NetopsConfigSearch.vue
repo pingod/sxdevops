@@ -47,6 +47,9 @@
             <el-icon><Refresh /></el-icon>
             重建索引
           </el-button>
+          <el-button v-if="canManage" @click="openIndexJobs">
+            索引任务
+          </el-button>
         </div>
       </div>
 
@@ -233,6 +236,39 @@
       </el-tabs>
     </el-drawer>
 
+    <el-dialog v-model="indexJobsVisible" title="配置搜索索引任务" width="880px">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px">
+        <span class="toolbar-desc">按创建时间倒序展示最近 20 次索引重建，处理数 = 完成 + 失败。</span>
+        <el-button :loading="indexJobsLoading" @click="loadIndexJobs">刷新</el-button>
+      </div>
+      <el-table v-loading="indexJobsLoading" :data="indexJobs" size="small" stripe max-height="440">
+        <el-table-column label="创建时间" width="170">
+          <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="100">
+          <template #default="{ row }">
+            <el-tag size="small" :type="indexJobTagType(row.status)">{{ indexJobLabel(row.status) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="作用域" min-width="170">
+          <template #default="{ row }">
+            {{ row.scope_type || 'all' }}<span v-if="row.scope_value"> · {{ row.scope_value }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="完成 / 总数" width="130">
+          <template #default="{ row }">{{ row.completed_items }} / {{ row.total_items }}</template>
+        </el-table-column>
+        <el-table-column prop="failed_items" label="失败" width="80" />
+        <el-table-column prop="requested_by" label="请求人" width="120" />
+        <el-table-column label="错误摘要" min-width="200">
+          <template #default="{ row }">{{ row.error_text || '-' }}</template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="暂无索引任务记录" :image-size="70" />
+        </template>
+      </el-table>
+    </el-dialog>
+
     <el-dialog v-model="saveVisible" title="保存搜索条件" width="520px">
       <el-form label-width="90px">
         <el-form-item label="名称">
@@ -264,6 +300,7 @@ import {
   getConfigSearchIndexStatus,
   getConfigSearchSuggestions,
   getRecentConfigSearches,
+  listConfigSearchIndexJobs,
   listDevices,
   listSavedConfigSearches,
   queryConfigSearch,
@@ -286,6 +323,9 @@ const searched = ref(false)
 const searchResult = ref({})
 const indexStatus = ref({})
 const rebuilding = ref(false)
+const indexJobsVisible = ref(false)
+const indexJobsLoading = ref(false)
+const indexJobs = ref([])
 const filters = ref({ vendors: [], platforms: [], roles: [], config_types: [] })
 const includeSensitive = ref(false)
 const sensitiveReason = ref('')
@@ -396,6 +436,29 @@ async function fetchSuggestions(keyword, callback) {
 
 async function refreshIndexStatus() {
   indexStatus.value = await getConfigSearchIndexStatus()
+}
+
+function indexJobLabel(value) {
+  return { pending: '待执行', running: '执行中', completed: '已完成', failed: '失败' }[value] || value || '未知'
+}
+
+function indexJobTagType(value) {
+  return { pending: 'info', running: 'warning', completed: 'success', failed: 'danger' }[value] || 'info'
+}
+
+async function loadIndexJobs() {
+  indexJobsLoading.value = true
+  try {
+    const data = await listConfigSearchIndexJobs({ limit: 20 })
+    indexJobs.value = data?.items || []
+  } finally {
+    indexJobsLoading.value = false
+  }
+}
+
+function openIndexJobs() {
+  indexJobsVisible.value = true
+  loadIndexJobs()
 }
 
 async function rebuildIndex() {

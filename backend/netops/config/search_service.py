@@ -127,6 +127,53 @@ def rebuild(conn, limit=500, scope_type='all', scope_value='', actor=''):
         raise
 
 
+INDEX_JOB_LIMIT = 100
+
+
+def _index_job_limit(value):
+    if value in (None, ''):
+        return 20
+    try:
+        limit = int(value)
+    except (TypeError, ValueError):
+        raise ValueError('limit 必须是 1 到 100 之间的整数。') from None
+    return max(1, min(limit, INDEX_JOB_LIMIT))
+
+
+def list_index_jobs(conn, limit=20):
+    """按创建时间倒序返回最近索引重建任务，错误摘要截断且不含堆栈。"""
+    limit = _index_job_limit(limit)
+    rows = conn.execute(
+        '''
+        SELECT id, scope_type, scope_value, parser_version, status,
+               total_items, completed_items, failed_items, error_text,
+               requested_by, created_at, started_at, completed_at
+        FROM config_search_index_jobs
+        ORDER BY created_at DESC LIMIT ?
+        ''',
+        (limit,),
+    ).fetchall()
+    items = []
+    for row in rows or []:
+        item = dict(row)
+        items.append({
+            'id': str(item.get('id') or ''),
+            'scope_type': str(item.get('scope_type') or 'all'),
+            'scope_value': str(item.get('scope_value') or ''),
+            'parser_version': str(item.get('parser_version') or ''),
+            'status': str(item.get('status') or 'pending').lower(),
+            'total_items': int(item.get('total_items') or 0),
+            'completed_items': int(item.get('completed_items') or 0),
+            'failed_items': int(item.get('failed_items') or 0),
+            'error_text': str(item.get('error_text') or '')[:500],
+            'requested_by': str(item.get('requested_by') or ''),
+            'created_at': str(item.get('created_at') or ''),
+            'started_at': str(item.get('started_at') or ''),
+            'completed_at': str(item.get('completed_at') or ''),
+        })
+    return {'items': items, 'total': len(items)}
+
+
 def recent(conn, actor, limit=20):
     rows = conn.execute(
         '''

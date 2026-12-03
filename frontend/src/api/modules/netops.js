@@ -209,6 +209,7 @@ export const queryConfigSearch = (data) => request.post('/netops/config-search/q
 export const getConfigSearchSuggestions = (params = {}) => request.get('/netops/config-search/suggestions/', { params })
 export const getConfigSearchIndexStatus = () => request.get('/netops/config-search/index/status/')
 export const rebuildConfigSearchIndex = (data = {}) => request.post('/netops/config-search/index/rebuild/', data)
+export const listConfigSearchIndexJobs = (params = {}) => request.get('/netops/config-search/index/jobs/', { params })
 export const getRecentConfigSearches = (params = {}) => request.get('/netops/config-search/recent/', { params })
 export const clearRecentConfigSearches = () => request.delete('/netops/config-search/recent/')
 export const listSavedConfigSearches = () => request.get('/netops/config-search/saved/')
