@@ -12,6 +12,12 @@ from .ai_analysis_views import (
     DiffAnalysisView,
 )
 from .prompt_views import PromptViewSet
+from .security_views import (
+    AiSecurityEventView,
+    AiSecurityIncidentResolveView,
+    AiSecurityIncidentView,
+    AiSecurityStatusView,
+)
 from .views import (
     KnowledgeAssistantViewSet,
     KnowledgeBaseViewSet,
@@ -114,5 +120,13 @@ urlpatterns = [
     path('ai/usage/', AIUsageView.as_view(), name='netops-ai-usage'),
     path('ai/audit/', AIAuditView.as_view(), name='netops-ai-audit'),
     path('ai/status/', AIStatusView.as_view(), name='netops-ai-status'),
+    path('ai/security/status/', AiSecurityStatusView.as_view(), name='netops-ai-security-status'),
+    path('ai/security/events/', AiSecurityEventView.as_view(), name='netops-ai-security-events'),
+    path('ai/security/incidents/', AiSecurityIncidentView.as_view(), name='netops-ai-security-incidents'),
+    path(
+        'ai/security/incidents/<str:incident_id>/resolve/',
+        AiSecurityIncidentResolveView.as_view(),
+        name='netops-ai-security-incident-resolve',
+    ),
     *router.urls,
 ]

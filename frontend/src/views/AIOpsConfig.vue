@@ -42,6 +42,11 @@
             <span class="tab-label"><el-icon><Cpu /></el-icon>模型提供商</span>
           </template>
         </el-tab-pane>
+        <el-tab-pane v-if="canViewSecurity" name="security">
+          <template #label>
+            <span class="tab-label"><el-icon><Warning /></el-icon>安全网关</span>
+          </template>
+        </el-tab-pane>
       </el-tabs>
       <el-button size="small" :loading="loading.page" class="config-refresh-button" @click="refreshConfig">刷新</el-button>
     </section>
@@ -271,6 +276,123 @@
             </template>
           </el-table-column>
         </el-table>
+      </template>
+
+      <template v-else-if="activeTab === 'security'">
+        <div class="section-toolbar">
+          <div class="toolbar-head">
+            <span class="toolbar-title">AI 安全网关</span>
+            <span class="toolbar-desc">查看出站安全事件的策略判定与脱敏结果，并关闭安全事件工单</span>
+          </div>
+          <el-button size="small" @click="loadSecurity">刷新</el-button>
+        </div>
+        <div class="action-summary-row">
+          <div class="action-summary-item">
+            <span>AI 开关</span>
+            <strong>{{ securityStatus?.ai_enabled ? '开启' : '关闭' }}</strong>
+          </div>
+          <div class="action-summary-item">
+            <span>外部模型</span>
+            <strong>{{ securityStatus?.external_ai_enabled ? '允许' : '禁止' }}</strong>
+          </div>
+          <div class="action-summary-item">
+            <span>出站放行</span>
+            <strong>{{ securityStatus?.egress_allowed ? '是' : '否' }}</strong>
+          </div>
+          <div class="action-summary-item">
+            <span>紧急熔断</span>
+            <strong>{{ securityStatus?.kill_switch ? '已开启' : '未开启' }}</strong>
+          </div>
+        </div>
+
+        <el-divider content-position="left">出站安全事件</el-divider>
+        <div class="workbench-toolbar-left security-filter-row">
+          <el-input v-model="securityEventFilters.search" clearable placeholder="搜索请求 / 提供商 / 模型" style="width: 220px" @keyup.enter="loadSecurityEvents(true)" />
+          <el-select v-model="securityEventFilters.decision" clearable placeholder="策略决策" style="width: 140px" @change="loadSecurityEvents(true)">
+            <el-option label="放行" value="ALLOW" />
+            <el-option label="最小化" value="MINIMIZE" />
+            <el-option label="令牌化" value="TOKENIZE" />
+            <el-option label="阻断" value="BLOCK" />
+          </el-select>
+          <el-select v-model="securityEventFilters.classification" clearable placeholder="数据分级" style="width: 140px" @change="loadSecurityEvents(true)">
+            <el-option label="公开" value="PUBLIC" />
+            <el-option label="内部" value="INTERNAL" />
+            <el-option label="机密" value="CONFIDENTIAL" />
+            <el-option label="绝密" value="SECRET" />
+          </el-select>
+        </div>
+        <el-table v-loading="securityLoading.events" :data="securityEvents.items" stripe size="small" class="console-table">
+          <el-table-column prop="created_at" label="时间" min-width="170" />
+          <el-table-column prop="request_id" label="请求" min-width="150" show-overflow-tooltip />
+          <el-table-column prop="classification" label="分级" width="110" />
+          <el-table-column label="决策" width="100">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.decision === 'BLOCK' ? 'danger' : row.decision === 'ALLOW' ? 'success' : 'warning'">{{ row.decision }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="disposition" label="处置" width="110" />
+          <el-table-column label="命中类别" min-width="180">
+            <template #default="{ row }">{{ (row.finding_categories || []).join('、') || '-' }}</template>
+          </el-table-column>
+          <el-table-column prop="payload_bytes" label="字节" width="90" />
+          <el-table-column label="提供商 / 模型" min-width="160">
+            <template #default="{ row }">{{ [row.provider_id, row.model_id].filter(Boolean).join(' / ') || '-' }}</template>
+          </el-table-column>
+          <template #empty><el-empty description="暂无出站安全事件" :image-size="64" /></template>
+        </el-table>
+        <el-pagination
+          v-model:current-page="securityEventFilters.page"
+          v-model:page-size="securityEventFilters.pageSize"
+          :total="securityEvents.total"
+          :page-sizes="[10, 20, 50]"
+          layout="total, sizes, prev, pager, next"
+          @current-change="loadSecurityEvents()"
+          @size-change="loadSecurityEvents(true)"
+        />
+
+        <el-divider content-position="left">安全事件工单</el-divider>
+        <div class="workbench-toolbar-left security-filter-row">
+          <el-input v-model="securityIncidentFilters.search" clearable placeholder="搜索请求 / 任务 / 类型" style="width: 220px" @keyup.enter="loadSecurityIncidents(true)" />
+          <el-select v-model="securityIncidentFilters.status" clearable placeholder="状态" style="width: 130px" @change="loadSecurityIncidents(true)">
+            <el-option label="待处理" value="open" />
+            <el-option label="调查中" value="investigating" />
+            <el-option label="已解决" value="resolved" />
+          </el-select>
+          <el-select v-model="securityIncidentFilters.severity" clearable placeholder="严重度" style="width: 130px" @change="loadSecurityIncidents(true)">
+            <el-option label="低" value="low" />
+            <el-option label="中" value="medium" />
+            <el-option label="高" value="high" />
+            <el-option label="严重" value="critical" />
+          </el-select>
+        </div>
+        <el-table v-loading="securityLoading.incidents" :data="securityIncidents.items" stripe size="small" class="console-table">
+          <el-table-column prop="id" label="工单" min-width="170" show-overflow-tooltip />
+          <el-table-column prop="incident_type" label="类型" min-width="140" />
+          <el-table-column prop="severity" label="严重度" width="100" />
+          <el-table-column label="状态" width="100">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.status === 'resolved' ? 'success' : row.status === 'investigating' ? 'warning' : 'danger'">{{ row.status }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="created_at" label="创建时间" min-width="170" />
+          <el-table-column label="处理" min-width="150">
+            <template #default="{ row }">
+              <span v-if="row.status === 'resolved'" class="netops-device-sub">{{ row.resolved_by || '已解决' }} · {{ row.resolved_at || '' }}</span>
+              <el-button v-else-if="canManageSecurity" link type="primary" @click="handleResolveSecurityIncident(row)">关闭工单</el-button>
+              <span v-else class="netops-device-sub">-</span>
+            </template>
+          </el-table-column>
+          <template #empty><el-empty description="暂无安全事件工单" :image-size="64" /></template>
+        </el-table>
+        <el-pagination
+          v-model:current-page="securityIncidentFilters.page"
+          v-model:page-size="securityIncidentFilters.pageSize"
+          :total="securityIncidents.total"
+          :page-sizes="[10, 20, 50]"
+          layout="total, sizes, prev, pager, next"
+          @current-change="loadSecurityIncidents()"
+          @size-change="loadSecurityIncidents(true)"
+        />
       </template>
 
       <template v-else-if="activeTab === 'mcp'">
@@ -749,8 +871,8 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
-import { ChatDotSquare, Connection, Cpu, Message, Promotion, Setting, Tools } from '@element-plus/icons-vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { ChatDotSquare, Connection, Cpu, Message, Promotion, Setting, Tools, Warning } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import AgentStrategyPanel from '@/components/aiops/AgentStrategyPanel.vue'
 import AgentAssetDialog from '@/components/aiops/AgentAssetDialog.vue'
@@ -795,8 +917,14 @@ import {
   updateAIOpsMcpServer,
   updateAIOpsSkill,
 } from '@/api/modules/aiops'
+import {
+  getAISecurityEvents,
+  getAISecurityIncidents,
+  getAISecurityStatus,
+  resolveAISecurityIncident,
+} from '@/api/modules/netops'
 
-const configTabs = ['strategy', 'actions', 'skills', 'mcp', 'orchestration', 'providers']
+const configTabs = ['strategy', 'actions', 'skills', 'mcp', 'orchestration', 'providers', 'security']
 const { activeTab } = useRouteTabState({
   tabs: configTabs,
   defaultTab: 'strategy',
@@ -833,6 +961,17 @@ const reviewPagination = reactive({
   page: 1,
   pageSize: 10,
   total: 0,
+})
+
+const securityStatus = ref(null)
+const securityEvents = reactive({ items: [], total: 0 })
+const securityIncidents = reactive({ items: [], total: 0 })
+const securityLoading = reactive({ events: false, incidents: false })
+const securityEventFilters = reactive({
+  decision: '', classification: '', search: '', page: 1, pageSize: 20,
+})
+const securityIncidentFilters = reactive({
+  status: '', severity: '', search: '', page: 1, pageSize: 20,
 })
 
 const configForm = reactive({
@@ -901,6 +1040,8 @@ const currentMcpToolsTitle = ref('')
 
 const canInvokeA2A = computed(() => authStore.hasPermission('aiops.a2a.invoke'))
 const canManageCapabilities = computed(() => authStore.hasPermission('aiops.config.manage'))
+const canViewSecurity = computed(() => authStore.hasPermission('aiops.audit.view'))
+const canManageSecurity = computed(() => authStore.hasPermission('aiops.audit.manage'))
 const mcpOverview = computed(() => [
   { label: 'MCP 总数', value: mcpServers.value.length },
   { label: '平台内置', value: mcpServers.value.filter(item => item.server_type === 'platform_builtin').length },
@@ -1847,12 +1988,93 @@ function formatJsonCompact(value) {
   }
 }
 
+function securityError(error, fallback) {
+  return error?.response?.data?.detail || fallback
+}
+
+async function loadSecurityStatus() {
+  if (!canViewSecurity.value) return
+  try {
+    securityStatus.value = await getAISecurityStatus()
+  } catch (error) {
+    ElMessage.error(securityError(error, '加载 AI 安全网关状态失败'))
+  }
+}
+
+async function loadSecurityEvents(reset = false) {
+  if (!canViewSecurity.value) return
+  if (reset) securityEventFilters.page = 1
+  securityLoading.events = true
+  try {
+    const params = { page: securityEventFilters.page, page_size: securityEventFilters.pageSize }
+    if (securityEventFilters.decision) params.decision = securityEventFilters.decision
+    if (securityEventFilters.classification) params.classification = securityEventFilters.classification
+    if (securityEventFilters.search.trim()) params.search = securityEventFilters.search.trim()
+    const data = await getAISecurityEvents(params)
+    securityEvents.items = data?.items || []
+    securityEvents.total = data?.total || 0
+  } catch (error) {
+    ElMessage.error(securityError(error, '加载 AI 安全事件失败'))
+  } finally {
+    securityLoading.events = false
+  }
+}
+
+async function loadSecurityIncidents(reset = false) {
+  if (!canViewSecurity.value) return
+  if (reset) securityIncidentFilters.page = 1
+  securityLoading.incidents = true
+  try {
+    const params = { page: securityIncidentFilters.page, page_size: securityIncidentFilters.pageSize }
+    if (securityIncidentFilters.status) params.status = securityIncidentFilters.status
+    if (securityIncidentFilters.severity) params.severity = securityIncidentFilters.severity
+    if (securityIncidentFilters.search.trim()) params.search = securityIncidentFilters.search.trim()
+    const data = await getAISecurityIncidents(params)
+    securityIncidents.items = data?.items || []
+    securityIncidents.total = data?.total || 0
+  } catch (error) {
+    ElMessage.error(securityError(error, '加载 AI 安全事件工单失败'))
+  } finally {
+    securityLoading.incidents = false
+  }
+}
+
+function loadSecurity() {
+  loadSecurityStatus()
+  loadSecurityEvents()
+  loadSecurityIncidents()
+}
+
+async function handleResolveSecurityIncident(row) {
+  try {
+    await ElMessageBox.confirm(`确认关闭安全事件工单 ${row.id}？`, '关闭工单', {
+      confirmButtonText: '关闭',
+      cancelButtonText: '取消',
+      type: 'warning',
+    })
+  } catch {
+    return
+  }
+  try {
+    await resolveAISecurityIncident(row.id)
+    ElMessage.success('安全事件工单已关闭')
+    loadSecurityIncidents()
+  } catch (error) {
+    ElMessage.error(securityError(error, '关闭安全事件工单失败'))
+  }
+}
+
+watch(activeTab, (name) => {
+  if (name === 'security') loadSecurity()
+})
+
 onMounted(async () => {
   resetMcpForm()
   resetSkillForm()
   resetA2AForm()
   resetRunbookForm()
   await loadAll()
+  if (activeTab.value === 'security') loadSecurity()
 })
 </script>
 

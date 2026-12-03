@@ -1315,6 +1315,10 @@ export const analyzeAlarm = (data) => request.post('/netops/ai/analysis/alarm/',
 export const getAIUsage = (params = {}) => request.get('/netops/ai/usage/', { params })
 export const getAIAudit = (params = {}) => request.get('/netops/ai/audit/', { params })
 export const getAIStatus = () => request.get('/netops/ai/status/')
+export const getAISecurityStatus = () => request.get('/netops/ai/security/status/')
+export const getAISecurityEvents = (params = {}) => request.get('/netops/ai/security/events/', { params })
+export const getAISecurityIncidents = (params = {}) => request.get('/netops/ai/security/incidents/', { params })
+export const resolveAISecurityIncident = (id) => request.post(`/netops/ai/security/incidents/${id}/resolve/`)
 
 // ── Wave 9 变更工单 ──
 export const listChangeOrders = (params = {}) => request.get('/netops/change-orders/', { params })
