@@ -90,7 +90,7 @@ cd ../web && ./node_modules/.bin/vitest run && ./node_modules/.bin/tsc --noEmit
 ```bash
 docker run --rm --entrypoint python -e DATABASE_ENGINE=sqlite \
   -v "$PWD/backend:/app/backend" -v "$PWD/planning:/app/planning:ro" \
-  -w /app/backend sxdevops:v2.1.1 manage.py test planning rbac.test_permission_surface
+  -w /app/backend sxdevops:v2.1.2 manage.py test planning rbac.test_permission_surface
 
 curl -s -H "Authorization: Token <key>" http://127.0.0.1:8000/api/planning-status
 curl -s -H "Authorization: Token <key>" http://127.0.0.1:8000/api/planning/api/meta
