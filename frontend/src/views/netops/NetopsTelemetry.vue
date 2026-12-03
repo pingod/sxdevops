@@ -99,7 +99,7 @@
             <el-table-column label="最近接收" width="170">
               <template #default="{ row }">{{ formatTime(row.runtime?.last_received_at) }}</template>
             </el-table-column>
-            <el-table-column v-if="canManage" label="操作" width="210" fixed="right">
+            <el-table-column v-if="canManage" label="操作" width="300" fixed="right">
               <template #default="{ row }">
                 <el-button
                   link
@@ -115,6 +115,13 @@
                   :disabled="!row.desired_enabled"
                   @click.stop="toggleSubscription(row, false)"
                 >停用</el-button>
+                <el-button
+                  link
+                  type="success"
+                  size="small"
+                  :loading="simulatingId === row.id"
+                  @click.stop="runSimulation(row)"
+                >模拟推送</el-button>
                 <el-button link type="danger" size="small" @click.stop="removeSubscription(row)">删除</el-button>
               </template>
             </el-table-column>
@@ -261,6 +268,52 @@
         <el-descriptions-item label="消息字节">{{ capacity.message_bytes ?? '-' }}</el-descriptions-item>
         <el-descriptions-item label="队列字节">{{ capacity.queue_bytes ?? '-' }}</el-descriptions-item>
       </el-descriptions>
+    </el-dialog>
+
+    <el-dialog v-model="simulateVisible" title="模拟推送结果" width="720px">
+      <div>
+        <template v-if="simulateResult">
+          <el-descriptions :column="2" border size="small">
+            <el-descriptions-item label="设备">{{ simulateResult.hostname || simulateResult.device_id || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="厂商">{{ simulateResult.vendor || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="协议档案">{{ simulateResult.protocol_profile || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="wire 格式">{{ simulateResult.wire_format || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="模拟路径">{{ simulateResult.simulated_paths?.length || 0 }} 条</el-descriptions-item>
+            <el-descriptions-item label="解码帧">{{ simulateResult.frame_count || 0 }} 帧</el-descriptions-item>
+            <el-descriptions-item label="活动序列">{{ simulateResult.active_series ?? 0 }}</el-descriptions-item>
+            <el-descriptions-item label="采样率">{{ simulateResult.sample_rate ?? 0 }} /s</el-descriptions-item>
+            <el-descriptions-item label="写入指标库">
+              <el-tag size="small" :type="simulateResult.metrics_written_to_vm ? 'success' : 'info'">
+                {{ simulateResult.metrics_written_to_vm ? '已写入' : '未写入（指标库不可达）' }}
+              </el-tag>
+            </el-descriptions-item>
+            <el-descriptions-item label="订阅运行态">
+              {{ simulateResult.runtime?.data_state || '-' }} / {{ simulateResult.runtime?.connection_state || '-' }}
+            </el-descriptions-item>
+          </el-descriptions>
+          <div v-if="simulateResult.simulated_paths?.length" class="netops-form-hint" style="margin-top: 10px">
+            {{ simulateResult.simulated_paths.join('、') }}
+          </div>
+          <el-table :data="simulateResult.decoded_frames || []" size="small" stripe style="margin-top: 12px">
+            <el-table-column prop="sensor_path" label="sensor path" min-width="220" />
+            <el-table-column label="wire 字节" width="110">
+              <template #default="{ row }">{{ row.wire_bytes ?? '-' }}</template>
+            </el-table-column>
+            <el-table-column label="样本数" width="90">
+              <template #default="{ row }">{{ row.sample_count ?? '-' }}</template>
+            </el-table-column>
+            <el-table-column label="编码" min-width="180">
+              <template #default="{ row }">{{ row.encoding || (row.request_id ? `request ${row.request_id}` : '-') }}</template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="没有可解码的帧" :image-size="60" />
+            </template>
+          </el-table>
+        </template>
+      </div>
+      <template #footer>
+        <el-button @click="simulateVisible = false">关闭</el-button>
+      </template>
     </el-dialog>
 
     <el-dialog
@@ -449,6 +502,7 @@ import {
   listTelemetryTemplates,
   publishTelemetryCollector,
   publishTelemetryTemplate,
+  simulateTelemetrySubscription,
   updateTelemetryCollector,
   updateTelemetryTemplate,
 } from '@/api/modules/netops'
@@ -479,6 +533,10 @@ const runtime = ref({})
 
 const capacityVisible = ref(false)
 const capacity = ref(null)
+
+const simulateVisible = ref(false)
+const simulatingId = ref('')
+const simulateResult = ref(null)
 
 const templateDialogVisible = ref(false)
 const templateSaving = ref(false)
@@ -792,6 +850,30 @@ async function removeSubscription(row) {
     await loadAll()
   } catch (error) {
     ElMessage.error(errorText(error, '删除订阅失败'))
+  }
+}
+
+async function runSimulation(row) {
+  try {
+    await ElMessageBox.confirm(
+      `按订阅 ${row.name} 的协议档案模拟推送一次官方 wire frame？模拟会回写订阅运行态，必要时自动启用配置与订阅。`,
+      '模拟推送',
+      { type: 'info' },
+    )
+  } catch {
+    return
+  }
+  simulatingId.value = row.id
+  try {
+    simulateResult.value = await simulateTelemetrySubscription(row.id)
+    simulateVisible.value = true
+    const series = simulateResult.value?.active_series || 0
+    ElMessage.success(`模拟推送完成，解码 ${series} 条序列`)
+    await loadAll()
+  } catch (error) {
+    ElMessage.error(errorText(error, '模拟推送失败'))
+  } finally {
+    simulatingId.value = ''
   }
 }
 

@@ -16,6 +16,7 @@ from . import (
     snmp_module_ops,
     snmp_service,
     telemetry_publish_service,
+    telemetry_simulate_ops,
 )
 
 
@@ -71,6 +72,7 @@ class TelemetryViewSet(NetopsServiceViewSet):
     required_permissions = ('netops.monitoring.view',)
     rbac_permissions = {
         'destroy': 'netops.monitoring.manage',
+        'simulate': 'netops.monitoring.manage',
     }
 
     def _service(self):
@@ -178,6 +180,34 @@ class TelemetryViewSet(NetopsServiceViewSet):
             metadata={'job_id': result.get('job_id', '')},
         )
         return Response(result, status=status.HTTP_202_ACCEPTED)
+
+    @action(detail=True, methods=['post'])
+    def simulate(self, request, pk=None):
+        try:
+            result = telemetry_simulate_ops.simulate(pk, self.netops_user())
+        except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+            mirror_failure(
+                request,
+                action='netops.telemetry.sub.simulate',
+                title='模拟推送 Telemetry 订阅',
+                resource_type='netops.telemetry.subscription',
+                resource_id=pk or '',
+                error=str(exc),
+            )
+            raise translate_engine_exception(exc) from exc
+        mirror_event(
+            request,
+            action='netops.telemetry.sub.simulate',
+            title=f"模拟推送 Telemetry 订阅 {result.get('hostname') or ''}".strip(),
+            resource_type='netops.telemetry.subscription',
+            resource_id=pk or '',
+            metadata={
+                'wire_format': result.get('wire_format', ''),
+                'active_series': result.get('active_series', 0),
+                'metrics_written_to_vm': result.get('metrics_written_to_vm', False),
+            },
+        )
+        return Response(result)
 
     # ----- 协议档案与模板 -----
 

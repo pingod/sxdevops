@@ -478,6 +478,7 @@ export const createTelemetrySubscription = (data) => request.post('/netops/telem
 export const enableTelemetrySubscription = (id) => request.post(`/netops/telemetry/${id}/enable/`)
 export const disableTelemetrySubscription = (id) => request.post(`/netops/telemetry/${id}/disable/`)
 export const retryTelemetrySubscription = (id) => request.post(`/netops/telemetry/${id}/retry/`)
+export const simulateTelemetrySubscription = (id) => request.post(`/netops/telemetry/${id}/simulate/`)
 export const deleteTelemetrySubscription = (id) => request.delete(`/netops/telemetry/${id}/`)
 export const createTelemetryCollector = (data) => request.post('/netops/telemetry/collectors/', data)
 export const updateTelemetryCollector = (id, data) => request.patch(`/netops/telemetry/collectors/${id}/`, data)
