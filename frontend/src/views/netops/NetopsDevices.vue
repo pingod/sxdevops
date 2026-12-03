@@ -112,6 +112,7 @@
             <el-button link type="primary" size="small" @click="openConnectivity(row)">连通性</el-button>
             <el-button link type="primary" size="small" @click="openSnmpDiagnostics(row)">SNMP 诊断</el-button>
             <el-button link type="primary" size="small" @click="openOperationalData(row)">运营数据</el-button>
+            <el-button v-if="canManage" link type="primary" size="small" @click="openParsedCommand(row)">自定义查询</el-button>
             <el-button v-if="canViewPanorama" link type="primary" size="small" @click="openPanorama(row)">全息视图</el-button>
             <el-button
               v-if="canManage"
@@ -363,6 +364,8 @@
 
     <NetopsOperationalDataDialog v-model="opDataVisible" :device="opDataDevice" />
 
+    <NetopsParsedCommandDialog v-model="parsedCommandVisible" :device="parsedCommandDevice" />
+
     <NetopsHardwareSensorsDialog v-model="hardwareVisible" :device="hardwareDevice" />
 
     <NetopsDevicePanoramaDialog v-model="panoramaVisible" :device="panoramaDevice" />
@@ -455,6 +458,7 @@
             <el-button link type="primary" size="small" @click="openConnectivity(detail)">连通性测试</el-button>
             <el-button link type="primary" size="small" @click="openSnmpDiagnostics(detail)">SNMP 诊断</el-button>
             <el-button link type="primary" size="small" @click="openOperationalData(detail)">运营数据</el-button>
+            <el-button v-if="canManage" link type="primary" size="small" @click="openParsedCommand(detail)">自定义查询</el-button>
             <el-button link type="primary" size="small" @click="openHardwareSensors(detail)">硬件传感器</el-button>
             <el-button v-if="canViewPanorama" link type="primary" size="small" @click="openPanorama(detail)">全息视图</el-button>
           </div>
@@ -596,6 +600,7 @@ import {
 } from '@/api/modules/netops'
 import NetopsDevicePanoramaDialog from '@/components/netops/NetopsDevicePanoramaDialog.vue'
 import NetopsOperationalDataDialog from '@/components/netops/NetopsOperationalDataDialog.vue'
+import NetopsParsedCommandDialog from '@/components/netops/NetopsParsedCommandDialog.vue'
 import NetopsHardwareSensorsDialog from '@/components/netops/NetopsHardwareSensorsDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 
@@ -678,6 +683,9 @@ const connectivityResult = ref(null)
 
 const opDataVisible = ref(false)
 const opDataDevice = ref({})
+
+const parsedCommandVisible = ref(false)
+const parsedCommandDevice = ref({})
 
 const hardwareVisible = ref(false)
 const hardwareDevice = ref({})
@@ -1180,6 +1188,12 @@ function openOperationalData(row) {
   if (!row?.id) return
   opDataDevice.value = row
   opDataVisible.value = true
+}
+
+function openParsedCommand(row) {
+  if (!row?.id) return
+  parsedCommandDevice.value = row
+  parsedCommandVisible.value = true
 }
 
 function openHardwareSensors(row) {

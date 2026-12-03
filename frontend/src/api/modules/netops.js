@@ -66,6 +66,11 @@ export const collectDeviceOperationalData = (id, data = {}) => request.post(
   data,
   { timeout: 300000 },
 )
+export const runDeviceParsedCommand = (id, data = {}) => request.post(
+  `/netops/devices/${id}/parsed-command/`,
+  data,
+  { timeout: 300000 },
+)
 export const discoverDevice = (id) => request.post(
   `/netops/devices/${id}/discover/`,
   {},

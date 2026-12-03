@@ -25,7 +25,7 @@ from .device_import import (
 )
 from . import (
     discovery_ops, hardware_sensor_ops, interface_refresh_ops, operational_data_ops,
-    snmp_diagnostics, stack_member_ops,
+    parsed_command_ops, snmp_diagnostics, stack_member_ops,
 )
 from .device_tools import (
     build_probe_result,
@@ -530,6 +530,7 @@ class DeviceViewSet(NetopsServiceViewSet):
         'connectivity': 'netops.device.view',
         'snmp_diagnostics': 'netops.device.view',
         'operational_data': 'netops.device.view',
+        'parsed_command': 'netops.device.manage',
         'discover': 'netops.device.manage',
         'discover_batch': 'netops.device.manage',
         'stack_members': 'netops.device.view',
@@ -1074,6 +1075,51 @@ class DeviceViewSet(NetopsServiceViewSet):
             },
         )
         return Response(payload)
+
+    @action(detail=True, methods=['post'], url_path='parsed-command')
+    def parsed_command(self, request, pk=None):
+        """按已发布平台动作执行自定义只读命令，返回解析记录与原始输出。"""
+        device = Device.objects.filter(pk=pk).first()
+        if not device:
+            raise NotFound('设备不存在。')
+        payload = request.data if isinstance(request.data, dict) else {}
+        try:
+            result = parsed_command_ops.run(
+                device.id, payload, self.netops_user(),
+            )
+        except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+            mirror_failure(
+                request,
+                action='netops.device.parsed_command',
+                title=f'自定义查询 {device.hostname or device.ip_address}',
+                error='自定义查询失败，请检查命令是否绑定已发布平台动作与设备连通性。',
+                resource_type='netops.device',
+                resource_id=device.id,
+                resource_name=device.hostname,
+            )
+            raise translate_engine_exception(exc) from exc
+        mirror_event(
+            request,
+            action='netops.device.parsed_command',
+            title=f'自定义查询 {device.hostname or device.ip_address}',
+            summary=(
+                f"命令 {len(result['commands'])} 条，"
+                f"记录 {result['count']} 条，"
+                f"{'成功' if result['success'] else '部分失败'}"
+            ),
+            severity='info' if result['success'] else 'warning',
+            resource_type='netops.device',
+            resource_id=device.id,
+            resource_name=device.hostname,
+            metadata={
+                'command_count': len(result['commands']),
+                'action_codes': result['action_codes'],
+                'record_count': result['count'],
+                'success': result['success'],
+                'auth_role': result['auth_role'],
+            },
+        )
+        return Response(result)
 
     @action(detail=True, methods=['post'])
     def discover(self, request, pk=None):
