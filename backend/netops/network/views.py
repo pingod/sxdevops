@@ -24,6 +24,7 @@ from . import ipam_native_ops
 from . import ipam_pool_lease_ops
 from . import ipam_prefix_ops
 from . import ipam_utilization_ops
+from . import ip_locator_run_ops
 from . import interface_sync_ops
 from . import locator_ops_service
 from . import mac_locate_ops
@@ -3104,6 +3105,11 @@ class IpLocatorViewSet(NetopsServiceViewSet):
         'routing_contexts': 'netops.locate.view',
         'routing_neighbors': 'netops.locate.view',
         'collect_routing_neighbors': 'netops.locate.operate',
+        'trace': 'netops.locate.operate',
+        'runs': 'netops.locate.operate',
+        'run_detail': 'netops.locate.operate',
+        'run_cancel': 'netops.locate.operate',
+        'health': 'netops.locate.view',
     }
 
     def _data(self, request):
@@ -3401,6 +3407,135 @@ class IpLocatorViewSet(NetopsServiceViewSet):
                 'inserted': payload.get('inserted', 0),
             },
         )
+        return Response(payload)
+
+    @action(detail=False, methods=['post'])
+    def trace(self, request):
+        try:
+            with engine_connection() as conn:
+                payload, audit = _run(
+                    ip_locator_run_ops.trace,
+                    conn, self.netops_user(), self._data(request),
+                    runner=self._run_async,
+                )
+        except Exception:  # noqa: BLE001 - 失败写事件墙后继续抛出
+            mirror_failure(
+                request,
+                action='netops.locate.trace',
+                title='IP 四阶段定位失败',
+                error='IP 定位执行失败，请检查设备可达性、凭据与定位范围。',
+                resource_type='netops.locate.trace',
+            )
+            raise
+        mirror_event(
+            request,
+            action='netops.locate.trace',
+            title=f"IP 四阶段定位：{payload.get('target_ip') or ''}",
+            summary=(
+                f"结论 {payload.get('conclusion') or '-'}"
+                f"（命中 {'是' if payload.get('found') else '否'}）"
+            ),
+            resource_type='netops.locate.trace',
+            resource_name=payload.get('target_ip') or '',
+            metadata={
+                'found': bool(payload.get('found')),
+                'conclusion': payload.get('conclusion'),
+                'status': payload.get('status'),
+                'authorized_device_count': audit.get('authorized_device_count', 0),
+                'site_id': audit.get('site_id'),
+                'vrf': audit.get('vrf'),
+                'force_refresh': audit.get('force_refresh'),
+                'coverage_gap_count': len(payload.get('coverage_gaps') or []),
+            },
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['post'])
+    def runs(self, request):
+        try:
+            with engine_connection() as conn:
+                params, authorized, run = _run(
+                    ip_locator_run_ops.create_run,
+                    conn, self.netops_user(), self._data(request),
+                )
+        except Exception:  # noqa: BLE001 - 失败写事件墙后继续抛出
+            mirror_failure(
+                request,
+                action='netops.locate.run_create',
+                title='创建 IP 定位任务失败',
+                error='IP 定位任务创建失败，请稍后重试。',
+                resource_type='netops.locate.run',
+            )
+            raise
+        payload = ip_locator_run_ops.project_run(run)
+        run_id = str(payload.get('id') or '')
+        mirror_event(
+            request,
+            action='netops.locate.run_create',
+            title=f"创建 IP 定位任务：{payload.get('target_ip') or params['ip']}",
+            summary=f"运行 {run_id}（{payload.get('status_label') or payload.get('status') or '-'}）",
+            resource_type='netops.locate.run',
+            resource_id=run_id,
+            resource_name=payload.get('target_ip') or params['ip'],
+            metadata={
+                'status': payload.get('status'),
+                'site_id': params['site_id'],
+                'vrf': params['vrf'],
+                'force_refresh': params['force_refresh'],
+                'authorized_device_count': len(authorized),
+            },
+        )
+        ip_locator_run_ops.start_run_background(run_id)
+        return Response(payload, status=status.HTTP_202_ACCEPTED)
+
+    @action(
+        detail=False, methods=['get'],
+        url_path=r'runs/(?P<run_id>[^/.]+)',
+    )
+    def run_detail(self, request, run_id=None):
+        with engine_connection() as conn:
+            payload = _run(
+                ip_locator_run_ops.get_run,
+                conn, self.netops_user(), run_id,
+            )
+        return Response(payload)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'runs/(?P<run_id>[^/.]+)/cancel',
+    )
+    def run_cancel(self, request, run_id=None):
+        try:
+            with engine_connection() as conn:
+                _authorized, payload = _run(
+                    ip_locator_run_ops.cancel_run,
+                    conn, self.netops_user(), run_id,
+                )
+        except Exception:  # noqa: BLE001 - 失败写事件墙后继续抛出
+            mirror_failure(
+                request,
+                action='netops.locate.run_cancel',
+                title='取消 IP 定位任务失败',
+                error='IP 定位任务取消失败，请稍后重试。',
+                resource_type='netops.locate.run',
+                resource_id=str(run_id or ''),
+            )
+            raise
+        mirror_event(
+            request,
+            action='netops.locate.run_cancel',
+            title=f"取消 IP 定位任务：{payload.get('target_ip') or run_id}",
+            summary=f"运行 {run_id}（{payload.get('status_label') or payload.get('status') or '-'}）",
+            resource_type='netops.locate.run',
+            resource_id=str(run_id or ''),
+            resource_name=payload.get('target_ip') or '',
+            metadata={'status': payload.get('status')},
+        )
+        return Response(payload)
+
+    @action(detail=False, methods=['get'])
+    def health(self, request):
+        payload = _run(ip_locator_run_ops.health)
         return Response(payload)
 
 

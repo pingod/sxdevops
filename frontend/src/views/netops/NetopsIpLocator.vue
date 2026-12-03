@@ -733,6 +733,122 @@
             <el-pagination v-model:current-page="driftFilters.page" v-model:page-size="driftFilters.page_size" :total="driftData.total" :page-sizes="[50, 100, 200]" layout="total, sizes, prev, pager, next" @current-change="loadDrift" @size-change="searchDrift" />
           </div>
         </el-tab-pane>
+
+        <el-tab-pane label="定位任务" name="locator-runs">
+          <div class="netops-locate-bar">
+            <el-input v-model="runForm.ip" placeholder="目标 IPv4 / IPv6" style="width: 200px" @keyup.enter="submitRun" />
+            <el-input v-model="runForm.site_id" placeholder="站点（可空）" style="width: 140px" />
+            <el-input v-model="runForm.vrf" placeholder="VRF（默认 default）" style="width: 160px" />
+            <el-checkbox v-model="runForm.force_refresh">强制刷新</el-checkbox>
+            <el-button v-if="canLocate" :loading="tracing" @click="submitTrace">同步定位</el-button>
+            <el-button v-if="canLocate" type="primary" :loading="creatingRun" @click="submitRun">创建任务</el-button>
+            <el-button :loading="healthLoading" @click="loadHealth">运行健康</el-button>
+          </div>
+
+          <div v-if="health" class="locator-health-strip">
+            <el-tag size="small" :type="health.redis?.available ? 'success' : 'info'">
+              缓存 {{ health.redis?.status_label || '未知' }}
+            </el-tag>
+            <span class="netops-device-sub">
+              后端 {{ health.redis?.backend || '-' }}
+              <template v-if="health.redis?.latency_ms !== null && health.redis?.latency_ms !== undefined">
+                · 时延 {{ health.redis.latency_ms }} ms
+              </template>
+            </span>
+            <el-tag size="small" :type="health.ssh_session_pool?.active_commands ? 'warning' : 'info'">
+              会话 {{ health.ssh_session_pool?.active_sessions || 0 }}/{{ health.ssh_session_pool?.max_sessions || 0 }}
+            </el-tag>
+            <span class="netops-device-sub">命令占用 {{ health.ssh_session_pool?.active_commands || 0 }}</span>
+            <span class="netops-device-sub">传输 {{ health.transport || '-' }} · SNMP {{ health.snmp_used ? '启用' : '未使用' }}</span>
+          </div>
+
+          <template v-if="runDetail">
+            <el-descriptions :column="4" border size="small">
+              <el-descriptions-item label="运行编号">{{ runDetail.id }}</el-descriptions-item>
+              <el-descriptions-item label="状态">
+                <el-tag size="small" :type="runStatusType(runDetail.status)">
+                  {{ runDetail.status_label || runDetail.status }}
+                </el-tag>
+              </el-descriptions-item>
+              <el-descriptions-item label="目标">{{ runDetail.target_ip }}</el-descriptions-item>
+              <el-descriptions-item label="VRF / 站点">{{ runDetail.vrf_name || '-' }} / {{ runDetail.site_id || '-' }}</el-descriptions-item>
+              <el-descriptions-item label="创建时间">{{ formatTime(runDetail.created_at) }}</el-descriptions-item>
+              <el-descriptions-item label="开始时间">{{ formatTime(runDetail.started_at) }}</el-descriptions-item>
+              <el-descriptions-item label="完成时间">{{ formatTime(runDetail.completed_at) }}</el-descriptions-item>
+              <el-descriptions-item label="截止时间">{{ formatTime(runDetail.deadline_at) }}</el-descriptions-item>
+            </el-descriptions>
+            <div class="netops-locate-bar" style="margin-top: 8px">
+              <el-button :loading="runDetailLoading" @click="refreshRun">刷新</el-button>
+              <el-button
+                v-if="canLocate"
+                type="danger"
+                plain
+                :disabled="runTerminal"
+                :loading="cancellingRun"
+                @click="cancelRun"
+              >取消任务</el-button>
+              <span class="netops-device-sub">
+                {{ runTerminal ? '任务已结束' : '任务执行中，页面每 3 秒自动刷新' }}
+              </span>
+            </div>
+          </template>
+
+          <template v-if="runDetail?.result">
+            <h4 class="netops-drawer-title">定位结果</h4>
+            <el-descriptions :column="4" border size="small">
+              <el-descriptions-item label="结论">{{ runDetail.result.conclusion || '-' }}</el-descriptions-item>
+              <el-descriptions-item label="命中">{{ runDetail.result.found ? '是' : '否' }}</el-descriptions-item>
+              <el-descriptions-item label="追踪状态">{{ runDetail.result.trace_status || '-' }}</el-descriptions-item>
+              <el-descriptions-item label="MAC">{{ runDetail.result.mac_display || runDetail.result.mac || '-' }}</el-descriptions-item>
+            </el-descriptions>
+            <el-table :data="runDetail.result.locations || []" size="small" stripe>
+              <el-table-column label="设备" min-width="180">
+                <template #default="{ row }">{{ row.switch_name || row.switch_id || '-' }}</template>
+              </el-table-column>
+              <el-table-column prop="port" label="端口" width="150" />
+              <el-table-column prop="vlan" label="VLAN" width="90" />
+              <el-table-column prop="type" label="类型" width="150" />
+              <el-table-column prop="note" label="说明" min-width="240" />
+              <template #empty><el-empty description="未发现接入位置" :image-size="70" /></template>
+            </el-table>
+            <div v-if="runDetail.result.coverage_gaps?.length" class="netops-locate-errors">
+              <el-alert
+                v-for="(item, index) in runDetail.result.coverage_gaps"
+                :key="index"
+                :title="item"
+                type="warning"
+                :closable="false"
+                show-icon
+              />
+            </div>
+          </template>
+
+          <template v-if="traceResult">
+            <h4 class="netops-drawer-title">同步定位结果</h4>
+            <el-descriptions :column="4" border size="small">
+              <el-descriptions-item label="结论">{{ traceResult.conclusion || '-' }}</el-descriptions-item>
+              <el-descriptions-item label="命中">{{ traceResult.found ? '是' : '否' }}</el-descriptions-item>
+              <el-descriptions-item label="状态">{{ traceResult.status || '-' }}</el-descriptions-item>
+              <el-descriptions-item label="追踪状态">{{ traceResult.trace_status || '-' }}</el-descriptions-item>
+            </el-descriptions>
+            <el-table :data="traceResult.l3_paths || []" size="small" stripe>
+              <el-table-column label="设备" min-width="170">
+                <template #default="{ row }">{{ row.device || row.device_id || '-' }}</template>
+              </el-table-column>
+              <el-table-column prop="prefix" label="前缀" width="180" />
+              <el-table-column prop="protocol" label="协议" width="110" />
+              <el-table-column prop="next_hop" label="下一跳" width="150" />
+              <el-table-column prop="interface" label="出接口" min-width="150" />
+              <template #empty><el-empty description="未采集到三层路径" :image-size="70" /></template>
+            </el-table>
+          </template>
+
+          <el-empty
+            v-if="!runDetail && !traceResult"
+            description="输入目标 IP 后可同步定位或创建可轮询的持久任务"
+            :image-size="90"
+          />
+        </el-tab-pane>
       </el-tabs>
     </div>
 
@@ -780,7 +896,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Guide } from '@element-plus/icons-vue'
 import {
@@ -804,6 +920,11 @@ import {
   locateMac,
   probeConnectivity,
   runNsotSync,
+  traceIpLocator,
+  createLocatorRun,
+  getLocatorRun,
+  cancelLocatorRun,
+  getLocatorHealth,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
 
@@ -821,6 +942,20 @@ const diagnoseForm = reactive({
 const diagnosing = ref(false)
 const diagnoseResult = ref(null)
 const nsotSyncing = ref(false)
+
+const runForm = reactive({ ip: '', site_id: '', vrf: '', force_refresh: false })
+const tracing = ref(false)
+const traceResult = ref(null)
+const creatingRun = ref(false)
+const runDetail = ref(null)
+const runDetailLoading = ref(false)
+const cancellingRun = ref(false)
+const health = ref(null)
+const healthLoading = ref(false)
+let runPollTimer = null
+
+const RUN_TERMINAL_STATUSES = ['completed', 'partial', 'failed', 'cancelled']
+const runTerminal = computed(() => RUN_TERMINAL_STATUSES.includes(runDetail.value?.status))
 
 const probeForm = reactive({ target: '', tests: ['ping'] })
 const probePorts = ref('22,80,443')
@@ -1365,6 +1500,119 @@ function searchDrift() {
   loadDrift()
 }
 
+function runStatusType(value) {
+  if (value === 'completed') return 'success'
+  if (value === 'partial') return 'warning'
+  if (value === 'failed') return 'danger'
+  if (value === 'cancelled') return 'info'
+  return 'primary'
+}
+
+function stopRunPolling() {
+  if (runPollTimer) {
+    clearTimeout(runPollTimer)
+    runPollTimer = null
+  }
+}
+
+function scheduleRunPolling() {
+  stopRunPolling()
+  if (!runDetail.value || runTerminal.value) return
+  runPollTimer = setTimeout(async () => {
+    try {
+      await refreshRun()
+    } finally {
+      if (runDetail.value && !runTerminal.value) scheduleRunPolling()
+    }
+  }, 3000)
+}
+
+function applyRunDetail(data) {
+  runDetail.value = data || null
+  if (!data || runTerminal.value) stopRunPolling()
+}
+
+async function refreshRun() {
+  const runId = runDetail.value?.id
+  if (!runId) return
+  runDetailLoading.value = true
+  try {
+    applyRunDetail(await getLocatorRun(runId))
+  } catch (error) {
+    stopRunPolling()
+    ElMessage.error(errorMessage(error, '刷新定位任务失败'))
+  } finally {
+    runDetailLoading.value = false
+  }
+}
+
+function runPayload() {
+  const payload = { ip: runForm.ip.trim(), force_refresh: runForm.force_refresh }
+  if (runForm.site_id.trim()) payload.site_id = runForm.site_id.trim()
+  if (runForm.vrf.trim()) payload.vrf = runForm.vrf.trim()
+  return payload
+}
+
+async function submitTrace() {
+  if (!runForm.ip.trim()) {
+    ElMessage.warning('请先输入目标 IP')
+    return
+  }
+  tracing.value = true
+  try {
+    traceResult.value = await traceIpLocator(runPayload())
+    ElMessage.success(traceResult.value?.found ? '定位命中' : '定位完成，未命中')
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '同步定位失败'))
+  } finally {
+    tracing.value = false
+  }
+}
+
+async function submitRun() {
+  if (!runForm.ip.trim()) {
+    ElMessage.warning('请先输入目标 IP')
+    return
+  }
+  creatingRun.value = true
+  try {
+    const data = await createLocatorRun(runPayload())
+    applyRunDetail(data)
+    ElMessage.success('定位任务已创建')
+    scheduleRunPolling()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '创建定位任务失败'))
+  } finally {
+    creatingRun.value = false
+  }
+}
+
+async function cancelRun() {
+  const runId = runDetail.value?.id
+  if (!runId) return
+  cancellingRun.value = true
+  try {
+    applyRunDetail(await cancelLocatorRun(runId))
+    ElMessage.success('已提交取消请求')
+    scheduleRunPolling()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '取消定位任务失败'))
+  } finally {
+    cancellingRun.value = false
+  }
+}
+
+async function loadHealth() {
+  healthLoading.value = true
+  try {
+    health.value = await getLocatorHealth()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载运行健康失败'))
+  } finally {
+    healthLoading.value = false
+  }
+}
+
 function onTabChange(name) {
   if (name === 'mac-locate') loadMacLocateSites()
   if (name === 'endpoints' && !loaded.endpoints) loadEndpoints()
@@ -1376,10 +1624,15 @@ function onTabChange(name) {
   if (name === 'mac-changes' && !loaded.mac) loadMac()
   if (name === 'endpoint-history' && !driftData.items.length) loadDrift()
   if (name === 'routing-contexts' && !routingContexts.value.length) loadRoutingContexts()
+  if (name === 'locator-runs' && !health.value) loadHealth()
 }
 
 onMounted(() => {
   loadEndpoints()
+})
+
+onUnmounted(() => {
+  stopRunPolling()
 })
 </script>
 
@@ -1416,6 +1669,17 @@ onMounted(() => {
   flex-direction: column;
   gap: 8px;
   margin-top: 16px;
+}
+
+.locator-health-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--el-fill-color-lighter);
 }
 
 .netops-pagination {

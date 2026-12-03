@@ -743,6 +743,11 @@ export const updateReconciliationIgnoreRule = (ruleId, data) => request.patch(`/
 export const deleteReconciliationIgnoreRule = (ruleId) => request.delete(`/netops/reconciliation/ignore-rules/${ruleId}/`)
 
 export const locateIp = (data) => request.post('/netops/ip-locator/locate/', data)
+export const traceIpLocator = (data) => request.post('/netops/ip-locator/trace/', data)
+export const createLocatorRun = (data) => request.post('/netops/ip-locator/runs/', data)
+export const getLocatorRun = (runId) => request.get(`/netops/ip-locator/runs/${encodeURIComponent(runId)}/`)
+export const cancelLocatorRun = (runId) => request.post(`/netops/ip-locator/runs/${encodeURIComponent(runId)}/cancel/`)
+export const getLocatorHealth = () => request.get('/netops/ip-locator/health/')
 export const locateMac = (data) => request.post('/netops/ip-locator/locate-mac/', data)
 export const lookupMacVendor = (mac) => request.get('/netops/ip-locator/mac-vendor/', { params: { mac } })
 export const diagnoseIpPath = (data) => request.post('/netops/ip-locator/diagnose/', data)
