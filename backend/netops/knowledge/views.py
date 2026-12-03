@@ -367,6 +367,7 @@ class KnowledgeIngestionImportViewSet(NetopsServiceViewSet):
     rbac_permissions = {
         'enterprise_sop': 'netops.knowledge.manage',
         'official_file': 'netops.knowledge.manage',
+        'official_url': 'netops.knowledge.manage',
         'official_source_suggestions': 'netops.knowledge.view',
         'official_source_suggestion_review': 'netops.knowledge.manage',
         'official_seed_batch': 'netops.knowledge.manage',
@@ -410,6 +411,40 @@ class KnowledgeIngestionImportViewSet(NetopsServiceViewSet):
             resource_name=_summary_text(request.data or {}, 'name'),
         )
         return Response(payload, status=202 if payload.get('continuation_required') else 200)
+
+    @action(
+        detail=False,
+        methods=['post'],
+        url_path='official-url',
+        url_name='official-url',
+    )
+    def official_url(self, request):
+        payload = _run(
+            ingestion.import_official_url, request.data or {}, self.netops_user()
+        )
+        job = payload.get('job') or {}
+        source = payload.get('source') or {}
+        publication = payload.get('publication') or {}
+        mirror_event(
+            request=request,
+            action='knowledge.ingestion.official_url',
+            title=f'导入官方 URL {_summary_text(source, "canonical_url") or "-"}',
+            summary=(
+                f'作业 {job.get("id") or ""}，'
+                f'{"已发布" if payload.get("published") else "仅登记版本"}'
+                + (f'，分块 {publication.get("chunk_count") or 0}' if payload.get('published') else '')
+            ),
+            resource_type='netops_knowledge_ingestion_job',
+            resource_id=str(job.get('id') or ''),
+            resource_name=_summary_text(source, 'name', 'canonical_url'),
+            result='success' if payload.get('success') else 'failure',
+            severity='info' if payload.get('success') else 'warning',
+        )
+        if not payload.get('success'):
+            return Response(payload, status=502)
+        return Response(
+            payload, status=202 if payload.get('continuation_required') else 200
+        )
 
     @action(
         detail=False,

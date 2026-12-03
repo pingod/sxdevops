@@ -44,6 +44,20 @@ PROVENANCE_FIELDS = (
     'content_type', 'classification', 'vendor', 'product_family',
     'terms_review_status',
 )
+OFFICIAL_FETCH_FIELDS = (
+    'final_url', 'status_code', 'content_type', 'bytes_read', 'elapsed_ms',
+    'source_etag', 'source_last_modified', 'not_modified',
+)
+OFFICIAL_DOCUMENT_FIELDS = ('id', 'document_id', 'status', 'lifecycle_status', 'created_at')
+OFFICIAL_DOCUMENT_VERSION_FIELDS = (
+    'id', 'version_no', 'content_hash', 'byte_size', 'status', 'document_kind',
+    'created_at',
+)
+OFFICIAL_OBSERVATION_FIELDS = ('id', 'outcome', 'detection_type', 'http_status', 'checked_at')
+OFFICIAL_PUBLICATION_FIELDS = (
+    'published', 'replayed', 'document_id', 'chunk_count', 'content_hash',
+    'parser_name', 'parser_version', 'cleaner_name', 'cleaner_version',
+)
 
 EXECUTION_STATE_LABELS = {
     'queued': '排队中',
@@ -118,6 +132,12 @@ ERROR_MESSAGES = {
     'TENANT_SCOPE_DENIED': '来源不在当前租户范围内。',
     'ALLOWLIST_UNAVAILABLE': '官方来源白名单不可用，暂时无法导入本地官方文件。',
     'OFFICIAL_SOURCE_NOT_ALLOWLISTED': '该来源不在官方来源白名单内。',
+    'OFFICIAL_URL_NOT_ALLOWLISTED': '该官方 URL 不在官方来源白名单内。',
+    'SECRET_FIELD_FORBIDDEN': '来源元数据不能包含密钥类字段。',
+    'SECRET_VALUE_FORBIDDEN': '来源元数据不能包含授权信息。',
+    'PUBLISH_CONTENT_EMPTY': '官方页面没有可入库的正文内容。',
+    'PUBLISH_SOURCE_INVALID': '官方来源 URL 不合法，无法发布。',
+    'PUBLISH_METADATA_INVALID': '官方来源缺少厂商或产品系列，无法发布。',
     'UNKNOWN_SOURCE_KIND': '来源类型不在官方来源分类内。',
     'INVALID_URL': '来源 URL 不合法。',
     'URL_SCHEME_FORBIDDEN': '官方来源仅支持 HTTPS。',
@@ -153,6 +173,12 @@ def _official_engine():
     from netops.engine.services import local_official_file_import_service
 
     return local_official_file_import_service
+
+
+def _official_url_engine():
+    from netops.engine.services import official_url_import_service
+
+    return official_url_import_service
 
 
 def _source_engine():
@@ -278,6 +304,45 @@ def _project_provenance(row):
     return {field: row.get(field) for field in PROVENANCE_FIELDS}
 
 
+def _project_official_fetch(row):
+    row = row if isinstance(row, dict) else {}
+    if not row:
+        return None
+    return {field: row.get(field) for field in OFFICIAL_FETCH_FIELDS}
+
+
+def _project_document(row):
+    row = row if isinstance(row, dict) else {}
+    if not row:
+        return None
+    return {field: row.get(field) for field in OFFICIAL_DOCUMENT_FIELDS}
+
+
+def _project_document_version(row):
+    row = row if isinstance(row, dict) else {}
+    if not row:
+        return None
+    return {field: row.get(field) for field in OFFICIAL_DOCUMENT_VERSION_FIELDS}
+
+
+def _project_observation(row):
+    row = row if isinstance(row, dict) else {}
+    if not row:
+        return None
+    return {field: row.get(field) for field in OFFICIAL_OBSERVATION_FIELDS}
+
+
+def _project_publication(row):
+    row = row if isinstance(row, dict) else {}
+    if not row:
+        return None
+    item = {field: row.get(field) for field in OFFICIAL_PUBLICATION_FIELDS}
+    item['published'] = bool(row.get('published'))
+    item['replayed'] = bool(row.get('replayed'))
+    item['chunk_count'] = int(row.get('chunk_count') or 0)
+    return item
+
+
 def _job_snapshot(job):
     if hasattr(job, 'to_public_dict'):
         return job.to_public_dict()
@@ -295,6 +360,27 @@ def _public_import_result(result):
         'source': _project_source(result.get('source')),
         'version': _project_version(result.get('version')),
         'provenance': _project_provenance(result.get('provenance')),
+        'error': _project_error(result.get('error')) if result.get('error') else None,
+    }
+
+
+def _public_official_url_result(result):
+    result = result if isinstance(result, dict) else {}
+    return {
+        'success': bool(result.get('success')),
+        'replayed': bool(result.get('replayed')),
+        'continuation_required': bool(result.get('continuation_required')),
+        'published': bool(result.get('published')),
+        'merged': bool(result.get('merged')),
+        'job': _project_job(_job_snapshot(result.get('job')), detail=True),
+        'source': _project_source(result.get('source')),
+        'fetch': _project_official_fetch(result.get('fetch')),
+        'version': _project_version(result.get('version')),
+        'document': _project_document(result.get('document')),
+        'document_version': _project_document_version(result.get('document_version')),
+        'document_version_decision': str(result.get('document_version_decision') or ''),
+        'publication': _project_publication(result.get('publication')),
+        'source_observation': _project_observation(result.get('source_observation')),
         'error': _project_error(result.get('error')) if result.get('error') else None,
     }
 
@@ -517,3 +603,41 @@ def import_official_file(upload, data, user):
     except (ValueError, TypeError, KeyError) as exc:
         raise IngestionError(str(exc) or DEFAULT_ERROR) from exc
     return _public_import_result(result)
+
+
+def import_official_url(data, user):
+    """导入单条官方 URL：白名单预检后抓取并登记版本，可选同步发布到知识库。"""
+    data = data if isinstance(data, dict) else {}
+    payload = {
+        'url': _text(data.get('url'), 'url', 4096, required=True),
+        'source_kind': _text(data.get('source_kind'), 'source_kind', 64).lower()
+        or 'product_page',
+        'vendor': _text(data.get('vendor'), 'vendor', 128, required=True),
+        'product_family': _text(
+            data.get('product_family'), 'product_family', 256, required=True
+        ),
+        'version_scope': _version_scope(data),
+        'terms_review_status': _text(
+            data.get('terms_review_status'), 'terms_review_status', 32, required=True
+        ).lower(),
+        'reviewer': _text(data.get('reviewer'), 'reviewer', 256),
+        'reviewed_at': _text(data.get('reviewed_at'), 'reviewed_at', 128),
+        'name': _text(data.get('name'), 'name', 256),
+        'description': _text(data.get('description'), 'description', 4000),
+        'feature': _text(data.get('feature'), 'feature', 128),
+        'feature_domain': _text(data.get('feature_domain'), 'feature_domain', 128),
+        'idempotency_key': _text(data.get('idempotency_key'), 'idempotency_key', 256),
+        'request_id': _text(data.get('request_id'), 'request_id', 256),
+        'max_retries': _max_retries(data),
+        'publish_to_knowledge_base': _flag(data.get('publish_to_knowledge_base')),
+    }
+    engine = _official_url_engine()
+    try:
+        result = engine.import_single_official_url(
+            user, payload, operational_policy=True
+        )
+    except engine.OfficialUrlImportError as exc:
+        _translate(exc)
+    except (ValueError, TypeError, KeyError) as exc:
+        raise IngestionError(str(exc) or DEFAULT_ERROR) from exc
+    return _public_official_url_result(result)

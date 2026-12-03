@@ -1072,6 +1072,7 @@
               @clear="loadOfficialSuggestions"
             />
             <el-button :loading="loading.officialSuggestions" @click="loadOfficialSuggestions">查询</el-button>
+            <el-button v-if="canManage" type="primary" plain @click="openOfficialUrlDialog">导入官方 URL</el-button>
             <el-button v-if="canManage" type="primary" plain @click="openOfficialSeedDialog">批量采集 Seed</el-button>
             <el-button :loading="loading.officialAlerts" @click="loadOfficialSiteAlerts">刷新站点告警</el-button>
           </div>
@@ -2067,6 +2068,93 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="officialUrlDialog.visible" title="导入官方 URL" width="640px">
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 14px"
+        title="URL 需命中官方来源白名单并通过 robots 预检；仅登记版本时作业停在「已获取」，勾选同步发布后会在同一请求内完成解析、分块与索引。"
+      />
+      <el-form label-width="120px">
+        <el-form-item label="官方 URL" required>
+          <el-input v-model="officialUrlDialog.url" maxlength="4096" placeholder="https://..." />
+        </el-form-item>
+        <el-form-item label="厂商" required>
+          <el-input v-model="officialUrlDialog.vendor" maxlength="128" />
+        </el-form-item>
+        <el-form-item label="产品系列" required>
+          <el-input v-model="officialUrlDialog.productFamily" maxlength="256" />
+        </el-form-item>
+        <el-form-item label="主版本" required>
+          <el-input v-model="officialUrlDialog.versionPrimary" maxlength="128" placeholder="如 10.1" />
+        </el-form-item>
+        <el-form-item label="兼容版本" required>
+          <el-input v-model="officialUrlDialog.versionCompatibility" maxlength="128" placeholder="如 10.0" />
+        </el-form-item>
+        <el-form-item label="条款复核" required>
+          <el-select v-model="officialUrlDialog.termsReviewStatus" style="width: 100%">
+            <el-option label="已批准" value="approved" />
+            <el-option label="已豁免" value="waived" />
+            <el-option label="无需条款" value="not_required" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="来源类型">
+          <el-select v-model="officialUrlDialog.sourceKind" style="width: 100%">
+            <el-option label="产品页面" value="product_page" />
+            <el-option label="官方链接" value="official_url" />
+            <el-option label="配置指南" value="configuration_guide" />
+            <el-option label="命令参考" value="command_reference" />
+            <el-option label="版本说明" value="release_note" />
+            <el-option label="排障指南" value="troubleshooting_guide" />
+            <el-option label="产品支持" value="product_support" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="复核人">
+          <el-input v-model="officialUrlDialog.reviewer" maxlength="256" placeholder="可选，默认当前账号" />
+        </el-form-item>
+        <el-form-item label="名称">
+          <el-input v-model="officialUrlDialog.name" maxlength="256" placeholder="可选，例如「厂商 型号 特性」" />
+        </el-form-item>
+        <el-form-item label="同步发布">
+          <el-switch v-model="officialUrlDialog.publish" />
+          <span class="netops-device-sub" style="margin-left: 8px">开启后立即解析、分块并写入知识库</span>
+        </el-form-item>
+      </el-form>
+      <el-descriptions v-if="officialUrlDialog.result" :column="2" border size="small">
+        <el-descriptions-item label="结果">
+          {{ officialUrlDialog.result.success ? '已受理' : '导入失败' }}
+        </el-descriptions-item>
+        <el-descriptions-item label="作业">
+          {{ officialUrlDialog.result.job?.id || '-' }} / {{ officialUrlDialog.result.job?.execution_state_label || '-' }}
+        </el-descriptions-item>
+        <el-descriptions-item label="续流">
+          {{ officialUrlDialog.result.continuation_required ? '需要' : '已完成' }}
+        </el-descriptions-item>
+        <el-descriptions-item label="发布">
+          {{ officialUrlDialog.result.published ? `已发布，分块 ${officialUrlDialog.result.publication?.chunk_count || 0}` : '未发布' }}
+        </el-descriptions-item>
+        <el-descriptions-item label="版本" :span="2">
+          {{ officialUrlDialog.result.version?.id || '未登记版本' }}
+          <span v-if="officialUrlDialog.result.version?.content_hash"> · {{ officialUrlDialog.result.version.content_hash.slice(0, 12) }}…</span>
+        </el-descriptions-item>
+        <el-descriptions-item v-if="officialUrlDialog.result.error" label="错误" :span="2">
+          {{ officialUrlDialog.result.error.code_label || officialUrlDialog.result.error.code }}（{{ officialUrlDialog.result.error.code }}）
+        </el-descriptions-item>
+      </el-descriptions>
+      <template #footer>
+        <el-button @click="officialUrlDialog.visible = false">关闭</el-button>
+        <el-button
+          type="primary"
+          :loading="officialUrlDialog.saving"
+          :disabled="!officialUrlCanSubmit"
+          @click="submitOfficialUrl"
+        >
+          开始导入
+        </el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="officialReviewDialog.visible" title="复核官方来源建议" width="620px">
       <el-form label-width="110px">
         <el-form-item label="建议标识">
@@ -2294,6 +2382,7 @@ import {
   listKnowledgeOfficialSuggestions,
   reviewKnowledgeOfficialSuggestion,
   submitKnowledgeOfficialSeedBatch,
+  importKnowledgeOfficialUrl,
   listKnowledgeOfficialSiteAlerts,
   signKnowledgeUatCase,
   getKnowledgeUatHistory,
@@ -2629,6 +2718,29 @@ const officialSeedCanSubmit = computed(() => (
     && item.versionPrimary.trim()
     && item.versionCompatibility.trim()
   ))
+))
+const officialUrlDialog = reactive({
+  visible: false,
+  saving: false,
+  url: '',
+  sourceKind: 'product_page',
+  vendor: '',
+  productFamily: '',
+  versionPrimary: '',
+  versionCompatibility: '',
+  termsReviewStatus: 'approved',
+  reviewer: '',
+  name: '',
+  publish: false,
+  result: null,
+})
+const officialUrlCanSubmit = computed(() => Boolean(
+  officialUrlDialog.url.trim()
+  && officialUrlDialog.vendor.trim()
+  && officialUrlDialog.productFamily.trim()
+  && officialUrlDialog.versionPrimary.trim()
+  && officialUrlDialog.versionCompatibility.trim()
+  && officialUrlDialog.termsReviewStatus
 ))
 const diagnosticStatusCards = [
   { value: 'open', label: '待处理' },
@@ -4177,6 +4289,56 @@ async function submitOfficialReview() {
     // 错误提示由请求层统一处理
   } finally {
     officialReviewDialog.saving = false
+  }
+}
+
+function openOfficialUrlDialog() {
+  Object.assign(officialUrlDialog, {
+    visible: true,
+    saving: false,
+    url: '',
+    sourceKind: 'product_page',
+    vendor: '',
+    productFamily: '',
+    versionPrimary: '',
+    versionCompatibility: '',
+    termsReviewStatus: 'approved',
+    reviewer: '',
+    name: '',
+    publish: false,
+    result: null,
+  })
+}
+
+async function submitOfficialUrl() {
+  if (!officialUrlCanSubmit.value || officialUrlDialog.saving) return
+  officialUrlDialog.saving = true
+  try {
+    const payload = await importKnowledgeOfficialUrl({
+      url: officialUrlDialog.url,
+      source_kind: officialUrlDialog.sourceKind,
+      vendor: officialUrlDialog.vendor,
+      product_family: officialUrlDialog.productFamily,
+      version_scope: {
+        primary: officialUrlDialog.versionPrimary,
+        compatibility: officialUrlDialog.versionCompatibility,
+      },
+      terms_review_status: officialUrlDialog.termsReviewStatus,
+      ...(officialUrlDialog.reviewer ? { reviewer: officialUrlDialog.reviewer } : {}),
+      ...(officialUrlDialog.name ? { name: officialUrlDialog.name } : {}),
+      publish_to_knowledge_base: officialUrlDialog.publish,
+    })
+    officialUrlDialog.result = payload
+    if (payload?.success) {
+      ElMessage.success(payload.continuation_required ? '官方 URL 已受理，作业继续执行' : '官方 URL 已完成导入')
+      await Promise.all([loadOfficialSuggestions(), loadOfficialSiteAlerts()])
+    } else {
+      ElMessage.error(payload?.error?.code_label || '官方 URL 导入失败')
+    }
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    officialUrlDialog.saving = false
   }
 }
 

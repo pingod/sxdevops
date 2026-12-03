@@ -1182,6 +1182,7 @@ export const importKnowledgeOfficialFile = (formData) => request.post('/netops/k
 export const listKnowledgeOfficialSuggestions = (params = {}) => request.get('/netops/knowledge/ingestion/official-source-suggestions/', { params })
 export const reviewKnowledgeOfficialSuggestion = (id, data) => request.post(`/netops/knowledge/ingestion/official-source-suggestions/${encodeURIComponent(id)}/review/`, data)
 export const submitKnowledgeOfficialSeedBatch = (data) => request.post('/netops/knowledge/ingestion/official-seed-batch/', data)
+export const importKnowledgeOfficialUrl = (data) => request.post('/netops/knowledge/ingestion/official-url/', data)
 export const listKnowledgeOfficialSiteAlerts = (params = {}) => request.get('/netops/knowledge/ingestion/official-site-alerts/', { params })
 
 export async function streamKnowledgeAssistant(data, handlers = {}) {
