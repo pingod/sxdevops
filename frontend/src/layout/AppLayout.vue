@@ -329,6 +329,7 @@ const menuItems = [
       { path: '/network/devices', visibilityKey: 'observability.network-devices', title: '网络设备', icon: 'Connection', permission: 'network.device.view' },
       { path: '/network/alerts', visibilityKey: 'observability.network-alerts', title: '网络告警', icon: 'Bell', permission: 'network.alert.view' },
       { path: '/netops/monitoring', visibilityKey: 'netops.monitoring', title: '监控总览', icon: 'Odometer', permission: 'netops.monitoring.view' },
+      { path: '/netops/device-health', visibilityKey: 'netops.device-health', title: '设备健康', icon: 'TrendCharts', permission: 'netops.monitoring.view' },
       { path: '/netops/alerts', visibilityKey: 'netops.alerts', title: '网络告警处理', icon: 'BellFilled', permission: 'netops.alert.view' },
       { path: '/netops/incidents', visibilityKey: 'netops.incidents', title: '故障事件', icon: 'WarningFilled', permission: 'netops.incident.view' },
       { path: '/netops/alert-config', visibilityKey: 'netops.alert-config', title: '告警配置', icon: 'SetUp', permission: 'netops.alert.view' },

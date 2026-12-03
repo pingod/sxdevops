@@ -4,6 +4,12 @@ from rest_framework.routers import DefaultRouter
 
 from .alert_config_views import AlertConfigViewSet, NotificationChannelViewSet
 from .collection_plan_views import CollectionPlanViewSet
+from .device_health_views import (
+    DeviceHealthDetailView,
+    DeviceHealthHistoryView,
+    DeviceHealthOverviewView,
+    DeviceHealthTrendView,
+)
 from .email_profile_views import AlertEmailProfileViewSet
 from .incident_views import IncidentViewSet
 from .metric_views import MetricViewSet
@@ -103,6 +109,26 @@ urlpatterns = [
         'monitoring/health-samples/',
         HealthSampleView.as_view(),
         name='netops-monitoring-health-samples',
+    ),
+    path(
+        'device-health/overview/',
+        DeviceHealthOverviewView.as_view(),
+        name='netops-device-health-overview',
+    ),
+    path(
+        'device-health/history/',
+        DeviceHealthHistoryView.as_view(),
+        name='netops-device-health-history',
+    ),
+    path(
+        'device-health/devices/<str:device_id>/',
+        DeviceHealthDetailView.as_view(),
+        name='netops-device-health-detail',
+    ),
+    path(
+        'device-health/devices/<str:device_id>/trend/',
+        DeviceHealthTrendView.as_view(),
+        name='netops-device-health-trend',
     ),
     path(
         'monitoring/collection-diagnostics/',

@@ -530,6 +530,12 @@ const routes = [
         meta: { title: '监控总览', icon: 'Odometer', permission: 'netops.monitoring.view' },
       },
       {
+        path: 'netops/device-health',
+        name: 'NetopsDeviceHealth',
+        component: () => import('@/views/netops/NetopsDeviceHealth.vue'),
+        meta: { title: '设备健康', icon: 'TrendCharts', permission: 'netops.monitoring.view' },
+      },
+      {
         path: 'netops/alerts',
         name: 'NetopsAlerts',
         component: () => import('@/views/netops/NetopsAlerts.vue'),
