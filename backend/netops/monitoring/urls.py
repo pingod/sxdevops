@@ -15,6 +15,11 @@ from .device_health_views import (
 from .email_profile_views import AlertEmailProfileViewSet
 from .incident_views import IncidentViewSet
 from .metric_views import MetricViewSet
+from .network_device_views import (
+    NetworkDevicesView,
+    NetworkDeviceSearchView,
+    SearchDevicesView,
+)
 from .outbound_views import OutboundProbeViewSet
 from .telemetry_views import TelemetryViewSet
 from .views import (
@@ -136,6 +141,21 @@ urlpatterns = [
         'monitoring/health-devices/',
         HealthDevicesView.as_view(),
         name='netops-monitoring-health-devices',
+    ),
+    path(
+        'monitoring/network-devices/',
+        NetworkDevicesView.as_view(),
+        name='netops-monitoring-network-devices',
+    ),
+    path(
+        'monitoring/network-device-search/',
+        NetworkDeviceSearchView.as_view(),
+        name='netops-monitoring-network-device-search',
+    ),
+    path(
+        'monitoring/search-devices/',
+        SearchDevicesView.as_view(),
+        name='netops-monitoring-search-devices',
     ),
     path(
         'monitoring/device/<str:device_id>/realtime/',

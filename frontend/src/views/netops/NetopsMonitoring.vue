@@ -139,6 +139,89 @@
       </el-table>
     </div>
 
+    <div class="workbench-card release-content-card">
+      <div class="section-toolbar">
+        <div class="toolbar-head">
+          <span class="toolbar-title">网络设备清单</span>
+          <span class="toolbar-desc">
+            在线 {{ networkDevices.status_counts.online || 0 }} / 共 {{ networkDevices.total || 0 }} 台
+            <template v-if="networkDevices.scope_limited"> · 仅显示授权范围设备</template>
+          </span>
+        </div>
+        <div class="workbench-card-actions">
+          <el-input
+            v-model="networkQuery"
+            clearable
+            placeholder="搜索设备 / IP"
+            style="width: 200px"
+            @keyup.enter="reloadNetworkDevices"
+            @clear="reloadNetworkDevices"
+          />
+          <el-select v-model="networkSite" clearable placeholder="全部站点" style="width: 170px" @change="reloadNetworkDevices">
+            <el-option
+              v-for="site in networkDevices.site_options"
+              :key="site.id"
+              :label="`${site.name}（${site.device_count}）`"
+              :value="site.id"
+            />
+          </el-select>
+          <el-select v-model="networkStatus" style="width: 120px" @change="reloadNetworkDevices">
+            <el-option label="全部状态" value="all" />
+            <el-option label="在线" value="online" />
+            <el-option label="离线" value="offline" />
+          </el-select>
+          <el-button :loading="networkLoading" @click="loadNetworkDevices">
+            <el-icon><RefreshRight /></el-icon>
+            刷新
+          </el-button>
+        </div>
+      </div>
+
+      <el-table v-loading="networkLoading" :data="networkDevices.items" stripe @row-click="openDevice">
+        <el-table-column label="设备" min-width="200">
+          <template #default="{ row }">
+            <div class="netops-device-cell">
+              <span class="netops-device-name">{{ row.hostname || row.id }}</span>
+              <span class="netops-device-sub">{{ row.ip_address || '-' }} · {{ row.platform || '-' }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="站点" min-width="140">
+          <template #default="{ row }">{{ row.site || row.site_id || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="角色 / 类别" min-width="150">
+          <template #default="{ row }">{{ row.role || '-' }} / {{ row.device_category || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="型号 / 版本" min-width="150">
+          <template #default="{ row }">{{ row.model || '-' }} / {{ row.version || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="100">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.status === 'online' ? 'success' : 'info'">
+              {{ deviceStatusLabel(row.status) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="合规" width="110">
+          <template #default="{ row }">{{ row.compliance || '-' }}</template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="暂无网络设备" :image-size="80" />
+        </template>
+      </el-table>
+
+      <div v-if="networkDevices.total > networkDevices.page_size" class="netops-collection-pagination">
+        <el-pagination
+          background
+          layout="total, prev, pager, next"
+          :total="networkDevices.total"
+          :page-size="networkDevices.page_size"
+          :current-page="networkDevices.page"
+          @current-change="changeNetworkPage"
+        />
+      </div>
+    </div>
+
     <div class="workbench-card release-content-card netops-collection-card">
       <div class="section-toolbar">
         <div class="toolbar-head">
@@ -632,6 +715,7 @@ import {
   getMonitoringCollectionStatusSummary,
   getMonitoringDevice,
   getMonitoringDeviceRealtime,
+  getMonitoringNetworkDevices,
   getMetricLatest,
   getMetricRange,
   getMonitoringOverview,
@@ -656,6 +740,21 @@ const overview = ref({
 const search = ref('')
 const healthFilter = ref('')
 const availabilityFilter = ref('')
+
+const networkDevices = ref({
+  items: [],
+  total: 0,
+  page: 1,
+  page_size: 30,
+  pages: 0,
+  site_options: [],
+  status_counts: { online: 0, offline: 0 },
+  scope_limited: false,
+})
+const networkLoading = ref(false)
+const networkQuery = ref('')
+const networkSite = ref('')
+const networkStatus = ref('all')
 
 const detailVisible = ref(false)
 const detailLoading = ref(false)
@@ -994,6 +1093,10 @@ function availabilityLabel(status) {
   return { online: '在线', offline: '离线', unknown: '未知' }[status] || '未知'
 }
 
+function deviceStatusLabel(status) {
+  return { online: '在线', offline: '离线' }[status] || status || '未知'
+}
+
 function collectionLabel(status) {
   return {
     healthy: '正常',
@@ -1299,6 +1402,43 @@ async function load() {
   }
 }
 
+async function loadNetworkDevices() {
+  networkLoading.value = true
+  try {
+    const data = await getMonitoringNetworkDevices({
+      page: networkDevices.value.page,
+      page_size: networkDevices.value.page_size || 30,
+      q: networkQuery.value.trim() || undefined,
+      site_id: networkSite.value || undefined,
+      status: networkStatus.value || 'all',
+    })
+    networkDevices.value = {
+      items: Array.isArray(data?.items) ? data.items : [],
+      total: Number(data?.total || 0),
+      page: Number(data?.page || 1),
+      page_size: Number(data?.page_size || 30),
+      pages: Number(data?.pages || 0),
+      site_options: Array.isArray(data?.site_options) ? data.site_options : [],
+      status_counts: data?.status_counts || { online: 0, offline: 0 },
+      scope_limited: Boolean(data?.scope_limited),
+    }
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '网络设备清单加载失败')
+  } finally {
+    networkLoading.value = false
+  }
+}
+
+function reloadNetworkDevices() {
+  networkDevices.value.page = 1
+  loadNetworkDevices()
+}
+
+function changeNetworkPage(page) {
+  networkDevices.value.page = page
+  loadNetworkDevices()
+}
+
 async function openDevice(row) {
   detailVisible.value = true
   detailLoading.value = true
@@ -1316,6 +1456,7 @@ async function openDevice(row) {
 
 onMounted(() => {
   load()
+  loadNetworkDevices()
   loadHealthSamples()
   loadCollectionHealth()
   loadCollectionStatus()
