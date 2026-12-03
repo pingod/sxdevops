@@ -24,8 +24,8 @@ from .device_import import (
     prepare_import,
 )
 from . import (
-    discovery_ops, hardware_sensor_ops, interface_refresh_ops, operational_data_ops,
-    parsed_command_ops, snmp_diagnostics, stack_member_ops,
+    discovery_ops, hardware_sensor_ops, interface_refresh_ops, onboarding_ops,
+    operational_data_ops, parsed_command_ops, snmp_diagnostics, stack_member_ops,
 )
 from .device_tools import (
     build_probe_result,
@@ -531,6 +531,7 @@ class DeviceViewSet(NetopsServiceViewSet):
         'snmp_diagnostics': 'netops.device.view',
         'operational_data': 'netops.device.view',
         'parsed_command': 'netops.device.manage',
+        'onboard': 'netops.device.manage',
         'discover': 'netops.device.manage',
         'discover_batch': 'netops.device.manage',
         'stack_members': 'netops.device.view',
@@ -1117,6 +1118,40 @@ class DeviceViewSet(NetopsServiceViewSet):
                 'record_count': result['count'],
                 'success': result['success'],
                 'auth_role': result['auth_role'],
+            },
+        )
+        return Response(result)
+
+    @action(detail=True, methods=['post'])
+    def onboard(self, request, pk=None):
+        """推进设备口令上手状态机：绑定凭据、验证、启用或重置。"""
+        payload = request.data if isinstance(request.data, dict) else {}
+        try:
+            with engine_connection() as conn:
+                result = onboarding_ops.run(conn, pk, payload)
+        except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+            mirror_failure(
+                request,
+                action='netops.device.onboard',
+                title=f'设备入网 {pk}',
+                error='设备入网操作失败，请检查凭据与当前入网状态。',
+                resource_type='netops.device',
+                resource_id=str(pk or ''),
+            )
+            raise translate_engine_exception(exc) from exc
+        mirror_event(
+            request,
+            action='netops.device.onboard',
+            title=f"设备入网 {result.get('device_id')}",
+            summary=(
+                f"{result.get('previous_status')} → {result.get('onboarding_status')}"
+            ),
+            resource_type='netops.device',
+            resource_id=str(result.get('device_id') or ''),
+            metadata={
+                'action': result.get('action'),
+                'previous_status': result.get('previous_status'),
+                'onboarding_status': result.get('onboarding_status'),
             },
         )
         return Response(result)

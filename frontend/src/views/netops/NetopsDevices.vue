@@ -113,6 +113,7 @@
             <el-button link type="primary" size="small" @click="openSnmpDiagnostics(row)">SNMP 诊断</el-button>
             <el-button link type="primary" size="small" @click="openOperationalData(row)">运营数据</el-button>
             <el-button v-if="canManage" link type="primary" size="small" @click="openParsedCommand(row)">自定义查询</el-button>
+            <el-button v-if="canManage" link type="primary" size="small" @click="openOnboard(row)">入网</el-button>
             <el-button v-if="canViewPanorama" link type="primary" size="small" @click="openPanorama(row)">全息视图</el-button>
             <el-button
               v-if="canManage"
@@ -366,6 +367,13 @@
 
     <NetopsParsedCommandDialog v-model="parsedCommandVisible" :device="parsedCommandDevice" />
 
+    <NetopsDeviceOnboardDialog
+      v-model="onboardVisible"
+      :device="onboardTarget"
+      :credentials="sshCredentials"
+      @done="handleOnboardDone"
+    />
+
     <NetopsHardwareSensorsDialog v-model="hardwareVisible" :device="hardwareDevice" />
 
     <NetopsDevicePanoramaDialog v-model="panoramaVisible" :device="panoramaDevice" />
@@ -449,6 +457,7 @@
         <el-descriptions-item label="序列号">{{ detail.sn || detail.serial_number || '-' }}</el-descriptions-item>
         <el-descriptions-item label="站点">{{ detail.site || '-' }}</el-descriptions-item>
         <el-descriptions-item label="生命周期">{{ detail.lifecycle_status || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="入网状态">{{ onboardingLabel(detail.onboarding_status) }}</el-descriptions-item>
       </el-descriptions>
 
       <div class="netops-detail-section">
@@ -459,6 +468,7 @@
             <el-button link type="primary" size="small" @click="openSnmpDiagnostics(detail)">SNMP 诊断</el-button>
             <el-button link type="primary" size="small" @click="openOperationalData(detail)">运营数据</el-button>
             <el-button v-if="canManage" link type="primary" size="small" @click="openParsedCommand(detail)">自定义查询</el-button>
+            <el-button v-if="canManage" link type="primary" size="small" @click="openOnboard(detail)">入网</el-button>
             <el-button link type="primary" size="small" @click="openHardwareSensors(detail)">硬件传感器</el-button>
             <el-button v-if="canViewPanorama" link type="primary" size="small" @click="openPanorama(detail)">全息视图</el-button>
           </div>
@@ -601,6 +611,7 @@ import {
 import NetopsDevicePanoramaDialog from '@/components/netops/NetopsDevicePanoramaDialog.vue'
 import NetopsOperationalDataDialog from '@/components/netops/NetopsOperationalDataDialog.vue'
 import NetopsParsedCommandDialog from '@/components/netops/NetopsParsedCommandDialog.vue'
+import NetopsDeviceOnboardDialog from '@/components/netops/NetopsDeviceOnboardDialog.vue'
 import NetopsHardwareSensorsDialog from '@/components/netops/NetopsHardwareSensorsDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 
@@ -686,6 +697,9 @@ const opDataDevice = ref({})
 
 const parsedCommandVisible = ref(false)
 const parsedCommandDevice = ref({})
+
+const onboardVisible = ref(false)
+const onboardTarget = ref({})
 
 const hardwareVisible = ref(false)
 const hardwareDevice = ref({})
@@ -1194,6 +1208,30 @@ function openParsedCommand(row) {
   if (!row?.id) return
   parsedCommandDevice.value = row
   parsedCommandVisible.value = true
+}
+
+const ONBOARDING_LABELS = {
+  pending_credentials: '待配置凭据',
+  credentials_set: '凭据已配置',
+  verified: '已验证',
+  active: '已启用',
+}
+
+function onboardingLabel(status) {
+  return ONBOARDING_LABELS[status] || status || '-'
+}
+
+function openOnboard(row) {
+  if (!row?.id) return
+  onboardTarget.value = row
+  onboardVisible.value = true
+}
+
+async function handleOnboardDone(result) {
+  await load()
+  if (detail.value?.id && detail.value.id === result.device_id) {
+    detail.value = await getDevice(result.device_id)
+  }
 }
 
 function openHardwareSensors(row) {
