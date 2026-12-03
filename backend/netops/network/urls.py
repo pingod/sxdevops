@@ -2,6 +2,7 @@
 from django.urls import path
 from rest_framework.routers import DefaultRouter
 
+from .ipam_endpoint_views import IpamEndpointDetailView, IpamEndpointListView
 from .ipam_event_views import IpamEventIngestView, IpamEventListView
 from .routing_context_views import IpamRoutingContextViewSet
 from .views import (
@@ -125,6 +126,16 @@ urlpatterns = [
         'ipam/device-panorama/<str:device_id>/',
         DevicePanoramaView.as_view(),
         name='netops-ipam-device-panorama',
+    ),
+    path(
+        'ipam/endpoints/',
+        IpamEndpointListView.as_view(),
+        name='netops-ipam-endpoint-list',
+    ),
+    path(
+        'ipam/endpoints/<str:observation_id>/',
+        IpamEndpointDetailView.as_view(),
+        name='netops-ipam-endpoint-detail',
     ),
     path(
         'ipam/events/ingest/',

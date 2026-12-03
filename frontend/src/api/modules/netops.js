@@ -784,6 +784,10 @@ export const getDevicePanorama = (deviceId, params = {}) => request.get(
   `/netops/ipam/device-panorama/${deviceId}/`,
   { params },
 )
+export const listIpamDiscoveredEndpoints = (params = {}) => request.get('/netops/ipam/endpoints/', { params })
+export const getIpamDiscoveredEndpoint = (observationId) => request.get(
+  `/netops/ipam/endpoints/${encodeURIComponent(observationId)}/`,
+)
 
 // Wave 4：CMDB 台账与网络设备映射
 export const listCmdbDeviceMappings = (params = {}) => request.get('/netops/cmdb-mappings/', { params })

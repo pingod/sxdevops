@@ -418,6 +418,103 @@
           </el-table>
         </el-tab-pane>
 
+        <el-tab-pane label="发现终端" name="discovered-endpoints">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-input v-model="discoveryFilters.q" clearable placeholder="搜索 IP / MAC / 主机名 / 端口" style="width: 230px" @keyup.enter="searchDiscoveredEndpoints" @clear="searchDiscoveredEndpoints" />
+              <el-select v-model="discoveryFilters.site_id" clearable filterable placeholder="站点" style="width: 160px" @change="searchDiscoveredEndpoints">
+                <el-option v-for="item in discoveryData.sites" :key="item.id" :label="item.name || item.id" :value="item.id" />
+              </el-select>
+              <el-select v-model="discoveryFilters.vrf_id" clearable filterable placeholder="VRF" style="width: 150px" @change="searchDiscoveredEndpoints">
+                <el-option v-for="item in discoveryData.vrfs" :key="item.id" :label="item.name || item.id" :value="item.id" />
+              </el-select>
+              <el-select v-model="discoveryFilters.device_id" clearable filterable placeholder="采集设备" style="width: 160px" @change="searchDiscoveredEndpoints">
+                <el-option v-for="item in discoveryData.devices" :key="item.id" :label="item.name || item.id" :value="item.id" />
+              </el-select>
+              <el-select v-model="discoveryFilters.endpoint_class" style="width: 140px" @change="searchDiscoveredEndpoints">
+                <el-option v-for="item in discoveryClassOptions" :key="item.value" :label="item.label" :value="item.value" />
+              </el-select>
+              <el-select v-model="discoveryFilters.registration_status" clearable placeholder="登记状态" style="width: 130px" @change="searchDiscoveredEndpoints">
+                <el-option label="已登记" value="registered" />
+                <el-option label="未登记" value="unregistered" />
+                <el-option label="范围待确认" value="scope_pending" />
+              </el-select>
+              <el-select v-model="discoveryFilters.evidence_status" clearable placeholder="取证状态" style="width: 130px" @change="searchDiscoveredEndpoints">
+                <el-option label="新鲜" value="recent" />
+                <el-option label="过期" value="stale" />
+                <el-option label="范围待确认" value="scope_pending" />
+                <el-option label="冲突" value="conflict" />
+              </el-select>
+            </div>
+            <div class="workbench-card-actions">
+              <el-button type="primary" @click="searchDiscoveredEndpoints">查询</el-button>
+              <el-button :loading="discoveryLoading" @click="loadDiscoveredEndpoints">刷新</el-button>
+            </div>
+          </div>
+
+          <div class="discovery-summary-strip">
+            <el-tag size="small" effect="plain">发现 IP {{ discoveryData.summary.discovered_ip_count || 0 }}</el-tag>
+            <el-tag size="small" effect="plain" type="success">接入主机 {{ discoveryData.summary.access_host_ip_count || 0 }}</el-tag>
+            <el-tag size="small" effect="plain" type="warning">待登记 {{ discoveryData.summary.unregistered_count || 0 }}</el-tag>
+            <el-tag v-if="discoveryData.summary.conflict_count" size="small" effect="plain" type="danger">冲突 {{ discoveryData.summary.conflict_count }}</el-tag>
+            <span class="netops-device-sub">取证覆盖：{{ discoveryCoverageText }}</span>
+            <span class="netops-device-sub">共 {{ discoveryData.total }} 条</span>
+            <span v-if="discoveryData.scope_limited" class="netops-device-sub">· 仅显示授权范围</span>
+          </div>
+
+          <el-table v-loading="discoveryLoading" :data="discoveryData.items" size="small" stripe max-height="560" @row-click="openDiscoveredEndpoint">
+            <el-table-column label="IP / MAC" min-width="190">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.ip || '无 IP（仅 MAC）' }}</span>
+                  <span class="netops-device-sub">{{ row.mac || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="分类" width="110">
+              <template #default="{ row }">
+                <el-tag size="small" :type="discoveryClassTagType(row.endpoint_class)">{{ discoveryClassText(row.endpoint_class) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="登记状态" min-width="150">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span>{{ discoveryRegistrationText(row.registration_status) }}</span>
+                  <span class="netops-device-sub">{{ row.subnet_prefix || row.suggested_subnet_prefix || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="取证" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.evidence_status === 'recent' ? 'success' : 'info'">{{ discoveryEvidenceText(row.evidence_status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="采集设备 / 接口" min-width="200">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span>{{ row.source_device_name || row.source_device_id || '-' }}</span>
+                  <span class="netops-device-sub">{{ [row.source_interface_name, row.vlan ? `VLAN ${row.vlan}` : ''].filter(Boolean).join(' · ') || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="站点 / VRF" min-width="170">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span>{{ row.site_name || row.site_id || '-' }}</span>
+                  <span class="netops-device-sub">{{ row.vrf_name || (row.vrf_context_status === 'unknown' ? '范围待确认' : '全局/默认') }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="最近观测" width="170">
+              <template #default="{ row }">{{ formatTime(row.observed_at) }}</template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无当前发现终端" :image-size="70" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination v-model:current-page="discoveryFilters.page" v-model:page-size="discoveryFilters.page_size" :total="discoveryData.total" :page-sizes="[20, 50, 100]" layout="total, sizes, prev, pager, next" @current-change="loadDiscoveredEndpoints" @size-change="searchDiscoveredEndpoints" />
+          </div>
+        </el-tab-pane>
+
         <el-tab-pane label="ARP 表" name="arp">
           <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
             <div class="workbench-toolbar-left">
@@ -943,6 +1040,63 @@
         <el-button type="primary" :loading="routingContextSaving" @click="submitRoutingContext">保存</el-button>
       </template>
     </el-dialog>
+
+    <el-drawer v-model="discoveryDetailVisible" :title="`发现终端 · ${discoveryDetail?.ip || discoveryDetail?.mac || ''}`" size="54%">
+      <template v-if="discoveryDetail">
+        <el-descriptions :column="2" border size="small">
+          <el-descriptions-item label="IP">{{ discoveryDetail.ip || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="MAC">{{ discoveryDetail.mac || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="终端分类">{{ discoveryClassText(discoveryDetail.endpoint_class) }}</el-descriptions-item>
+          <el-descriptions-item label="分类依据">{{ discoveryDetail.endpoint_class_reason || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="登记状态">{{ discoveryRegistrationText(discoveryDetail.registration_status) }}</el-descriptions-item>
+          <el-descriptions-item label="已登记前缀">{{ discoveryDetail.subnet_prefix || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="建议前缀">{{ discoveryDetail.suggested_subnet_prefix || discoveryDetail.suggested_subnet_id || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="取证状态">
+            <el-tag size="small" :type="discoveryDetail.evidence_status === 'recent' ? 'success' : 'info'">{{ discoveryEvidenceText(discoveryDetail.evidence_status) }}</el-tag>
+          </el-descriptions-item>
+          <el-descriptions-item label="覆盖度">{{ discoveryDetail.coverage_status || '-' }}（{{ discoveryDetail.coverage_reason || '-' }}）</el-descriptions-item>
+          <el-descriptions-item label="范围状态">{{ discoveryDetail.scope_status || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="站点">{{ discoveryDetail.site_name || discoveryDetail.site_id || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="VRF">{{ discoveryDetail.vrf_name || (discoveryDetail.vrf_context_status === 'unknown' ? '范围待确认' : '全局/默认') }}</el-descriptions-item>
+          <el-descriptions-item label="采集设备">{{ discoveryDetail.source_device_name || discoveryDetail.source_device_id || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="接口 / VLAN">{{ [discoveryDetail.source_interface_name, discoveryDetail.vlan].filter(Boolean).join(' · ') || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="已登记地址">{{ discoveryDetail.ipam_address_id || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="MAC 冲突">{{ discoveryDetail.mac_mismatch ? '是' : '否' }}</el-descriptions-item>
+          <el-descriptions-item label="最近观测">{{ formatTime(discoveryDetail.observed_at) }}</el-descriptions-item>
+          <el-descriptions-item label="取证行数">{{ discoveryDetail.source_evidence_count || 0 }}</el-descriptions-item>
+        </el-descriptions>
+
+        <h4 class="netops-drawer-title">当前取证行</h4>
+        <el-table :data="discoveryDetail.observations || []" size="small" stripe max-height="360">
+          <el-table-column label="来源" width="120">
+            <template #default="{ row }">{{ row.observation_source || row.source_type || '-' }}</template>
+          </el-table-column>
+          <el-table-column prop="ip" label="IP" width="140" />
+          <el-table-column prop="mac" label="MAC" width="160" />
+          <el-table-column label="设备 / 接口" min-width="190">
+            <template #default="{ row }">
+              <div class="netops-device-cell">
+                <span>{{ row.source_device_name || row.source_device_id || '-' }}</span>
+                <span class="netops-device-sub">{{ [row.interface_name, row.vlan ? `VLAN ${row.vlan}` : ''].filter(Boolean).join(' · ') || '-' }}</span>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="范围" width="110">
+            <template #default="{ row }">{{ row.scope_status || '-' }}</template>
+          </el-table-column>
+          <el-table-column label="覆盖" width="120">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.coverage_complete ? 'success' : 'info'">{{ row.coverage_status || '-' }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="观测时间" width="170">
+            <template #default="{ row }">{{ formatTime(row.observed_at) }}</template>
+          </el-table-column>
+          <template #empty><el-empty description="暂无取证行" :image-size="60" /></template>
+        </el-table>
+      </template>
+      <el-empty v-else description="请选择一条发现终端" :image-size="80" />
+    </el-drawer>
   </div>
 </template>
 
@@ -955,9 +1109,11 @@ import {
   getArpTable,
   getBgpRoutes,
   getIpInventory,
+  getIpamDiscoveredEndpoint,
   triggerArpSweep,
   getMacChanges,
   listEndpointHistory,
+  listIpamDiscoveredEndpoints,
   getRouteCache,
   getRoutingNeighbors,
   collectRoutingNeighbors,
@@ -1081,7 +1237,7 @@ const macLocateResult = ref(null)
 const macLocateSites = ref([])
 const macLocateSitesLoaded = ref(false)
 const loading = reactive({ endpoints: false, arp: false, inventory: false })
-const loaded = reactive({ endpoints: false, arp: false, inventory: false, routes: false, bgp: false, neighbors: false, mac: false })
+const loaded = reactive({ endpoints: false, arp: false, inventory: false, routes: false, bgp: false, neighbors: false, mac: false, discovered: false })
 const routeLoading = ref(false)
 const bgpLoading = ref(false)
 const neighborLoading = ref(false)
@@ -1101,6 +1257,31 @@ const macData = reactive({ entries: [], total: 0 })
 const driftLoading = ref(false)
 const driftFilters = reactive({ q: '', hours: '', page: 1, page_size: 50 })
 const driftData = reactive({ items: [], total: 0, device_count: 0, scope_limited: false, truncated: false })
+const discoveryLoading = ref(false)
+const discoveryDetailVisible = ref(false)
+const discoveryDetail = ref(null)
+const discoveryFilters = reactive({
+  q: '', site_id: '', vrf_id: '', device_id: '',
+  endpoint_class: 'all', registration_status: '', evidence_status: '',
+  page: 1, page_size: 20,
+})
+const discoveryData = reactive({
+  items: [], total: 0, page: 1, page_size: 20, has_more: false,
+  sites: [], vrfs: [], devices: [], summary: {}, scope_limited: false,
+})
+const discoveryClassOptions = [
+  { value: 'all', label: '全部分类' },
+  { value: 'terminal', label: '终端' },
+  { value: 'access_host', label: '接入主机' },
+  { value: 'infrastructure', label: '基础设施' },
+  { value: 'candidate', label: '候选' },
+]
+const discoveryCoverageText = computed(() => {
+  const status = discoveryData.summary.coverage_status
+  if (status === 'complete') return '完整'
+  if (status === 'partial') return '部分'
+  return '不可用'
+})
 const endpointStats = reactive({ total: 0 })
 const arpStats = reactive({ total: 0, out_of_scope_total: 0, ttl_seconds: 0 })
 const endpoints = ref([])
@@ -1603,6 +1784,90 @@ function searchDrift() {
   loadDrift()
 }
 
+function discoveryParams() {
+  return {
+    q: discoveryFilters.q.trim() || undefined,
+    site_id: discoveryFilters.site_id || undefined,
+    vrf_id: discoveryFilters.vrf_id || undefined,
+    device_id: discoveryFilters.device_id || undefined,
+    endpoint_class: discoveryFilters.endpoint_class || 'all',
+    registration_status: discoveryFilters.registration_status || undefined,
+    evidence_status: discoveryFilters.evidence_status || undefined,
+    page: discoveryFilters.page,
+    page_size: discoveryFilters.page_size,
+  }
+}
+
+async function loadDiscoveredEndpoints() {
+  discoveryLoading.value = true
+  try {
+    const data = await listIpamDiscoveredEndpoints(discoveryParams())
+    discoveryData.items = data?.items || []
+    discoveryData.total = Number(data?.total || 0)
+    discoveryData.page = Number(data?.page || discoveryFilters.page)
+    discoveryData.page_size = Number(data?.page_size || discoveryFilters.page_size)
+    discoveryData.has_more = Boolean(data?.has_more)
+    discoveryData.sites = data?.sites || []
+    discoveryData.vrfs = data?.vrfs || []
+    discoveryData.devices = data?.devices || []
+    discoveryData.summary = data?.summary || {}
+    discoveryData.scope_limited = Boolean(data?.scope_limited)
+    loaded.discovered = true
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载发现终端失败'))
+  } finally {
+    discoveryLoading.value = false
+  }
+}
+
+function searchDiscoveredEndpoints() {
+  discoveryFilters.page = 1
+  loadDiscoveredEndpoints()
+}
+
+async function openDiscoveredEndpoint(row) {
+  const observationId = row?.observation_id || row?.id
+  if (!observationId) return
+  discoveryDetail.value = row
+  discoveryDetailVisible.value = true
+  try {
+    const detail = await getIpamDiscoveredEndpoint(observationId)
+    discoveryDetail.value = { ...row, ...(detail || {}) }
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载发现终端详情失败'))
+  }
+}
+
+function discoveryClassText(value) {
+  const labels = {
+    all: '全部', terminal: '终端', access_host: '接入主机',
+    infrastructure: '基础设施', candidate: '候选', mac_only: '仅 MAC',
+  }
+  return labels[value] || value || '-'
+}
+
+function discoveryClassTagType(value) {
+  if (value === 'access_host') return 'success'
+  if (value === 'infrastructure') return 'info'
+  if (value === 'candidate') return 'warning'
+  return ''
+}
+
+function discoveryRegistrationText(value) {
+  const labels = {
+    registered: '已登记', unregistered: '未登记', scope_pending: '范围待确认',
+  }
+  return labels[value] || value || '-'
+}
+
+function discoveryEvidenceText(value) {
+  const labels = {
+    recent: '新鲜', stale: '过期', scope_pending: '范围待确认',
+    conflict: '冲突', unknown: '未知',
+  }
+  return labels[value] || value || '-'
+}
+
 function runStatusType(value) {
   if (value === 'completed') return 'success'
   if (value === 'partial') return 'warning'
@@ -1727,6 +1992,7 @@ function onTabChange(name) {
   if (name === 'neighbors' && canLocate.value && !collectDevices.value.length) searchCollectDevices('')
   if (name === 'mac-changes' && !loaded.mac) loadMac()
   if (name === 'endpoint-history' && !driftData.items.length) loadDrift()
+  if (name === 'discovered-endpoints' && !loaded.discovered) loadDiscoveredEndpoints()
   if (name === 'routing-contexts' && !routingContexts.value.length) loadRoutingContexts()
   if (name === 'locator-runs' && !health.value) loadHealth()
 }
@@ -1810,5 +2076,13 @@ onUnmounted(() => {
   color: var(--el-text-color-secondary);
   font-size: 12px;
   min-width: 64px;
+}
+
+.discovery-summary-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0 12px;
 }
 </style>
