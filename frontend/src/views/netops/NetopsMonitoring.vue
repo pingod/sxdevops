@@ -487,6 +487,94 @@
           </el-table-column>
         </el-table>
 
+        <h4 class="netops-drawer-title">实时流量与硬件状态</h4>
+        <div class="netops-detail-toolbar">
+          <el-select v-model="realtimeMinutes" style="width: 140px" @change="loadRealtime">
+            <el-option label="最近 5 分钟" :value="5" />
+            <el-option label="最近 15 分钟" :value="15" />
+            <el-option label="最近 60 分钟" :value="60" />
+            <el-option label="最近 180 分钟" :value="180" />
+          </el-select>
+          <el-tag size="small" type="info">{{ realtime.is_server ? '服务器' : '网络设备' }}</el-tag>
+          <span class="netops-device-sub">更新于 {{ formatTime(realtime.updated_at) }}</span>
+        </div>
+        <el-alert
+          v-if="realtimeError"
+          type="info"
+          :closable="false"
+          show-icon
+          :title="realtimeError"
+          style="margin-bottom: 12px"
+        />
+        <div v-loading="realtimeLoading">
+          <div class="netops-realtime-tags">
+            <el-tag v-for="item in realtimeTags" :key="item.label" size="small" :type="item.type || 'info'">
+              {{ item.label }} {{ item.value }}
+            </el-tag>
+          </div>
+          <div v-show="!realtimeError" ref="realtimeChartRef" class="netops-metric-canvas" />
+          <el-table
+            v-if="!realtime.is_server"
+            :data="realtime.latest_interfaces || []"
+            size="small"
+            stripe
+            max-height="260"
+            empty-text="窗口内暂无接口采样"
+          >
+            <el-table-column prop="interface_name" label="接口" min-width="150" />
+            <el-table-column label="状态" width="80">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.status === 'up' ? 'success' : 'info'">{{ row.status || '-' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="入向 / 出向" width="170">
+              <template #default="{ row }">{{ formatBps(row.in_bps) }} / {{ formatBps(row.out_bps) }}</template>
+            </el-table-column>
+            <el-table-column label="利用率" width="140">
+              <template #default="{ row }">
+                {{ formatPercent(row.bw_in_pct) }} / {{ formatPercent(row.bw_out_pct) }}
+              </template>
+            </el-table-column>
+            <el-table-column label="错包 / 丢包" width="130">
+              <template #default="{ row }">
+                {{ (row.in_errors || 0) + (row.out_errors || 0) }} / {{ (row.in_discards || 0) + (row.out_discards || 0) }}
+              </template>
+            </el-table-column>
+            <el-table-column label="累计入/出字节" width="200">
+              <template #default="{ row }">
+                {{ row.in_octets ?? '-' }} / {{ row.out_octets ?? '-' }}
+              </template>
+            </el-table-column>
+          </el-table>
+          <el-table
+            v-else
+            :data="(realtime.series || []).slice(-12)"
+            size="small"
+            stripe
+            max-height="260"
+            empty-text="窗口内暂无主机采样"
+          >
+            <el-table-column label="时间" width="170">
+              <template #default="{ row }">{{ formatTime(row.ts) }}</template>
+            </el-table-column>
+            <el-table-column label="CPU %" width="90">
+              <template #default="{ row }">{{ row.cpu_util == null ? '-' : Number(row.cpu_util).toFixed(1) }}</template>
+            </el-table-column>
+            <el-table-column label="内存可用 MB" width="120">
+              <template #default="{ row }">{{ row.mem_avail == null ? '-' : Number(row.mem_avail).toFixed(0) }}</template>
+            </el-table-column>
+            <el-table-column label="磁盘 %" width="90">
+              <template #default="{ row }">{{ row.disk_util == null ? '-' : Number(row.disk_util).toFixed(1) }}</template>
+            </el-table-column>
+            <el-table-column prop="tcp_conns" label="TCP 连接" width="100" />
+            <el-table-column label="服务 sshd/crond/docker" min-width="170">
+              <template #default="{ row }">
+                {{ serviceFlag(row.service_sshd) }} / {{ serviceFlag(row.service_crond) }} / {{ serviceFlag(row.service_docker) }}
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
+
         <h4 class="netops-drawer-title">指标</h4>
         <div class="netops-detail-toolbar">
           <el-select v-model="metricKey" style="width: 220px" @change="loadMetric">
@@ -543,6 +631,7 @@ import {
   getMonitoringCollectionStatus,
   getMonitoringCollectionStatusSummary,
   getMonitoringDevice,
+  getMonitoringDeviceRealtime,
   getMetricLatest,
   getMetricRange,
   getMonitoringOverview,
@@ -583,6 +672,38 @@ const metricLatest = ref(null)
 const metricError = ref('')
 const metricChartRef = ref(null)
 let metricChart = null
+
+const realtime = ref({ device: null, is_server: false, series: [], latest_interfaces: [], summary: {} })
+const realtimeMinutes = ref(15)
+const realtimeLoading = ref(false)
+const realtimeError = ref('')
+const realtimeChartRef = ref(null)
+let realtimeChart = null
+
+const realtimeTags = computed(() => {
+  const data = realtime.value
+  const device = data.device || {}
+  const tags = []
+  if (device.cpu_usage != null) tags.push({ label: 'CPU', value: `${Number(device.cpu_usage).toFixed(1)}%` })
+  if (device.memory_usage != null) tags.push({ label: '内存', value: `${Number(device.memory_usage).toFixed(1)}%` })
+  if (device.temp != null) tags.push({ label: '温度', value: `${Number(device.temp).toFixed(1)} ℃` })
+  if (device.uptime_seconds != null) tags.push({ label: '运行时长', value: formatUptime(device.uptime_seconds) })
+  if (device.fan_status) {
+    tags.push({ label: '风扇', value: device.fan_status, type: device.fan_status === 'ok' ? 'success' : 'warning' })
+  }
+  if (device.psu_status) {
+    tags.push({ label: '电源', value: device.psu_status, type: device.psu_status === 'failed' ? 'danger' : 'success' })
+  }
+  if (!data.is_server) {
+    const summary = data.summary || {}
+    tags.push({ label: 'UP 接口', value: summary.up_interfaces ?? 0 })
+    tags.push({ label: '总入向', value: formatBps(summary.in_bps) })
+    tags.push({ label: '总出向', value: formatBps(summary.out_bps) })
+    tags.push({ label: '错包', value: summary.errors ?? 0 })
+    tags.push({ label: '丢包', value: summary.drops ?? 0 })
+  }
+  return tags
+})
 
 const metricLatestText = computed(() => {
   const items = metricLatest.value?.items || []
@@ -667,6 +788,96 @@ function renderMetric(payload) {
 
 function handleResize() {
   metricChart?.resize()
+  realtimeChart?.resize()
+}
+
+function serviceFlag(value) {
+  if (value == null) return '-'
+  return Number(value) === 1 ? '运行' : '停止'
+}
+
+function formatUptime(seconds) {
+  const total = Number(seconds || 0)
+  if (!total) return '-'
+  const days = Math.floor(total / 86400)
+  const hours = Math.floor((total % 86400) / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  if (days) return `${days} 天 ${hours} 小时`
+  if (hours) return `${hours} 小时 ${minutes} 分`
+  return `${minutes} 分`
+}
+
+async function loadRealtime() {
+  const deviceId = detail.value.device?.id
+  if (!deviceId) return
+  realtimeLoading.value = true
+  realtimeError.value = ''
+  try {
+    const data = await getMonitoringDeviceRealtime(deviceId, {
+      window_minutes: realtimeMinutes.value,
+      limit: 600,
+    })
+    realtime.value = data || {}
+    await nextTick()
+    renderRealtime(data)
+  } catch (error) {
+    realtimeError.value = error?.response?.data?.detail || '实时数据暂不可用。'
+    realtime.value = { device: null, is_server: false, series: [], latest_interfaces: [], summary: {} }
+    realtimeChart?.clear()
+  } finally {
+    realtimeLoading.value = false
+  }
+}
+
+function renderRealtime(payload) {
+  if (!realtimeChartRef.value) return
+  if (!realtimeChart) realtimeChart = echarts.init(realtimeChartRef.value)
+  const rows = payload?.series || []
+  const isServer = Boolean(payload?.is_server)
+  realtimeChart.setOption({
+    tooltip: { trigger: 'axis' },
+    legend: { data: isServer ? ['CPU %', '磁盘 %'] : ['入向', '出向'], top: 0 },
+    grid: { left: 56, right: 24, top: 32, bottom: 32 },
+    xAxis: {
+      type: 'category',
+      data: rows.map(item => formatTime(item.ts)),
+      boundaryGap: false,
+    },
+    yAxis: { type: 'value' },
+    series: isServer
+      ? [
+          {
+            name: 'CPU %',
+            type: 'line',
+            smooth: true,
+            showSymbol: false,
+            data: rows.map(item => item.cpu_util == null ? null : Number(item.cpu_util)),
+          },
+          {
+            name: '磁盘 %',
+            type: 'line',
+            smooth: true,
+            showSymbol: false,
+            data: rows.map(item => item.disk_util == null ? null : Number(item.disk_util)),
+          },
+        ]
+      : [
+          {
+            name: '入向',
+            type: 'line',
+            smooth: true,
+            showSymbol: false,
+            data: rows.map(item => item.in_bps == null ? null : Number(item.in_bps)),
+          },
+          {
+            name: '出向',
+            type: 'line',
+            smooth: true,
+            showSymbol: false,
+            data: rows.map(item => item.out_bps == null ? null : Number(item.out_bps)),
+          },
+        ],
+  }, true)
 }
 
 
@@ -1095,7 +1306,9 @@ async function openDevice(row) {
   try {
     const data = await getMonitoringDevice(row.id)
     detail.value = data || detail.value
-    await loadMetric()
+    realtime.value = { device: null, is_server: false, series: [], latest_interfaces: [], summary: {} }
+    realtimeError.value = ''
+    await Promise.all([loadMetric(), loadRealtime()])
   } finally {
     detailLoading.value = false
   }
@@ -1116,6 +1329,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', handleResize)
   metricChart?.dispose()
   metricChart = null
+  realtimeChart?.dispose()
+  realtimeChart = null
 })
 </script>
 
@@ -1175,6 +1390,13 @@ onBeforeUnmount(() => {
   border-radius: 12px;
   background: var(--el-fill-color-light);
   font-size: 12px;
+}
+
+.netops-realtime-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
 }
 
 .netops-drawer-title {

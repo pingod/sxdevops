@@ -263,6 +263,7 @@ export const listTextfsmActionOptions = (params = {}) => request.get('/netops/te
 export const getMonitoringOverview = () => request.get('/netops/monitoring/')
 export const getMonitoringDevice = (id, params = {}) => request.get(`/netops/monitoring/${id}/`, { params })
 export const getMonitoringHistory = (params = {}) => request.get('/netops/monitoring/history/', { params })
+export const getMonitoringDeviceRealtime = (id, params = {}) => request.get(`/netops/monitoring/device/${id}/realtime/`, { params })
 export const getMonitoringCollectionHealth = (params = {}) => request.get('/netops/monitoring/collection-health/', { params })
 export const getMonitoringCollectionStatus = (params = {}) => request.get('/netops/monitoring/collection-status/', { params })
 export const getMonitoringCollectionStatusSummary = () => request.get('/netops/monitoring/collection-status/summary/')

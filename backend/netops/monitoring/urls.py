@@ -9,6 +9,7 @@ from .device_health_views import (
     DeviceHealthHistoryView,
     DeviceHealthOverviewView,
     DeviceHealthTrendView,
+    DeviceRealtimeView,
 )
 from .email_profile_views import AlertEmailProfileViewSet
 from .incident_views import IncidentViewSet
@@ -129,6 +130,11 @@ urlpatterns = [
         'device-health/devices/<str:device_id>/trend/',
         DeviceHealthTrendView.as_view(),
         name='netops-device-health-trend',
+    ),
+    path(
+        'monitoring/device/<str:device_id>/realtime/',
+        DeviceRealtimeView.as_view(),
+        name='netops-monitoring-device-realtime',
     ),
     path(
         'monitoring/collection-diagnostics/',

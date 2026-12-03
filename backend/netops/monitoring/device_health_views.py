@@ -73,3 +73,20 @@ class DeviceHealthTrendView(NetopsAPIView):
                 request.query_params,
             )
         return Response(payload)
+
+
+class DeviceRealtimeView(NetopsAPIView):
+    """单设备实时流量与硬件状态（对齐上游 realtime 端点）。"""
+
+    netops_module = 'monitoring'
+    required_permissions = ('netops.monitoring.view',)
+
+    def get(self, request, device_id):
+        from . import device_realtime_ops
+
+        with engine_connection() as conn:
+            payload = _run(
+                device_realtime_ops.realtime, conn, self.netops_user(), device_id,
+                request.query_params,
+            )
+        return Response(payload)
