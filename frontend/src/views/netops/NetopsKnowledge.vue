@@ -136,9 +136,10 @@
             <el-table-column label="更新时间" min-width="160">
               <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="190" fixed="right">
+            <el-table-column label="操作" width="230" fixed="right">
               <template #default="{ row }">
                 <el-button link type="primary" size="small" @click.stop="openDocument(row)">详情</el-button>
+                <el-button link type="primary" size="small" @click.stop="openVersionsDialog(row)">版本</el-button>
                 <el-button
                   v-if="canManage"
                   link
@@ -1101,6 +1102,10 @@
       <template #footer>
         <el-button @click="detail.visible = false">关闭</el-button>
         <el-button
+          v-if="detail.document"
+          @click="openVersionsDialog(detail.document)"
+        >版本与生命周期</el-button>
+        <el-button
           v-if="canManage && detail.document"
           type="primary"
           @click="documentAction(detail.document, detail.document.status === 'active' ? 'disable' : 'enable')"
@@ -1878,6 +1883,12 @@
     </el-dialog>
 
     <input ref="fileInputRef" type="file" accept=".zip,application/zip" hidden @change="onImportFile" />
+
+    <NetopsDocumentVersionsDialog
+      v-model="versionsDialog.visible"
+      :document="versionsDialog.document"
+      :can-manage="canManage"
+    />
   </div>
 </template>
 
@@ -1959,6 +1970,7 @@ import {
   updateKnowledgeCatalogModel,
   validateKnowledgeSource,
 } from '@/api/modules/netops'
+import NetopsDocumentVersionsDialog from '@/components/netops/NetopsDocumentVersionsDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
@@ -2211,6 +2223,7 @@ const catalogDialog = reactive({
 })
 
 const detail = reactive({ visible: false, loading: false, tab: 'chunks', document: null })
+const versionsDialog = reactive({ visible: false, document: {} })
 const directoryDialog = reactive({
   visible: false,
   title: '新建目录',
@@ -3733,6 +3746,11 @@ async function openDocument(row) {
   } finally {
     detail.loading = false
   }
+}
+
+function openVersionsDialog(row) {
+  versionsDialog.document = row || {}
+  versionsDialog.visible = true
 }
 
 async function documentAction(row, action) {

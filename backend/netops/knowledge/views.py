@@ -15,6 +15,7 @@ from . import (
     catalog_versions,
     collections,
     diagnostics,
+    document_lifecycle_ops,
     ingestion,
     services,
     sources,
@@ -974,6 +975,13 @@ class KnowledgeDocumentViewSet(NetopsServiceViewSet):
         'list': 'netops.knowledge.view',
         'retrieve': 'netops.knowledge.view',
         'impact': 'netops.knowledge.view',
+        'lifecycle': 'netops.knowledge.view',
+        'lifecycle_transition': 'netops.knowledge.manage',
+        'versions': 'netops.knowledge.view',
+        'versions_compare': 'netops.knowledge.view',
+        'publish_version': 'netops.knowledge.manage',
+        'supersede_version': 'netops.knowledge.manage',
+        'rollback_version': 'netops.knowledge.manage',
         'actions': 'netops.knowledge.manage',
         'batch_delete': 'netops.knowledge.manage',
         'export': 'netops.knowledge.manage',
@@ -1062,6 +1070,89 @@ class KnowledgeDocumentViewSet(NetopsServiceViewSet):
     @action(detail=True, methods=['get'], url_path='impact')
     def impact(self, request, pk=None):
         return Response(_run(services.document_impact, pk))
+
+    @action(detail=True, methods=['get'], url_path='lifecycle')
+    def lifecycle(self, request, pk=None):
+        """读取文档当前生命周期、当前版本与最近事件。"""
+        return Response(_run(
+            document_lifecycle_ops.get_lifecycle, pk, self.netops_user(),
+        ))
+
+    @action(detail=True, methods=['post'], url_path='lifecycle')
+    def lifecycle_transition(self, request, pk=None):
+        """执行一次生命周期状态流转（允许状态由引擎状态机裁决）。"""
+        payload = _run(
+            document_lifecycle_ops.transition, pk, request.data or {}, self.netops_user(),
+        )
+        target = str((request.data or {}).get('target_status') or '')
+        mirror_event(
+            request=request,
+            action='knowledge.document.lifecycle',
+            title=f'知识文档 {pk} 生命周期流转为 {target}',
+            summary=_summary_text(payload.get('document') or {}, 'name', 'document_id'),
+            resource_type='netops_knowledge_document',
+            resource_id=pk,
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['get'], url_path='versions')
+    def versions(self, request, pk=None):
+        """文档修订历史（最新在前）。"""
+        return Response(_run(
+            document_lifecycle_ops.list_versions, pk, self.netops_user(),
+        ))
+
+    @action(detail=True, methods=['get'], url_path='versions/compare')
+    def versions_compare(self, request, pk=None):
+        """对比两个修订版本（哈希、解析器、字节数与正文差异行数）。"""
+        return Response(_run(
+            document_lifecycle_ops.compare, pk, request.query_params, self.netops_user(),
+        ))
+
+    @action(detail=True, methods=['post'], url_path=r'versions/(?P<version_id>[^/.]+)/publish')
+    def publish_version(self, request, pk=None, version_id=None):
+        payload = _run(
+            document_lifecycle_ops.publish,
+            pk, version_id, request.data or {}, self.netops_user(),
+        )
+        mirror_event(
+            request=request,
+            action='knowledge.document.version.publish',
+            title=f'知识文档 {pk} 发布版本 {version_id}',
+            resource_type='netops_knowledge_document',
+            resource_id=pk,
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['post'], url_path=r'versions/(?P<version_id>[^/.]+)/supersede')
+    def supersede_version(self, request, pk=None, version_id=None):
+        payload = _run(
+            document_lifecycle_ops.supersede,
+            pk, version_id, request.data or {}, self.netops_user(),
+        )
+        mirror_event(
+            request=request,
+            action='knowledge.document.version.supersede',
+            title=f'知识文档 {pk} 取代版本 {version_id}',
+            resource_type='netops_knowledge_document',
+            resource_id=pk,
+        )
+        return Response(payload)
+
+    @action(detail=True, methods=['post'], url_path=r'versions/(?P<version_id>[^/.]+)/rollback')
+    def rollback_version(self, request, pk=None, version_id=None):
+        payload = _run(
+            document_lifecycle_ops.rollback,
+            pk, version_id, request.data or {}, self.netops_user(),
+        )
+        mirror_event(
+            request=request,
+            action='knowledge.document.version.rollback',
+            title=f'知识文档 {pk} 回滚到版本 {version_id}',
+            resource_type='netops_knowledge_document',
+            resource_id=pk,
+        )
+        return Response(payload)
 
     @action(detail=True, methods=['post'], url_path='actions')
     def actions(self, request, pk=None):
