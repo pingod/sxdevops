@@ -1318,6 +1318,12 @@ export const getAIUsage = (params = {}) => request.get('/netops/ai/usage/', { pa
 export const getAIAudit = (params = {}) => request.get('/netops/ai/audit/', { params })
 export const getAIStatus = () => request.get('/netops/ai/status/')
 
+// ── AI 场景模型路由（ai_model_route） ──
+export const listAiModelRoutes = () => request.get('/netops/ai/model-routes/')
+export const getAiModelRouteOptions = () => request.get('/netops/ai/model-routes/options/')
+export const upsertAiModelRoute = (data) => request.post('/netops/ai/model-routes/', data)
+export const deleteAiModelRoute = (scene) => request.delete(`/netops/ai/model-routes/${encodeURIComponent(scene)}/`)
+
 // ── AI 配置生成与变更草稿（计划令牌绑定） ──
 export const generateAiConfig = (data) => request.post('/netops/ai/governance/generate-config/', data)
 export const createAiConfigDraft = (data) => request.post('/netops/ai/governance/create-draft/', data)
