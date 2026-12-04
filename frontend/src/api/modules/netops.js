@@ -983,6 +983,7 @@ export const listPamSessions = (params = {}) => request.get('/netops/pam/session
 export const getPamSession = (id) => request.get(`/netops/pam/sessions/${id}/`)
 export const getPamSessionCommands = (id) => request.get(`/netops/pam/sessions/${id}/commands/`)
 export const getPamSessionCommandEvents = (id, params = {}) => request.get(`/netops/pam/sessions/${id}/command-events/`, { params })
+export const getPamCommandRiskExplanation = (id) => request.get(`/netops/pam/command-events/${id}/risk-explanation/`)
 export const getPamSessionSummary = (id) => request.get(`/netops/pam/sessions/${id}/summary/`)
 export const getPamSessionRecording = (id) => request.get(`/netops/pam/sessions/${id}/recording/`, { responseType: 'blob' })
 export const getPamSessionReplay = (id) => request.get(`/netops/pam/sessions/${id}/replay/`)

@@ -670,6 +670,11 @@
             <el-table-column label="时间" width="170">
               <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
             </el-table-column>
+            <el-table-column label="操作" width="80" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click.stop="openCommandRisk(row)">解释</el-button>
+              </template>
+            </el-table-column>
           </el-table>
           <el-pagination
             v-if="commandEvents.total > commandEvents.limit"
@@ -1230,6 +1235,44 @@
       </div>
     </el-dialog>
 
+    <el-dialog v-model="commandRiskVisible" title="命令风险解释" width="560px">
+      <template v-if="commandRisk">
+        <el-descriptions :column="2" border size="small">
+          <el-descriptions-item label="命令事件">{{ commandRisk.command_event_id || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="生成方式">{{ commandRisk.generated_by || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="风险等级">
+            <el-tag size="small" :type="riskTagType(commandRisk.risk_level)">{{ riskLabel(commandRisk.risk_level) }}</el-tag>
+          </el-descriptions-item>
+          <el-descriptions-item label="策略判定">{{ commandRisk.policy_decision || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="需要确认" :span="2">{{ commandRisk.confirmation_required ? '是' : '否' }}</el-descriptions-item>
+        </el-descriptions>
+        <div class="netops-drawer-section-title" style="margin-top: 12px">
+          <span>风险原因</span>
+        </div>
+        <el-tag
+          v-for="reason in commandRisk.reasons"
+          :key="reason"
+          size="small"
+          type="warning"
+          effect="plain"
+          style="margin: 0 8px 8px 0"
+        >{{ commandRiskReason(reason) }}</el-tag>
+        <el-empty v-if="!commandRisk.reasons.length" description="无补充原因" :image-size="50" />
+        <template v-if="Object.keys(commandRisk.dimensions || {}).length">
+          <div class="netops-drawer-section-title" style="margin-top: 12px">
+            <span>风险维度</span>
+          </div>
+          <el-descriptions :column="1" border size="small">
+            <el-descriptions-item
+              v-for="(value, key) in commandRisk.dimensions"
+              :key="key"
+              :label="key"
+            >{{ value }}</el-descriptions-item>
+          </el-descriptions>
+        </template>
+      </template>
+    </el-dialog>
+
     <PamSessionReplayDialog v-model="replayDialog.visible" :session-id="replayDialog.sessionId" :title="replayDialog.title" />
     <PamTakeoverDialog v-model="takeoverDialog.visible" :session-id="takeoverDialog.sessionId" :title="takeoverDialog.title" />
     <PamSessionFilesDialog v-model="filesDialog.visible" :session-id="filesDialog.sessionId" :title="filesDialog.title" />
@@ -1262,6 +1305,7 @@ import {
   getPamRemoteDesktopProfiles,
   getPamRemoteDesktopProfilesBatch,
   getPamSession,
+  getPamCommandRiskExplanation,
   getPamSessionCommandEvents,
   getPamSessionCommandRisk,
   getPamSessionCommands,
@@ -1454,6 +1498,19 @@ function emptyJitForm() {
 const detail = reactive({ visible: false, loading: false, session: null, commands: [], interventions: [], risk: null, summary: null })
 const commandEvents = reactive({ items: [], total: 0, limit: 20, offset: 0, loading: false })
 const commandEventPage = computed(() => Math.floor(commandEvents.offset / commandEvents.limit) + 1)
+const commandRiskVisible = ref(false)
+const commandRisk = ref(null)
+
+const COMMAND_RISK_REASONS = {
+  command_changes_device_state: '命令会改变设备状态',
+  asset_criticality_increases_impact: '资产重要度放大了影响面',
+  outside_approved_change_context: '不在已审批的变更上下文中',
+  read_only_or_unclassified_command: '只读或未分类命令',
+}
+
+function commandRiskReason(code) {
+  return COMMAND_RISK_REASONS[code] || code
+}
 const summaryActions = computed(() => Object.entries(detail.summary?.commands_by_action || {})
   .map(([action, count]) => ({ action, count }))
   .sort((left, right) => right.count - left.count))
@@ -2164,6 +2221,18 @@ async function loadCommandEvents() {
 function changeCommandEventPage(page) {
   commandEvents.offset = Math.max(0, (page - 1) * commandEvents.limit)
   loadCommandEvents()
+}
+
+async function openCommandRisk(row) {
+  commandRisk.value = null
+  commandRiskVisible.value = true
+  try {
+    const data = await getPamCommandRiskExplanation(row.id)
+    commandRisk.value = data || {}
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '读取命令风险解释失败')
+    commandRiskVisible.value = false
+  }
 }
 
 async function openSession(row) {

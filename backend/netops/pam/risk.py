@@ -14,6 +14,8 @@ RISK_LEVELS = ('L1', 'L2', 'L3', 'L4')
 LEVEL_BANDS = {'L1': 'low', 'L2': 'medium', 'L3': 'high', 'L4': 'critical'}
 SEVERITY_RANK = {'critical': 4, 'high': 3, 'medium': 2, 'low': 1, 'info': 0}
 MAX_SESSION_COMMANDS = 500
+MAX_COMMAND_EVENT_ID = 128
+DEFAULT_TENANT = 'tenant-default'
 
 ACTION_LABELS = {
     'CREDENTIAL_INPUT': '凭据输入',
@@ -264,3 +266,41 @@ def analyze_session(session_id):
             (str(session_id), MAX_SESSION_COMMANDS),
         ).fetchall()
     return build_analysis(dict(session), [dict(row) for row in rows])
+
+def _event_dimensions(value):
+    if isinstance(value, dict):
+        return value
+    return {}
+
+
+def _event_reasons(value):
+    if not isinstance(value, list):
+        return []
+    return [str(item) for item in value if str(item or '').strip()]
+
+
+def explain_command_event(command_event_id, tenant_id=DEFAULT_TENANT):
+    """按命令事件返回引擎的确定性风险解释，只投影白名单字段。"""
+    key = str(command_event_id or '').strip()
+    if not key:
+        raise ValueError('command_event_id 不能为空。')
+    if len(key) > MAX_COMMAND_EVENT_ID:
+        raise ValueError('command_event_id 不能超过 128 个字符。')
+    from netops.engine.services import pam_audit_service
+
+    try:
+        payload = pam_audit_service.explain_command_risk(
+            command_event_id=key, tenant_id=tenant_id,
+        )
+    except ValueError as exc:
+        raise LookupError('命令事件不存在') from exc
+    data = payload if isinstance(payload, dict) else {}
+    return {
+        'command_event_id': str(data.get('command_event_id') or key),
+        'risk_level': str(data.get('risk_level') or '').strip().upper(),
+        'policy_decision': str(data.get('policy_decision') or '').strip().upper(),
+        'confirmation_required': bool(data.get('confirmation_required')),
+        'reasons': _event_reasons(data.get('reasons')),
+        'dimensions': _event_dimensions(data.get('dimensions')),
+        'generated_by': str(data.get('generated_by') or ''),
+    }

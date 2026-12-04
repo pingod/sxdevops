@@ -15,6 +15,7 @@ from .views import (
     PamAssetViewSet,
     PamBatchOperationViewSet,
     PamChangeTransactionViewSet,
+    PamCommandEventRiskExplanationView,
     PamJitGrantViewSet,
     PamRemoteDesktopProfileBatchView,
     PamRemoteDesktopViewSet,
@@ -55,6 +56,11 @@ router.register(
 router.register('pam/windows', PamWindowsViewSet, basename='netops-pam-windows')
 
 urlpatterns = [
+    path(
+        'pam/command-events/<str:command_event_id>/risk-explanation/',
+        PamCommandEventRiskExplanationView.as_view(),
+        name='netops-pam-command-risk-explanation',
+    ),
     path(
         'pam/remote-desktop-profiles/', PamRemoteDesktopProfileBatchView.as_view(),
         name='netops-pam-remote-desktop-profiles-batch',

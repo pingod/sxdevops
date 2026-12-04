@@ -695,6 +695,17 @@ class PamRemoteDesktopProfileBatchView(NetopsAPIView):
         return Response(payload)
 
 
+class PamCommandEventRiskExplanationView(NetopsAPIView):
+    """单条命令事件的风险原因解释（只读，不返回原始命令）。"""
+
+    netops_module = 'pam'
+    required_permissions = ('netops.pam.view',)
+
+    def get(self, request, command_event_id):
+        payload = _run(risk.explain_command_event, command_event_id)
+        return Response(payload)
+
+
 class PamJitGrantViewSet(NetopsServiceViewSet):
     """PAM JIT 临时授权：列表、创建、校验、吊销与 break-glass 复核。"""
 
