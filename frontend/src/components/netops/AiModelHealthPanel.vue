@@ -127,6 +127,138 @@
     <div class="health-summary">
       窗口 {{ summary.window_days || windowDays }} 天；时间线每格为一天，灰色表示当日无巡检记录。
     </div>
+
+    <div class="section-toolbar catalog-toolbar">
+      <div class="toolbar-head">
+        <span class="toolbar-title">模型目录</span>
+        <span class="toolbar-desc">只读浏览已配置模型的类型、能力、上下文与成本；按租户 ACL 过滤，不返回提供商地址、密钥或租户标识</span>
+      </div>
+      <div class="health-toolbar">
+        <el-input
+          v-model="catalogSearch"
+          size="small"
+          placeholder="搜索名称 / 编码"
+          clearable
+          style="width: 160px"
+          @keyup.enter="applyCatalogFilters"
+          @clear="applyCatalogFilters"
+        />
+        <el-input
+          v-model="catalogProvider"
+          size="small"
+          placeholder="提供商 ID"
+          clearable
+          style="width: 130px"
+          @keyup.enter="applyCatalogFilters"
+          @clear="applyCatalogFilters"
+        />
+        <el-select
+          v-model="catalogType"
+          size="small"
+          clearable
+          placeholder="全部类型"
+          style="width: 120px"
+          @change="applyCatalogFilters"
+        >
+          <el-option label="对话" value="chat" />
+          <el-option label="推理" value="reasoning" />
+          <el-option label="向量" value="embedding" />
+        </el-select>
+        <el-select
+          v-model="catalogEnabled"
+          size="small"
+          clearable
+          placeholder="启用状态"
+          style="width: 110px"
+          @change="applyCatalogFilters"
+        >
+          <el-option label="已启用" :value="true" />
+          <el-option label="已停用" :value="false" />
+        </el-select>
+        <el-button size="small" :loading="catalogLoading" @click="loadCatalog">查询</el-button>
+      </div>
+    </div>
+
+    <el-table
+      v-loading="catalogLoading"
+      :data="catalogModels"
+      stripe
+      size="small"
+      class="console-table"
+    >
+      <el-table-column label="模型" min-width="200">
+        <template #default="{ row }">
+          <div class="netops-device-cell">
+            <span class="netops-device-name">{{ row.name || row.model_code || row.id }}</span>
+            <span class="netops-device-sub">{{ row.provider_id }} · {{ row.model_code || row.id }}</span>
+          </div>
+        </template>
+      </el-table-column>
+      <el-table-column label="类型" width="88">
+        <template #default="{ row }">
+          <el-tag size="small" effect="plain">{{ row.model_type }}</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="能力" min-width="170">
+        <template #default="{ row }">
+          <el-tag
+            v-for="cap in capabilities(row)"
+            :key="cap"
+            size="small"
+            effect="plain"
+            class="catalog-cap"
+          >
+            {{ cap }}
+          </el-tag>
+          <span v-if="!capabilities(row).length" class="netops-device-sub">-</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="上下文" width="110">
+        <template #default="{ row }">{{ formatTokens(row.context_length) }}</template>
+      </el-table-column>
+      <el-table-column label="成本/1K" width="120">
+        <template #default="{ row }">
+          {{ formatCost(row.cost_input_per_1k) }} / {{ formatCost(row.cost_output_per_1k) }}
+        </template>
+      </el-table-column>
+      <el-table-column label="优先级" width="84">
+        <template #default="{ row }">{{ row.priority }}</template>
+      </el-table-column>
+      <el-table-column label="启用" width="84">
+        <template #default="{ row }">
+          <el-tag size="small" :type="row.enabled ? 'success' : 'info'" effect="plain">
+            {{ row.enabled ? '已启用' : '已停用' }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="默认" width="72">
+        <template #default="{ row }">
+          <el-tag v-if="row.is_default" size="small" type="warning" effect="plain">默认</el-tag>
+          <span v-else class="netops-device-sub">-</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="健康" width="96">
+        <template #default="{ row }">
+          <el-tag size="small" :type="statusType(row.health_status)">
+            {{ statusLabel(row.health_status) }}
+          </el-tag>
+        </template>
+      </el-table-column>
+    </el-table>
+
+    <div class="catalog-footer">
+      <span class="health-summary">共 {{ catalogTotal }} 个模型；目录为只读视图，停用模型仍会显示。</span>
+      <el-pagination
+        v-if="catalogTotal > catalogPageSize"
+        v-model:current-page="catalogPage"
+        small
+        background
+        layout="prev, pager, next"
+        :page-size="catalogPageSize"
+        :total="catalogTotal"
+        @current-change="loadCatalog"
+      />
+    </div>
   </div>
 </template>
 
@@ -135,6 +267,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   getAiModelHealthSummary,
+  getAiModels,
   runAiModelHealthCheck,
   runAiModelHealthCheckAll,
 } from '@/api/modules/netops'
@@ -159,6 +292,39 @@ const summary = reactive({
 })
 
 const services = computed(() => summary.services || [])
+
+const catalogLoading = ref(false)
+const catalogModels = ref([])
+const catalogTotal = ref(0)
+const catalogPage = ref(1)
+const catalogPageSize = 50
+const catalogSearch = ref('')
+const catalogProvider = ref('')
+const catalogType = ref('')
+const catalogEnabled = ref(null)
+
+const CAPABILITY_LABELS = [
+  ['thinking_supported', '推理'],
+  ['tool_call_supported', '工具调用'],
+  ['json_supported', 'JSON'],
+  ['stream_supported', '流式'],
+]
+
+function capabilities(row) {
+  return CAPABILITY_LABELS.filter(([key]) => row[key]).map(([, label]) => label)
+}
+
+function formatTokens(value) {
+  const tokens = Number(value) || 0
+  if (tokens >= 1000000) return `${(tokens / 1000000).toFixed(1)}M`
+  if (tokens >= 1000) return `${Math.round(tokens / 1000)}K`
+  return String(tokens)
+}
+
+function formatCost(value) {
+  const cost = Number(value) || 0
+  return cost ? cost.toFixed(4).replace(/0+$/, '').replace(/\.$/, '') : '0'
+}
 
 const STATUS_LABELS = {
   healthy: '健康',
@@ -235,9 +401,40 @@ async function checkOne(row) {
   }
 }
 
-onMounted(load)
+function applyCatalogFilters() {
+  catalogPage.value = 1
+  loadCatalog()
+}
 
-defineExpose({ reload: load })
+async function loadCatalog() {
+  catalogLoading.value = true
+  try {
+    const params = {
+      page: catalogPage.value,
+      page_size: catalogPageSize,
+    }
+    if (catalogSearch.value.trim()) params.search = catalogSearch.value.trim()
+    if (catalogProvider.value.trim()) params.provider_id = catalogProvider.value.trim()
+    if (catalogType.value) params.model_type = catalogType.value
+    if (catalogEnabled.value !== null && catalogEnabled.value !== '') {
+      params.enabled = catalogEnabled.value
+    }
+    const data = await getAiModels(params)
+    catalogModels.value = data?.items || []
+    catalogTotal.value = Number(data?.total) || 0
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载模型目录失败'))
+  } finally {
+    catalogLoading.value = false
+  }
+}
+
+onMounted(() => {
+  load()
+  loadCatalog()
+})
+
+defineExpose({ reload: load, reloadCatalog: loadCatalog })
 </script>
 
 <style scoped>
@@ -321,5 +518,21 @@ defineExpose({ reload: load })
   margin-top: 8px;
   font-size: 12px;
   color: var(--el-text-color-secondary);
+}
+
+.catalog-toolbar {
+  margin-top: 16px;
+}
+
+.catalog-cap {
+  margin-right: 4px;
+}
+
+.catalog-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 </style>

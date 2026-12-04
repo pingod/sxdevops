@@ -1,0 +1,213 @@
+"""AI 模型目录（适配层）。
+
+只读浏览引擎 ``ai_model`` 中已配置的模型，并复刻上游的 ACL 可见性：
+- 调用者租户下没有任何 ACL 记录时模型对全部账号可见；
+- 存在 ACL 记录时，只有显式允许且匹配角色、用户或租户的模型可见；
+- 只投影模型能力、成本与健康摘要，不返回提供商地址、密钥或租户标识。
+"""
+from __future__ import annotations
+
+DEFAULT_TENANT = 'tenant-default'
+DEFAULT_PAGE_SIZE = 50
+MAX_PAGE_SIZE = 200
+MAX_SEARCH = 128
+MAX_PROVIDER_ID = 128
+MAX_MODEL_TYPE = 32
+MODEL_COLUMNS = (
+    'id', 'provider_id', 'name', 'model_code', 'model_type',
+    'thinking_supported', 'tool_call_supported', 'json_supported',
+    'stream_supported', 'context_length', 'max_output_tokens',
+    'default_temperature', 'default_max_tokens', 'enabled', 'is_default',
+    'priority', 'cost_input_per_1k', 'cost_output_per_1k', 'health_status',
+    'last_latency_ms', 'last_success_at', 'last_error_code',
+    'created_at', 'updated_at',
+)
+BOOL_FIELDS = (
+    'thinking_supported', 'tool_call_supported', 'json_supported',
+    'stream_supported', 'enabled', 'is_default',
+)
+FLOAT_FIELDS = ('default_temperature', 'cost_input_per_1k', 'cost_output_per_1k')
+
+
+def _text(value, field: str, limit: int) -> str:
+    text = str(value or '').strip()
+    if len(text) > limit:
+        raise ValueError(f'{field} 不能超过 {limit} 个字符。')
+    return text
+
+
+def _bool(value, field: str):
+    if value in (None, ''):
+        return None
+    text = str(value).strip().lower()
+    if text in ('true', '1', 'yes', 'on'):
+        return True
+    if text in ('false', '0', 'no', 'off'):
+        return False
+    raise ValueError(f'{field} 必须是布尔值。')
+
+
+def _paging(params) -> tuple[int, int]:
+    try:
+        page = int(params.get('page') or 1)
+    except (TypeError, ValueError):
+        raise ValueError('page 必须是整数。') from None
+    try:
+        page_size = int(params.get('page_size') or DEFAULT_PAGE_SIZE)
+    except (TypeError, ValueError):
+        raise ValueError('page_size 必须是整数。') from None
+    if page < 1:
+        raise ValueError('page 必须大于 0。')
+    if page_size < 1 or page_size > MAX_PAGE_SIZE:
+        raise ValueError(f'page_size 必须在 1–{MAX_PAGE_SIZE} 之间。')
+    return page, page_size
+
+
+def normalize_filters(params) -> dict:
+    query = params if hasattr(params, 'get') else {}
+    page, page_size = _paging(query)
+    return {
+        'page': page,
+        'page_size': page_size,
+        'provider_id': _text(query.get('provider_id'), 'provider_id', MAX_PROVIDER_ID),
+        'model_type': _text(
+            query.get('model_type'), 'model_type', MAX_MODEL_TYPE,
+        ).lower(),
+        'search': _text(query.get('search') or query.get('q'), 'search', MAX_SEARCH),
+        'enabled': _bool(query.get('enabled'), 'enabled'),
+    }
+
+
+def _actor(user) -> tuple[str, str, set[str]]:
+    actor = user if isinstance(user, dict) else {}
+    tenant_id = str(actor.get('tenant_id') or DEFAULT_TENANT)
+    user_id = str(actor.get('username') or actor.get('id') or '')
+    role = str(actor.get('role') or '')
+    return tenant_id, user_id, {role} if role else set()
+
+
+def _row_dict(row, columns) -> dict:
+    if row is None:
+        return {}
+    if hasattr(row, 'keys'):
+        data = {key: row[key] for key in row.keys()}
+    else:
+        data = dict(zip(columns, row))
+    return {key: data.get(key) for key in columns if key in data}
+
+
+def _bool_value(value) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ('1', 'true', 'yes', 'on')
+    return bool(value)
+
+
+def _project(row) -> dict:
+    item = _row_dict(row, MODEL_COLUMNS)
+    payload = {
+        'id': str(item.get('id') or ''),
+        'provider_id': str(item.get('provider_id') or ''),
+        'name': str(item.get('name') or ''),
+        'model_code': str(item.get('model_code') or ''),
+        'model_type': str(item.get('model_type') or 'chat'),
+        'context_length': int(item.get('context_length') or 0),
+        'max_output_tokens': int(item.get('max_output_tokens') or 0),
+        'default_max_tokens': int(item.get('default_max_tokens') or 0),
+        'priority': int(item.get('priority') or 0),
+        'health_status': str(item.get('health_status') or 'unknown'),
+        'last_latency_ms': (
+            int(item.get('last_latency_ms'))
+            if item.get('last_latency_ms') is not None else None
+        ),
+        'last_success_at': str(item.get('last_success_at') or ''),
+        'last_error_code': str(item.get('last_error_code') or ''),
+        'created_at': str(item.get('created_at') or ''),
+        'updated_at': str(item.get('updated_at') or ''),
+    }
+    for field in BOOL_FIELDS:
+        payload[field] = _bool_value(item.get(field))
+    for field in FLOAT_FIELDS:
+        try:
+            payload[field] = float(item.get(field) or 0)
+        except (TypeError, ValueError):
+            payload[field] = 0.0
+    return payload
+
+
+def _acl_map(conn, tenant_id: str) -> dict:
+    rows = conn.execute(
+        'SELECT model_id, subject_type, subject_id, allow_access '
+        'FROM ai_model_acl WHERE tenant_id = ?',
+        (tenant_id,),
+    ).fetchall()
+    acl = {}
+    for row in rows or []:
+        values = _row_dict(
+            row,
+            ('model_id', 'subject_type', 'subject_id', 'allow_access'),
+        )
+        model_id = str(values.get('model_id') or '')
+        if not model_id:
+            continue
+        acl.setdefault(model_id, []).append((
+            str(values.get('subject_type') or ''),
+            str(values.get('subject_id') or ''),
+            _bool_value(values.get('allow_access')),
+        ))
+    return acl
+
+
+def _visible(acl_rows, tenant_id: str, user_id: str, roles: set[str]) -> bool:
+    if not acl_rows:
+        return True
+    return any(
+        allowed and (
+            (subject_type == 'role' and subject_id in roles)
+            or (subject_type == 'user' and subject_id == user_id)
+            or (subject_type == 'tenant' and subject_id == tenant_id)
+        )
+        for subject_type, subject_id, allowed in acl_rows
+    )
+
+
+def list_models(conn, user, params) -> dict:
+    """按租户 ACL 分页浏览已配置的 AI 模型。"""
+    filters = normalize_filters(params)
+    conditions = []
+    args = []
+    if filters['provider_id']:
+        conditions.append('provider_id = ?')
+        args.append(filters['provider_id'])
+    if filters['model_type']:
+        conditions.append("LOWER(COALESCE(model_type, '')) = ?")
+        args.append(filters['model_type'])
+    if filters['enabled'] is not None:
+        conditions.append('enabled = ?')
+        args.append(1 if filters['enabled'] else 0)
+    if filters['search']:
+        needle = f"%{filters['search'].casefold()}%"
+        conditions.append(
+            "(LOWER(COALESCE(name, '')) LIKE ? OR "
+            "LOWER(COALESCE(model_code, '')) LIKE ? OR "
+            "LOWER(COALESCE(id, '')) LIKE ?)"
+        )
+        args.extend([needle, needle, needle])
+    where = f" WHERE {' AND '.join(conditions)}" if conditions else ''
+    rows = conn.execute(
+        f"SELECT {', '.join(MODEL_COLUMNS)} FROM ai_model{where} "
+        'ORDER BY priority DESC, created_at DESC, id',
+        tuple(args),
+    ).fetchall()
+    tenant_id, user_id, roles = _actor(user)
+    acl = _acl_map(conn, tenant_id)
+    visible = [
+        _project(row) for row in rows or []
+        if _visible(acl.get(str(_row_dict(row, MODEL_COLUMNS).get('id') or '')), tenant_id, user_id, roles)
+    ]
+    offset = (filters['page'] - 1) * filters['page_size']
+    return {
+        'items': visible[offset:offset + filters['page_size']],
+        'total': len(visible),
+        'page': filters['page'],
+        'page_size': filters['page_size'],
+    }
