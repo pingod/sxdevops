@@ -52,6 +52,11 @@
             <span class="tab-label"><el-icon><Collection /></el-icon>运维记忆</span>
           </template>
         </el-tab-pane>
+        <el-tab-pane v-if="canViewGovernance" name="governance">
+          <template #label>
+            <span class="tab-label"><el-icon><DocumentAdd /></el-icon>配置生成</span>
+          </template>
+        </el-tab-pane>
         <el-tab-pane v-if="canViewSecurity" name="security">
           <template #label>
             <span class="tab-label"><el-icon><Warning /></el-icon>安全网关</span>
@@ -294,6 +299,10 @@
 
       <template v-else-if="activeTab === 'memories'">
         <AiMemoryPanel :can-manage="canRunAgent" />
+      </template>
+
+      <template v-else-if="activeTab === 'governance'">
+        <AiConfigGovernance :can-manage="canRunAgent" />
       </template>
 
       <template v-else-if="activeTab === 'security'">
@@ -897,6 +906,7 @@ import AgentAssetDialog from '@/components/aiops/AgentAssetDialog.vue'
 import ModelProviderDialog from '@/components/aiops/ModelProviderDialog.vue'
 import AiAgentConsole from '@/components/netops/AiAgentConsole.vue'
 import AiMemoryPanel from '@/components/netops/AiMemoryPanel.vue'
+import AiConfigGovernance from '@/components/netops/AiConfigGovernance.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useRouteTabState } from '@/composables/useRouteTabState'
 import {
@@ -944,7 +954,7 @@ import {
   resolveAISecurityIncident,
 } from '@/api/modules/netops'
 
-const configTabs = ['strategy', 'actions', 'skills', 'mcp', 'orchestration', 'providers', 'agents', 'memories', 'security']
+const configTabs = ['strategy', 'actions', 'skills', 'mcp', 'orchestration', 'providers', 'agents', 'memories', 'governance', 'security']
 const { activeTab } = useRouteTabState({
   tabs: configTabs,
   defaultTab: 'strategy',
@@ -1064,6 +1074,7 @@ const canViewSecurity = computed(() => authStore.hasPermission('aiops.audit.view
 const canViewAgents = computed(() => authStore.hasPermission('aiops.chat.view'))
 const canRunAgent = computed(() => authStore.hasPermission('aiops.chat.analyze'))
 const canViewMemories = computed(() => authStore.hasPermission('aiops.chat.view'))
+const canViewGovernance = computed(() => authStore.hasPermission('aiops.chat.view'))
 const canManageSecurity = computed(() => authStore.hasPermission('aiops.audit.manage'))
 const mcpOverview = computed(() => [
   { label: 'MCP 总数', value: mcpServers.value.length },

@@ -1318,6 +1318,10 @@ export const getAIUsage = (params = {}) => request.get('/netops/ai/usage/', { pa
 export const getAIAudit = (params = {}) => request.get('/netops/ai/audit/', { params })
 export const getAIStatus = () => request.get('/netops/ai/status/')
 
+// ── AI 配置生成与变更草稿（计划令牌绑定） ──
+export const generateAiConfig = (data) => request.post('/netops/ai/governance/generate-config/', data)
+export const createAiConfigDraft = (data) => request.post('/netops/ai/governance/create-draft/', data)
+
 // ── AI 运维记忆库（语义 / 情景记忆） ──
 export const listAiMemories = (params = {}) => request.get('/netops/ai/memories/', { params })
 export const createAiMemory = (data) => request.post('/netops/ai/memories/', data)

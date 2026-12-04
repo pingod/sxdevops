@@ -18,6 +18,7 @@ from .agent_views import (
     AiAgentToolListView,
     AiAgentTraceView,
 )
+from .governance_views import AiConfigDraftView, AiConfigGenerateView
 from .memory_views import (
     AiMemoryDetailView,
     AiMemoryListView,
@@ -132,6 +133,16 @@ urlpatterns = [
     path('ai/usage/', AIUsageView.as_view(), name='netops-ai-usage'),
     path('ai/audit/', AIAuditView.as_view(), name='netops-ai-audit'),
     path('ai/status/', AIStatusView.as_view(), name='netops-ai-status'),
+    path(
+        'ai/governance/generate-config/',
+        AiConfigGenerateView.as_view(),
+        name='netops-ai-governance-generate',
+    ),
+    path(
+        'ai/governance/create-draft/',
+        AiConfigDraftView.as_view(),
+        name='netops-ai-governance-draft',
+    ),
     path('ai/memories/', AiMemoryListView.as_view(), name='netops-ai-memory-list'),
     path(
         'ai/memories/<str:memory_id>/reinforce/',
