@@ -38,6 +38,7 @@ from .memory_views import (
 from .model_views import (
     AiModelAccessView,
     AiModelDeletePreviewView,
+    AiModelExportView,
     AiModelListView,
     AiModelPreferenceView,
     AiSemanticEmbeddingStatusView,
@@ -163,6 +164,11 @@ urlpatterns = [
     ),
     path('ai/metrics/', AiRuntimeMetricsView.as_view(), name='netops-ai-metrics'),
     path('ai/models/', AiModelListView.as_view(), name='netops-ai-models'),
+    path(
+        'ai/models/export/',
+        AiModelExportView.as_view(),
+        name='netops-ai-models-export',
+    ),
     path(
         'ai/models/semantic-embedding/status/',
         AiSemanticEmbeddingStatusView.as_view(),

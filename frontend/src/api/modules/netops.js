@@ -1341,6 +1341,7 @@ export const deleteAiModelAccess = (id, params = {}) => request.delete(`/netops/
 export const getAiModelPreference = () => request.get('/netops/ai/models/preferences/default/')
 export const setAiModelPreference = (data) => request.post('/netops/ai/models/preferences/default/', data)
 export const clearAiModelPreference = () => request.delete('/netops/ai/models/preferences/default/')
+export const exportAiModels = (params = {}) => request.get('/netops/ai/models/export/', { params, responseType: 'blob' })
 export const runAiModelHealthCheck = (modelId) => request.post(`/netops/ai/model-health/${encodeURIComponent(modelId)}/check/`)
 export const runAiModelHealthCheckAll = () => request.post('/netops/ai/model-health/check-all/')
 

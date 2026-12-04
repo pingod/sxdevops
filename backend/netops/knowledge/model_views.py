@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+from django.http import HttpResponse
 from rest_framework.response import Response
 
 from netops.core.audit import mirror_event
@@ -163,3 +164,38 @@ class AiModelPreferenceView(NetopsAPIView):
             metadata={'model_id': payload.get('model_id')},
         )
         return Response(payload)
+
+
+class AiModelExportView(NetopsAPIView):
+    netops_module = 'knowledge'
+    required_permissions = ('aiops.config.view',)
+
+    def get(self, request):
+        with engine_connection() as conn:
+            content = _call(
+                model_catalog_ops.export_models,
+                conn, self.netops_user(), request.query_params,
+            )
+        row_count = max(len(content.strip().splitlines()) - 1, 0)
+        response = HttpResponse(
+            ('\ufeff' + content).encode('utf-8'),
+            content_type='text/csv; charset=utf-8',
+        )
+        response['Content-Disposition'] = 'attachment; filename="ai-models.csv"'
+        response['X-Export-Limit'] = str(model_catalog_ops.MAX_PAGE_SIZE)
+        response['X-Export-Rows'] = str(row_count)
+        mirror_event(
+            request,
+            action='aiops.model.export',
+            title='导出 AI 模型目录',
+            summary=f'共 {row_count} 条',
+            severity='info',
+            resource_type='aiops_model',
+            resource_id='export',
+            metadata={
+                'row_count': row_count,
+                'provider_id': request.query_params.get('provider_id') or '',
+                'model_type': request.query_params.get('model_type') or '',
+            },
+        )
+        return response

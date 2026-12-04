@@ -254,6 +254,7 @@
         >
           清除默认
         </el-button>
+        <el-button size="small" :loading="catalogExporting" @click="exportCatalog">导出</el-button>
       </div>
     </div>
 
@@ -519,6 +520,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   clearAiModelPreference,
   deleteAiModelAccess,
+  exportAiModels,
   getAiModelAccess,
   getAiModelDeletePreview,
   getAiModelHealthSummary,
@@ -599,6 +601,7 @@ function embeddingStatusType(value) {
 
 const preferenceId = ref('')
 const clearingPreference = ref(false)
+const catalogExporting = ref(false)
 const preference = reactive({ model_id: '', model_name: '', model_code: '' })
 
 const accessVisible = ref(false)
@@ -743,6 +746,32 @@ async function loadPreference() {
     })
   } catch (error) {
     ElMessage.error(errorMessage(error, '加载默认模型失败'))
+  }
+}
+
+async function exportCatalog() {
+  catalogExporting.value = true
+  try {
+    const params = {}
+    if (catalogSearch.value.trim()) params.search = catalogSearch.value.trim()
+    if (catalogProvider.value.trim()) params.provider_id = catalogProvider.value.trim()
+    if (catalogType.value) params.model_type = catalogType.value
+    if (catalogEnabled.value !== null && catalogEnabled.value !== '') {
+      params.enabled = catalogEnabled.value
+    }
+    const blob = await exportAiModels(params)
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '')
+    const url = window.URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `ai-models-${stamp}.csv`
+    link.click()
+    window.URL.revokeObjectURL(url)
+    ElMessage.success('模型目录已导出')
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '导出模型目录失败'))
+  } finally {
+    catalogExporting.value = false
   }
 }
 

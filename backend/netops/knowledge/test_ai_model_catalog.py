@@ -14,6 +14,7 @@ from netops.knowledge import model_views
 from netops.knowledge.model_views import (
     AiModelAccessView,
     AiModelDeletePreviewView,
+    AiModelExportView,
     AiModelListView,
     AiModelPreferenceView,
 )
@@ -716,4 +717,76 @@ class ClearModelPreferenceViewTests(SimpleTestCase):
         self.assertEqual(response.data, payload)
         self.assertEqual(clear_pref.call_count, 1)
         self.assertTrue(manager.__enter__.return_value.committed)
+        mirror.assert_called_once()
+
+
+class ModelExportTests(SimpleTestCase):
+    def test_route_reverses(self):
+        self.assertEqual(
+            reverse('netops-ai-models-export'),
+            '/api/netops/ai/models/export/',
+        )
+
+    def test_exports_filtered_rows_with_capabilities(self):
+        conn = _Conn([
+            _Cursor([
+                _row(),
+                _row(id='m2', provider_id='p2', name='BGE', model_code='bge',
+                     model_type='embedding', thinking_supported=1, enabled=0,
+                     health_status='unknown', last_latency_ms=None,
+                     cost_input_per_1k=0, cost_output_per_1k=0),
+            ]),
+            _Cursor([]),
+        ])
+        content = ops.export_models(
+            conn, {}, {'provider_id': 'p1', 'model_type': 'chat',
+                       'enabled': '1', 'search': 'gpt'},
+        )
+        lines = content.strip().splitlines()
+        self.assertEqual(lines[0], ','.join(ops.EXPORT_FIELDS))
+        self.assertIn('m1,GPT-4o,gpt-4o,p1,chat,tools|json|stream', lines[1])
+        self.assertIn('m2,BGE,bge,p2,embedding,thinking|tools|json|stream', lines[2])
+        self.assertIn(',false,false,0.0,0.0,unknown,,', lines[2])
+        sql, args = conn.queries[0]
+        self.assertIn('WHERE provider_id = ?', sql)
+        self.assertEqual(args, ('p1', 'chat', 1, '%gpt%', '%gpt%', '%gpt%'))
+
+    def test_empty_export_keeps_header(self):
+        conn = _Conn([_Cursor([]), _Cursor([])])
+        content = ops.export_models(conn, {}, {})
+        self.assertEqual(content.strip(), ','.join(ops.EXPORT_FIELDS))
+
+    def test_invalid_filters_do_not_export(self):
+        conn = _Conn([])
+        with self.assertRaisesMessage(ValueError, 'search 不能超过 128 个字符'):
+            ops.export_models(conn, {}, {'search': 'x' * 129})
+        self.assertEqual(conn.queries, [])
+
+
+class ModelExportViewTests(SimpleTestCase):
+    def test_returns_csv_with_bom_and_headers(self):
+        request = _request()
+        request.query_params = {'provider_id': 'p1'}
+        content = 'model_id,name\nm1,GPT-4o\n'
+        manager = mock.MagicMock()
+        manager.__enter__.return_value = _Conn([])
+        manager.__exit__.return_value = False
+        with mock.patch.object(
+            AiModelExportView, 'netops_user', return_value={'username': 'alice'},
+        ), mock.patch.object(
+            model_views, 'engine_connection', return_value=manager,
+        ), mock.patch.object(
+            ops, 'export_models', return_value=content,
+        ) as export_models, mock.patch.object(
+            model_views, 'mirror_event',
+        ) as mirror:
+            view = AiModelExportView()
+            view.request = request
+            response = view.get(request)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response['Content-Type'], 'text/csv; charset=utf-8')
+        self.assertEqual(response['X-Export-Rows'], '1')
+        self.assertTrue(bytes(response.content).startswith(b'\xef\xbb\xbf'))
+        self.assertIn('m1,GPT-4o', bytes(response.content).decode('utf-8-sig'))
+        self.assertEqual(export_models.call_args.args[2], request.query_params)
         mirror.assert_called_once()

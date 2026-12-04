@@ -7,6 +7,8 @@
 """
 from __future__ import annotations
 
+import csv
+import io
 import uuid
 from datetime import datetime, timezone
 
@@ -21,6 +23,19 @@ MAX_MODEL_TYPE = 32
 MAX_MODEL_ID = 128
 MAX_SUBJECT_ID = 128
 ACL_SUBJECT_TYPES = ('role', 'user', 'tenant')
+EXPORT_FIELDS = (
+    'model_id', 'name', 'model_code', 'provider_id', 'model_type',
+    'capabilities', 'context_length', 'max_output_tokens', 'priority',
+    'enabled', 'is_default', 'cost_input_per_1k', 'cost_output_per_1k',
+    'health_status', 'last_latency_ms', 'last_success_at',
+    'last_error_code', 'updated_at',
+)
+CAPABILITY_LABELS = (
+    ('thinking_supported', 'thinking'),
+    ('tool_call_supported', 'tools'),
+    ('json_supported', 'json'),
+    ('stream_supported', 'stream'),
+)
 MODEL_COLUMNS = (
     'id', 'provider_id', 'name', 'model_code', 'model_type',
     'thinking_supported', 'tool_call_supported', 'json_supported',
@@ -511,3 +526,47 @@ def clear_model_preference(conn, user) -> dict:
         (str(item.get('id') or ''),),
     )
     return {'model_id': str(item.get('model_id') or ''), 'cleared': True}
+
+
+def export_models(conn, user, params) -> str:
+    """导出当前筛选与 ACL 可见范围内的模型目录 CSV。"""
+    query = {}
+    if hasattr(params, 'get'):
+        for field in ('provider_id', 'model_type', 'enabled', 'search', 'q'):
+            value = params.get(field)
+            if value not in (None, ''):
+                query[field] = value
+    query['page'] = 1
+    query['page_size'] = MAX_PAGE_SIZE
+    items = list_models(conn, user, query)['items']
+    buffer = io.StringIO()
+    writer = csv.DictWriter(
+        buffer, fieldnames=EXPORT_FIELDS, lineterminator='\n',
+    )
+    writer.writeheader()
+    for item in items:
+        writer.writerow({
+            'model_id': item['id'],
+            'name': item['name'],
+            'model_code': item['model_code'],
+            'provider_id': item['provider_id'],
+            'model_type': item['model_type'],
+            'capabilities': '|'.join(
+                label for key, label in CAPABILITY_LABELS if item[key]
+            ),
+            'context_length': item['context_length'],
+            'max_output_tokens': item['max_output_tokens'],
+            'priority': item['priority'],
+            'enabled': 'true' if item['enabled'] else 'false',
+            'is_default': 'true' if item['is_default'] else 'false',
+            'cost_input_per_1k': item['cost_input_per_1k'],
+            'cost_output_per_1k': item['cost_output_per_1k'],
+            'health_status': item['health_status'],
+            'last_latency_ms': (
+                '' if item['last_latency_ms'] is None else item['last_latency_ms']
+            ),
+            'last_success_at': item['last_success_at'],
+            'last_error_code': item['last_error_code'],
+            'updated_at': item['updated_at'],
+        })
+    return buffer.getvalue()
