@@ -69,7 +69,9 @@ class AiSecurityEventExportView(NetopsAPIView):
     required_permissions = ('aiops.audit.view',)
 
     def get(self, request):
-        content = _call(security_ops.export_events, self.netops_user())
+        content = _call(
+            security_ops.export_events, self.netops_user(), request.query_params,
+        )
         row_count = max(len(content.strip().splitlines()) - 1, 0)
         response = HttpResponse(
             ('\ufeff' + content).encode('utf-8'),

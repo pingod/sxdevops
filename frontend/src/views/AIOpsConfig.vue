@@ -2347,7 +2347,11 @@ async function exportSecurityEvents() {
   if (!canViewSecurity.value) return
   securityExporting.value = true
   try {
-    const blob = await exportAISecurityEvents()
+    const params = {}
+    if (securityEventFilters.decision) params.decision = securityEventFilters.decision
+    if (securityEventFilters.classification) params.classification = securityEventFilters.classification
+    if (securityEventFilters.search.trim()) params.search = securityEventFilters.search.trim()
+    const blob = await exportAISecurityEvents(params)
     const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '')
     const url = window.URL.createObjectURL(blob)
     const link = document.createElement('a')
