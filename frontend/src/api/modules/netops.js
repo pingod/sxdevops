@@ -992,6 +992,8 @@ export const listPamApprovals = (params = {}) => request.get('/netops/pam/approv
 export const getPamApproval = (id) => request.get(`/netops/pam/approvals/${id}/`)
 export const requestPamApproval = (data) => request.post('/netops/pam/approvals/', data)
 export const decidePamApproval = (id, data) => request.post(`/netops/pam/approvals/${id}/decide/`, data)
+export const listPamDeferredActions = (params = {}) => request.get('/netops/pam/deferred-actions/', { params })
+export const createPamDeferredAction = (data) => request.post('/netops/pam/deferred-actions/', data)
 export const takeoverPamSession = (id) => request.post(`/netops/pam/sessions/${id}/takeover/`)
 export const listPamSessionFiles = (id, params = {}) => request.get(`/netops/pam/sessions/${id}/files/`, { params })
 export const downloadPamSessionFile = (id, params = {}) => request.get(`/netops/pam/sessions/${id}/files/download/`, { params, responseType: 'blob' })

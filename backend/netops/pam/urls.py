@@ -4,6 +4,7 @@ from rest_framework.routers import DefaultRouter
 
 from .approval_views import PamApprovalViewSet
 from .behavior_risk_views import PamBehaviorRiskView
+from .deferred_action_views import PamDeferredActionViewSet
 from .external_event_views import PamExternalEventView
 from .views import (
     PamAccessRequestViewSet,
@@ -20,6 +21,11 @@ from .windows_views import PamWindowsViewSet
 router = DefaultRouter()
 router.register('pam/sessions', PamSessionViewSet, basename='netops-pam-session')
 router.register('pam/approvals', PamApprovalViewSet, basename='netops-pam-approval')
+router.register(
+    'pam/deferred-actions',
+    PamDeferredActionViewSet,
+    basename='netops-pam-deferred-action',
+)
 router.register(
     'pam/remote-desktop',
     PamRemoteDesktopViewSet,

@@ -36,6 +36,7 @@ class PamRouteTests(SimpleTestCase):
             {
                 'pam/sessions',
                 'pam/approvals',
+                'pam/deferred-actions',
                 'pam/access-requests',
                 'pam/assets',
                 'pam/jit-grants',

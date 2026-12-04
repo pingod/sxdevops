@@ -43,6 +43,7 @@
           <el-button v-if="activeTab === 'sessions'" :loading="exporting" @click="exportSessions">导出 CSV</el-button>
           <el-button v-if="activeTab === 'sessions' && canOperate" @click="openBehaviorRisk">行为风险</el-button>
           <el-button v-if="activeTab === 'approvals' && canRequest" type="primary" @click="openApprovalRequest()">申请审批</el-button>
+          <el-button v-if="activeTab === 'deferred' && canOperate" type="primary" @click="openDeferredAction()">登记延迟动作</el-button>
           <el-button v-if="activeTab === 'requests' && canRequest" type="primary" @click="openRequestDialog">申请访问</el-button>
           <el-button v-if="activeTab === 'jit' && canOperate" type="primary" @click="openJitDialog">新建授权</el-button>
         </div>
@@ -177,6 +178,55 @@
           </el-table>
           <div class="netops-pagination">
             <el-pagination v-model:current-page="approvalFilters.page" v-model:page-size="approvalFilters.page_size" :total="approvals.total" :page-sizes="[10, 20, 50]" layout="total, sizes, prev, pager, next" @current-change="loadApprovals" @size-change="resetApprovals" />
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane label="延迟动作" name="deferred">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-select v-model="deferredFilters.state" clearable placeholder="状态" style="width: 140px" @change="resetDeferredActions">
+                <el-option label="已登记" value="scheduled" />
+                <el-option label="已执行" value="executed" />
+                <el-option label="已取消" value="cancelled" />
+                <el-option label="已过期" value="expired" />
+              </el-select>
+              <el-switch v-model="deferredFilters.mine" active-text="仅本人登记" @change="resetDeferredActions" />
+              <el-button :loading="loading.deferred" @click="loadDeferredActions">
+                <el-icon><RefreshRight /></el-icon>
+                刷新
+              </el-button>
+            </div>
+          </div>
+          <el-table v-loading="loading.deferred" :data="deferredActions.items" stripe>
+            <el-table-column label="动作" min-width="220">
+              <template #default="{ row }">
+                <div class="netops-device-cell">
+                  <span class="netops-device-name">{{ row.action_code }}</span>
+                  <span class="netops-device-sub">会话 {{ row.session_id || '-' }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="计划执行" width="180">
+              <template #default="{ row }">{{ formatTime(row.execute_at) }}</template>
+            </el-table-column>
+            <el-table-column label="风险等级" width="110">
+              <template #default="{ row }">
+                <el-tag size="small" :type="deferredRiskType(row.risk_level)">{{ row.risk_level }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="110">
+              <template #default="{ row }">
+                <el-tag size="small" :type="deferredStateType(row.state)">{{ deferredStateLabel(row.state) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="reason" label="原因" min-width="200" show-overflow-tooltip />
+            <el-table-column prop="created_by" label="登记人" width="130" />
+            <el-table-column label="登记时间" width="180">
+              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+            </el-table-column>
+          </el-table>
+          <div class="table-pagination">
+            <el-pagination v-model:current-page="deferredFilters.page" v-model:page-size="deferredFilters.page_size" :total="deferredActions.total" :page-sizes="[10, 20, 50]" layout="total, sizes, prev, pager, next" @current-change="loadDeferredActions" @size-change="resetDeferredActions" />
           </div>
         </el-tab-pane>
 
@@ -515,6 +565,14 @@
               >
                 申请审批
               </el-button>
+              <el-button
+                v-if="command.policy_decision === 'CONFIRM' && canOperate"
+                link
+                type="warning"
+                @click="openDeferredAction({ id: command.id, session_id: detail.session?.id, text: command.text })"
+              >
+                延迟执行
+              </el-button>
             </el-timeline-item>
           </el-timeline>
           <el-empty v-else description="暂无结构化命令流水" :image-size="60" />
@@ -695,6 +753,36 @@
         >
           {{ approvalDecision.approved ? '通过' : '拒绝' }}
         </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="deferredDialog.visible" title="登记延迟动作" width="560px">
+      <el-form label-width="110px">
+        <el-form-item label="受控会话">
+          <el-input v-model="deferredDialog.form.session_id" maxlength="128" placeholder="来源会话 ID（可留空）" />
+        </el-form-item>
+        <el-form-item label="命令事件">
+          <el-input v-model="deferredDialog.form.command_event_id" maxlength="128" placeholder="来源命令事件 ID（可留空）" />
+        </el-form-item>
+        <el-form-item label="动作内容">
+          <el-input v-model="deferredDialog.form.action_code" maxlength="120" placeholder="计划稍后执行的动作，例如 show running-config" />
+        </el-form-item>
+        <el-form-item label="计划执行">
+          <el-date-picker v-model="deferredDialog.form.execute_at" type="datetime" placeholder="必须晚于当前时间" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="风险等级">
+          <el-select v-model="deferredDialog.form.risk_level" style="width: 160px">
+            <el-option v-for="level in ['L1', 'L2', 'L3', 'L4', 'L5']" :key="level" :label="level" :value="level" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="登记原因">
+          <el-input v-model="deferredDialog.form.reason" type="textarea" :rows="3" maxlength="500" placeholder="说明延迟执行的必要性与影响范围" />
+        </el-form-item>
+        <div class="netops-device-sub">凭据输入与破坏性变更不允许延迟执行。</div>
+      </el-form>
+      <template #footer>
+        <el-button @click="deferredDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="deferredDialog.saving" @click="submitDeferredAction">提交</el-button>
       </template>
     </el-dialog>
 
@@ -1057,6 +1145,7 @@ import {
   checkPamJitGrant,
   createPamAccessRequest,
   createPamBatchOperation,
+  createPamDeferredAction,
   createPamJitGrant,
   createPamRemoteDesktopSession,
   createPamTerminalSession,
@@ -1081,6 +1170,7 @@ import {
   detectPamBehaviorRisk,
   getPamTacacsCollector,
   listPamApprovals,
+  listPamDeferredActions,
   listPamTacacs,
   listPamTacacsRecords,
   reconcilePamTacacs,
@@ -1155,7 +1245,7 @@ const statusOptions = [
 ]
 
 const activeTab = ref('sessions')
-const loading = reactive({ sessions: false, requests: false, jit: false, batch: false, tacacs: false, approvals: false })
+const loading = reactive({ sessions: false, requests: false, jit: false, batch: false, tacacs: false, approvals: false, deferred: false })
 const approvalStateLabels = {
   pending: '待审批',
   approved: '已通过',
@@ -1177,6 +1267,30 @@ const approvalDecision = reactive({
   mfa_verified: false,
   note: '',
 })
+const deferredStateLabels = {
+  scheduled: '已登记',
+  executed: '已执行',
+  cancelled: '已取消',
+  expired: '已过期',
+}
+const deferredActions = reactive({ items: [], total: 0 })
+const deferredFilters = reactive({ state: 'scheduled', mine: false, page: 1, page_size: 20 })
+const deferredDialog = reactive({
+  visible: false,
+  saving: false,
+  form: emptyDeferredForm(),
+})
+
+function emptyDeferredForm() {
+  return {
+    session_id: '',
+    command_event_id: '',
+    action_code: '',
+    execute_at: null,
+    risk_level: 'L3',
+    reason: '',
+  }
+}
 const exporting = ref(false)
 const sessionFilters = reactive({
   search: '', status: '', access_level: '', connect_method: '', risk_level: '', page: 1, page_size: 20,
@@ -1641,6 +1755,84 @@ async function submitApprovalRequest() {
   }
 }
 
+function deferredStateLabel(state) {
+  return deferredStateLabels[state] || state || '-'
+}
+
+function deferredStateType(state) {
+  if (state === 'executed') return 'success'
+  if (state === 'cancelled') return 'info'
+  if (state === 'expired') return 'warning'
+  return 'primary'
+}
+
+function deferredRiskType(level) {
+  if (level === 'L5' || level === 'L4') return 'danger'
+  if (level === 'L3') return 'warning'
+  return 'info'
+}
+
+async function loadDeferredActions() {
+  loading.deferred = true
+  try {
+    const params = { page: deferredFilters.page, page_size: deferredFilters.page_size }
+    if (deferredFilters.state) params.state = deferredFilters.state
+    if (deferredFilters.mine) params.mine = true
+    const data = await listPamDeferredActions(params)
+    deferredActions.items = data?.items || []
+    deferredActions.total = data?.total || 0
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载延迟动作失败'))
+  } finally {
+    loading.deferred = false
+  }
+}
+
+function resetDeferredActions() {
+  deferredFilters.page = 1
+  loadDeferredActions()
+}
+
+function openDeferredAction(command) {
+  deferredDialog.form = {
+    ...emptyDeferredForm(),
+    session_id: command?.session_id || detail.session?.id || '',
+    command_event_id: command?.id || '',
+    action_code: command?.text || '',
+  }
+  deferredDialog.visible = true
+}
+
+async function submitDeferredAction() {
+  const form = deferredDialog.form
+  if (!form.action_code.trim()) {
+    ElMessage.warning('动作内容不能为空')
+    return
+  }
+  if (!form.execute_at) {
+    ElMessage.warning('请选择计划执行时间')
+    return
+  }
+  deferredDialog.saving = true
+  try {
+    await createPamDeferredAction({
+      session_id: form.session_id.trim(),
+      command_event_id: form.command_event_id.trim(),
+      action_code: form.action_code.trim(),
+      execute_at: new Date(form.execute_at).toISOString(),
+      risk_level: form.risk_level,
+      reason: form.reason.trim(),
+    })
+    ElMessage.success('延迟动作已登记')
+    deferredDialog.visible = false
+    if (activeTab.value === 'deferred') loadDeferredActions()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '登记延迟动作失败'))
+  } finally {
+    deferredDialog.saving = false
+  }
+}
+
 function openApprovalDecision(row, approved) {
   approvalDecision.row = row
   approvalDecision.approved = approved
@@ -1743,6 +1935,7 @@ function onTabChange(name) {
   if (name === 'jit' && !jitGrants.items.length) loadJitGrants()
   if (name === 'batch' && !batchOperations.items.length) loadBatchOperations()
   if (name === 'approvals' && !approvals.items.length) loadApprovals()
+  if (name === 'deferred' && !deferredActions.items.length) loadDeferredActions()
   if (name === 'tacacs' && !tacacs.items.length) {
     loadTacacs()
     loadTacacsCollector()
