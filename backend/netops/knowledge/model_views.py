@@ -10,7 +10,7 @@ from rest_framework.response import Response
 from netops.core.db import engine_connection
 from netops.core.views import NetopsAPIView, translate_engine_exception
 
-from . import model_catalog_ops
+from . import model_catalog_ops, semantic_embedding_ops
 
 
 def _call(function, *args):
@@ -40,4 +40,14 @@ class AiModelDeletePreviewView(NetopsAPIView):
     def get(self, request, model_id):
         with engine_connection() as conn:
             payload = _call(model_catalog_ops.delete_preview, conn, model_id)
+        return Response(payload)
+
+
+class AiSemanticEmbeddingStatusView(NetopsAPIView):
+    netops_module = 'knowledge'
+    required_permissions = ('aiops.config.view',)
+
+    def get(self, request):
+        with engine_connection() as conn:
+            payload = _call(semantic_embedding_ops.embedding_status, conn)
         return Response(payload)

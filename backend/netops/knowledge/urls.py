@@ -35,7 +35,11 @@ from .memory_views import (
     AiMemoryListView,
     AiMemoryReinforceView,
 )
-from .model_views import AiModelDeletePreviewView, AiModelListView
+from .model_views import (
+    AiModelDeletePreviewView,
+    AiModelListView,
+    AiSemanticEmbeddingStatusView,
+)
 from .prompt_views import PromptViewSet
 from .usage_overview_views import AIUsageSummaryView
 from .security_views import (
@@ -157,6 +161,11 @@ urlpatterns = [
     ),
     path('ai/metrics/', AiRuntimeMetricsView.as_view(), name='netops-ai-metrics'),
     path('ai/models/', AiModelListView.as_view(), name='netops-ai-models'),
+    path(
+        'ai/models/semantic-embedding/status/',
+        AiSemanticEmbeddingStatusView.as_view(),
+        name='netops-ai-semantic-embedding-status',
+    ),
     path(
         'ai/models/<str:model_id>/delete-preview/',
         AiModelDeletePreviewView.as_view(),

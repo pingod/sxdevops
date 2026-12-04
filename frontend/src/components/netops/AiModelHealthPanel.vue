@@ -130,6 +130,76 @@
 
     <div class="section-toolbar catalog-toolbar">
       <div class="toolbar-head">
+        <span class="toolbar-title">语义嵌入</span>
+        <span class="toolbar-desc">只读展示语义嵌入引擎状态、已配置 embedding 模型与知识分块向量覆盖；不返回提供商地址或密钥</span>
+      </div>
+      <div class="health-toolbar">
+        <el-button size="small" :loading="embeddingLoading" @click="loadEmbeddingStatus">刷新</el-button>
+      </div>
+    </div>
+
+    <div class="health-stats">
+      <div class="health-stat">
+        <span class="health-stat-label">引擎状态</span>
+        <el-tag size="small" :type="embeddingStatusType(embedding.engine.status)">
+          {{ embedding.engine.status || 'unknown' }}
+        </el-tag>
+      </div>
+      <div class="health-stat">
+        <span class="health-stat-label">提供商</span>
+        <span class="health-stat-value">{{ embedding.engine.provider || '-' }}</span>
+      </div>
+      <div class="health-stat">
+        <span class="health-stat-label">模型</span>
+        <span class="health-stat-value">{{ embedding.engine.model || '-' }}</span>
+      </div>
+      <div class="health-stat">
+        <span class="health-stat-label">维度</span>
+        <span class="health-stat-value">{{ embedding.engine.dimensions || '-' }}</span>
+      </div>
+      <div class="health-stat">
+        <span class="health-stat-label">语义覆盖</span>
+        <span class="health-stat-value">{{ embeddingCoverage }}%（{{ embedding.chunk_stats.semantic_v2_chunks }}/{{ embedding.chunk_stats.total_chunks }}）</span>
+      </div>
+    </div>
+
+    <div class="health-hint">
+      <el-icon><InfoFilled /></el-icon>
+      <span v-if="!embedding.chunk_stats.semantic_column_present">
+        语义向量列尚未建立，当前分块不含语义向量；知识检索会回退到关键词或本地向量。
+      </span>
+      <span v-else>
+        活跃分块 {{ embedding.chunk_stats.total_chunks }} 个，语义向量 {{ embedding.chunk_stats.semantic_v2_chunks }} 个，旧版本地向量 {{ embedding.chunk_stats.local_v1_chunks }} 个。
+      </span>
+    </div>
+
+    <el-table
+      v-if="embedding.configured_models.length"
+      v-loading="embeddingLoading"
+      :data="embedding.configured_models"
+      stripe
+      size="small"
+      class="console-table"
+    >
+      <el-table-column label="模型" min-width="200">
+        <template #default="{ row }">
+          <div class="netops-device-cell">
+            <span class="netops-device-name">{{ row.name || row.model_code || row.id }}</span>
+            <span class="netops-device-sub">{{ row.provider_name }} · {{ row.model_code || row.id }}</span>
+          </div>
+        </template>
+      </el-table-column>
+      <el-table-column label="启用" width="96">
+        <template #default="{ row }">
+          <el-tag size="small" :type="row.enabled ? 'success' : 'info'" effect="plain">
+            {{ row.enabled ? '已启用' : '已停用' }}
+          </el-tag>
+        </template>
+      </el-table-column>
+    </el-table>
+
+    <div class="section-toolbar catalog-toolbar">
+      <div class="toolbar-head">
         <span class="toolbar-title">模型目录</span>
         <span class="toolbar-desc">只读浏览已配置模型的类型、能力、上下文与成本；按租户 ACL 过滤，不返回提供商地址、密钥或租户标识</span>
       </div>
@@ -327,6 +397,7 @@ import {
   getAiModelDeletePreview,
   getAiModelHealthSummary,
   getAiModels,
+  getAiSemanticEmbeddingStatus,
   runAiModelHealthCheck,
   runAiModelHealthCheckAll,
 } from '@/api/modules/netops'
@@ -361,6 +432,36 @@ const catalogSearch = ref('')
 const catalogProvider = ref('')
 const catalogType = ref('')
 const catalogEnabled = ref(null)
+
+const embeddingLoading = ref(false)
+const embedding = reactive({
+  engine: {
+    provider: '',
+    status: 'unknown',
+    model: '',
+    dimensions: 0,
+    version: '',
+    contract_verified: false,
+    cooling_down: false,
+    available: false,
+  },
+  configured_models: [],
+  chunk_stats: {
+    total_chunks: 0,
+    semantic_v2_chunks: 0,
+    local_v1_chunks: 0,
+    semantic_coverage_percent: 0,
+    semantic_column_present: false,
+  },
+})
+
+const embeddingCoverage = computed(() => embedding.chunk_stats.semantic_coverage_percent ?? 0)
+
+function embeddingStatusType(value) {
+  if (value === 'ready') return 'success'
+  if (value === 'misconfigured' || value === 'degraded') return 'warning'
+  return 'info'
+}
 
 const deletePreviewVisible = ref(false)
 const deletePreviewLoading = ref(false)
@@ -478,6 +579,20 @@ function applyCatalogFilters() {
   loadCatalog()
 }
 
+async function loadEmbeddingStatus() {
+  embeddingLoading.value = true
+  try {
+    const data = await getAiSemanticEmbeddingStatus()
+    if (data?.engine) Object.assign(embedding.engine, data.engine)
+    if (data?.chunk_stats) Object.assign(embedding.chunk_stats, data.chunk_stats)
+    embedding.configured_models = data?.configured_models || []
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载语义嵌入状态失败'))
+  } finally {
+    embeddingLoading.value = false
+  }
+}
+
 async function openDeletePreview(row) {
   deletePreviewId.value = row.id
   deletePreviewVisible.value = true
@@ -527,10 +642,11 @@ async function loadCatalog() {
 
 onMounted(() => {
   load()
+  loadEmbeddingStatus()
   loadCatalog()
 })
 
-defineExpose({ reload: load, reloadCatalog: loadCatalog })
+defineExpose({ reload: load, reloadCatalog: loadCatalog, reloadEmbedding: loadEmbeddingStatus })
 </script>
 
 <style scoped>
