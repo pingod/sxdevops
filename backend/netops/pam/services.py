@@ -6,6 +6,7 @@ Channels 网关创建，这里负责审计、命令流水、强制关闭与访�
 """
 from __future__ import annotations
 
+import json
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -26,6 +27,14 @@ SESSION_COLUMNS = (
     'target_hostname', 'archived', 'created_at', 'updated_at',
 )
 OPEN_STATUSES = ('active', 'connecting')
+MAX_SESSION_ID = 128
+MAX_COMMAND_EVENT_LIMIT = 500
+COMMAND_EVENT_COLUMNS = (
+    'id', 'command_index', 'command_safe', 'canonical_action',
+    'vendor_platform', 'cli_mode', 'risk_level', 'risk_dimensions_json',
+    'policy_decision', 'confirmation_required', 'accepted_state',
+    'execution_status', 'started_at', 'finished_at', 'created_at',
+)
 
 
 def _int_value(value, default, *, minimum=1, maximum=None):
@@ -244,6 +253,97 @@ def list_session_commands(session_id):
         'commands': commands,
         'risk_level': session['risk_level'],
         'risk_summary': session['risk_summary'],
+    }
+
+
+def _command_session_id(value):
+    text = str(value or '').strip()
+    if not text:
+        raise ValueError('session_id 不能为空。')
+    if len(text) > MAX_SESSION_ID:
+        raise ValueError('session_id 不能超过 128 个字符。')
+    return text
+
+
+def _command_event_window(limit, offset):
+    if isinstance(limit, bool) or isinstance(offset, bool):
+        raise ValueError('limit 与 offset 必须是整数。')
+    try:
+        normalized_limit = int(limit)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('limit 必须是整数。') from exc
+    if not 1 <= normalized_limit <= MAX_COMMAND_EVENT_LIMIT:
+        raise ValueError('limit 必须在 1–500 之间。')
+    try:
+        normalized_offset = int(offset)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('offset 必须是整数。') from exc
+    if normalized_offset < 0:
+        raise ValueError('offset 不能为负数。')
+    return normalized_limit, normalized_offset
+
+
+def _risk_dimensions(value):
+    try:
+        parsed = json.loads(value or '{}')
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def list_session_command_events(session_id, *, limit=100, offset=0):
+    """结构化命令审计投影：只读白名单列，不返回原始击键。"""
+    key = _command_session_id(session_id)
+    normalized_limit, normalized_offset = _command_event_window(limit, offset)
+    with engine_connection() as conn:
+        session = conn.execute(
+            'SELECT id FROM pam_sessions WHERE id = ?', (key,),
+        ).fetchone()
+        if not session:
+            raise LookupError('PAM 会话不存在')
+        rows = conn.execute(
+            f"SELECT {', '.join(COMMAND_EVENT_COLUMNS)} "
+            'FROM pam_command_events WHERE session_id = ? '
+            'ORDER BY command_index ASC LIMIT ? OFFSET ?',
+            (key, normalized_limit, normalized_offset),
+        ).fetchall()
+        total_row = conn.execute(
+            'SELECT COUNT(*) AS total FROM pam_command_events WHERE session_id = ?',
+            (key,),
+        ).fetchone()
+    total = 0
+    if total_row:
+        try:
+            total = int(total_row['total'] or 0)
+        except (KeyError, TypeError, IndexError):
+            try:
+                total = int(total_row[0] or 0)
+            except (KeyError, TypeError, IndexError):
+                total = 0
+    items = []
+    for row in rows:
+        items.append({
+            'id': str(row['id'] or ''),
+            'command_index': int(row['command_index'] or 0),
+            'command_safe': str(row['command_safe'] or '').strip(),
+            'canonical_action': str(row['canonical_action'] or '').strip(),
+            'vendor_platform': str(row['vendor_platform'] or '').strip(),
+            'cli_mode': str(row['cli_mode'] or '').strip(),
+            'risk_level': str(row['risk_level'] or '').strip().upper(),
+            'risk_dimensions': _risk_dimensions(row['risk_dimensions_json']),
+            'policy_decision': str(row['policy_decision'] or '').strip().upper(),
+            'confirmation_required': bool(row['confirmation_required']),
+            'accepted_state': str(row['accepted_state'] or '').strip(),
+            'execution_status': str(row['execution_status'] or '').strip(),
+            'started_at': row['started_at'] or None,
+            'finished_at': row['finished_at'] or None,
+            'created_at': row['created_at'] or None,
+        })
+    return {
+        'items': items,
+        'total': total,
+        'limit': normalized_limit,
+        'offset': normalized_offset,
     }
 
 

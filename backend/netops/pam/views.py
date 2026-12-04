@@ -69,6 +69,7 @@ class PamSessionViewSet(NetopsServiceViewSet):
         'list': 'netops.pam.view',
         'retrieve': 'netops.pam.view',
         'commands': 'netops.pam.view',
+        'command_events': 'netops.pam.view',
         'export': 'netops.pam.view',
         'recording': 'netops.pam.view',
         'replay': 'netops.pam.view',
@@ -146,6 +147,17 @@ class PamSessionViewSet(NetopsServiceViewSet):
     @action(detail=True, methods=['get'])
     def commands(self, request, pk=None):
         return Response(_run(services.list_session_commands, pk))
+
+    @action(detail=True, methods=['get'], url_path='command-events')
+    def command_events(self, request, pk=None):
+        """结构化命令事件：分页白名单投影，不返回原始击键。"""
+        params = request.query_params
+        return Response(_run(
+            services.list_session_command_events,
+            pk,
+            limit=params.get('limit') or params.get('page_size') or 100,
+            offset=params.get('offset') or 0,
+        ))
 
     @action(detail=True, methods=['get'])
     def summary(self, request, pk=None):

@@ -641,6 +641,52 @@
           <el-empty v-else description="暂无结构化命令流水" :image-size="60" />
 
           <div class="netops-drawer-section-title">
+            <span>结构化命令事件</span>
+            <span class="netops-device-sub">规范化动作、风险维度与确认状态，不展示原始击键</span>
+          </div>
+          <el-table
+            v-loading="commandEvents.loading"
+            :data="commandEvents.items"
+            size="small"
+            stripe
+            max-height="320"
+          >
+            <el-table-column prop="command_index" label="序号" width="70" />
+            <el-table-column prop="command_safe" label="命令" min-width="220" show-overflow-tooltip />
+            <el-table-column prop="canonical_action" label="规范化动作" width="150" show-overflow-tooltip />
+            <el-table-column prop="vendor_platform" label="平台" width="120" />
+            <el-table-column prop="cli_mode" label="CLI 模式" width="100" />
+            <el-table-column label="风险" width="80">
+              <template #default="{ row }">
+                <el-tag size="small" :type="riskTagType(row.risk_level)">{{ riskLabel(row.risk_level) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="policy_decision" label="策略" width="100" />
+            <el-table-column label="需确认" width="90">
+              <template #default="{ row }">{{ row.confirmation_required ? '是' : '否' }}</template>
+            </el-table-column>
+            <el-table-column prop="accepted_state" label="接受状态" width="110" />
+            <el-table-column prop="execution_status" label="执行状态" width="110" />
+            <el-table-column label="时间" width="170">
+              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+            </el-table-column>
+          </el-table>
+          <el-pagination
+            v-if="commandEvents.total > commandEvents.limit"
+            small
+            layout="total, prev, pager, next"
+            :total="commandEvents.total"
+            :page-size="commandEvents.limit"
+            :current-page="commandEventPage"
+            @current-change="changeCommandEventPage"
+          />
+          <el-empty
+            v-if="!commandEvents.items.length && !commandEvents.loading"
+            description="暂无结构化命令事件"
+            :image-size="50"
+          />
+
+          <div class="netops-drawer-section-title">
             <span>命令风险与行为分析</span>
             <span class="netops-device-sub">按风险等级、策略判定与重复模式解释</span>
           </div>
@@ -1216,6 +1262,7 @@ import {
   getPamRemoteDesktopProfiles,
   getPamRemoteDesktopProfilesBatch,
   getPamSession,
+  getPamSessionCommandEvents,
   getPamSessionCommandRisk,
   getPamSessionCommands,
   getPamSessionRecording,
@@ -1405,6 +1452,8 @@ function emptyJitForm() {
 }
 
 const detail = reactive({ visible: false, loading: false, session: null, commands: [], interventions: [], risk: null, summary: null })
+const commandEvents = reactive({ items: [], total: 0, limit: 20, offset: 0, loading: false })
+const commandEventPage = computed(() => Math.floor(commandEvents.offset / commandEvents.limit) + 1)
 const summaryActions = computed(() => Object.entries(detail.summary?.commands_by_action || {})
   .map(([action, count]) => ({ action, count }))
   .sort((left, right) => right.count - left.count))
@@ -2094,6 +2143,29 @@ function onTabChange(name) {
   }
 }
 
+async function loadCommandEvents() {
+  if (!detail.session?.id) return
+  commandEvents.loading = true
+  try {
+    const data = await getPamSessionCommandEvents(detail.session.id, {
+      limit: commandEvents.limit,
+      offset: commandEvents.offset,
+    })
+    commandEvents.items = data?.items || []
+    commandEvents.total = Number(data?.total || 0)
+  } catch (error) {
+    commandEvents.items = []
+    commandEvents.total = 0
+  } finally {
+    commandEvents.loading = false
+  }
+}
+
+function changeCommandEventPage(page) {
+  commandEvents.offset = Math.max(0, (page - 1) * commandEvents.limit)
+  loadCommandEvents()
+}
+
 async function openSession(row) {
   detail.visible = true
   detail.loading = true
@@ -2102,19 +2174,25 @@ async function openSession(row) {
   detail.interventions = []
   detail.risk = null
   detail.summary = null
+  commandEvents.items = []
+  commandEvents.total = 0
+  commandEvents.offset = 0
   try {
-    const [session, commandData, interventionData, riskData, summaryData] = await Promise.all([
+    const [session, commandData, interventionData, riskData, summaryData, eventData] = await Promise.all([
       getPamSession(row.id),
       getPamSessionCommands(row.id),
       listPamSessionInterventions(row.id),
       getPamSessionCommandRisk(row.id),
       getPamSessionSummary(row.id).catch(() => null),
+      getPamSessionCommandEvents(row.id, { limit: commandEvents.limit, offset: 0 }).catch(() => null),
     ])
     detail.session = session || null
     detail.commands = commandData?.commands || []
     detail.interventions = interventionData?.items || []
     detail.risk = riskData || null
     detail.summary = summaryData || null
+    commandEvents.items = eventData?.items || []
+    commandEvents.total = Number(eventData?.total || 0)
   } catch (error) {
     ElMessage.error(errorMessage(error, '加载会话详情失败'))
   } finally {
