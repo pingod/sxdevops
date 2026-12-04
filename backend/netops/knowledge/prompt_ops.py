@@ -7,6 +7,7 @@ CRUD；这里用参数化 SQL 直接维护 ``ai_prompt`` 与 ``ai_prompt_version
 """
 from __future__ import annotations
 
+import difflib
 import json
 import re
 import uuid
@@ -35,6 +36,11 @@ MAX_REASON = 500
 DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 200
 MAX_AUDIT_ROWS = 100
+MAX_COMPARE_LINES = 600
+COMPARE_FIELDS = (
+    'system_prompt', 'user_prompt_template', 'output_schema',
+    'temperature', 'max_tokens',
+)
 
 
 def _text(value, field, limit, *, required=False):
@@ -356,6 +362,105 @@ def publish_version(conn, prompt_id, version, user, *, change_reason=''):
         restored_from=int(version),
     )
     return get_prompt(conn, prompt_id)
+
+
+def copy_prompt(conn, prompt_id, data, user, *, change_reason=''):
+    """以现有 Prompt 的当前内容复制出一条新 Prompt（v1）。"""
+    source = get_prompt(conn, prompt_id)
+    if not source:
+        return None
+    data = data if isinstance(data, dict) else {}
+    code = _text(data.get('code'), 'code', MAX_CODE, required=True)
+    if not CODE_PATTERN.match(code):
+        raise ValueError('code 须以大写字母开头，仅含大写字母、数字与下划线')
+    if get_prompt_by_code(conn, code):
+        raise FileExistsError(f'prompt code 已存在：{code}')
+    name = _text(data.get('name'), 'name', MAX_NAME) or f"{source.get('name') or code} (Copy)"
+    payload = normalize_payload({
+        'code': code,
+        'name': name,
+        'scene': source.get('scene'),
+        'vendor': source.get('vendor') or 'all',
+        'platform': source.get('platform') or 'all',
+        'system_prompt': source.get('system_prompt'),
+        'user_prompt_template': source.get('user_prompt_template'),
+        'output_schema': source.get('output_schema') or '{}',
+        'temperature': source.get('temperature'),
+        'max_tokens': source.get('max_tokens'),
+        'enabled': True,
+    })
+    new_id = f'prompt_{uuid.uuid4().hex[:12]}'
+    now = _now()
+    conn.execute(
+        '''INSERT INTO ai_prompt
+               (id, code, name, scene, vendor, platform, system_prompt,
+                user_prompt_template, output_schema, temperature, max_tokens,
+                version, enabled, created_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?)''',
+        (
+            new_id, payload['code'], payload['name'], payload['scene'],
+            payload['vendor'], payload['platform'], payload['system_prompt'],
+            payload['user_prompt_template'], payload['output_schema'],
+            payload['temperature'], payload['max_tokens'],
+            str(user or ''), now, now,
+        ),
+    )
+    _insert_version(
+        conn, new_id, 1, payload, user,
+        change_type='copy',
+        change_reason=change_reason or f"复制自 {source.get('code') or prompt_id}",
+    )
+    return get_prompt(conn, new_id)
+
+
+def _version_number(value, field):
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise ValueError(f'{field} 必须是整数') from None
+    if number < 1:
+        raise ValueError(f'{field} 必须大于 0')
+    return number
+
+
+def compare_versions(conn, prompt_id, left_version, right_version):
+    """对比两个版本的内容字段，返回有界 unified diff。"""
+    left_version = _version_number(left_version, 'left_version')
+    right_version = _version_number(right_version, 'right_version')
+    rows = conn.execute(
+        f"SELECT {', '.join(VERSION_COLUMNS)} FROM ai_prompt_version "
+        'WHERE prompt_id = ? AND version IN (?, ?)',
+        (str(prompt_id or ''), left_version, right_version),
+    ).fetchall()
+    items = {}
+    for row in rows:
+        item = _public_version(_row_dict(row, VERSION_COLUMNS))
+        items[int(item.get('version') or 0)] = item
+    left = items.get(left_version)
+    right = items.get(right_version)
+    if not left or not right:
+        raise LookupError('版本不存在')
+    changed_fields = [
+        field for field in COMPARE_FIELDS if left.get(field) != right.get(field)
+    ]
+    diff = {}
+    for field in COMPARE_FIELDS[:3]:
+        if left.get(field) == right.get(field):
+            continue
+        diff[field] = list(difflib.unified_diff(
+            str(left.get(field) or '').splitlines(),
+            str(right.get(field) or '').splitlines(),
+            fromfile=f'v{left_version}',
+            tofile=f'v{right_version}',
+            lineterm='',
+        ))[:MAX_COMPARE_LINES]
+    return {
+        'prompt_id': str(prompt_id or ''),
+        'left': left,
+        'right': right,
+        'changed_fields': changed_fields,
+        'diff': diff,
+    }
 
 
 def seed_prompts(conn):

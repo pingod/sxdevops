@@ -43,6 +43,8 @@ class PromptViewSet(NetopsServiceViewSet):
         'update': 'netops.knowledge.manage',
         'partial_update': 'netops.knowledge.manage',
         'publish': 'netops.knowledge.manage',
+        'copy': 'netops.knowledge.manage',
+        'compare': 'netops.knowledge.view',
         'seed': 'netops.knowledge.manage',
     }
 
@@ -137,6 +139,41 @@ class PromptViewSet(NetopsServiceViewSet):
             metadata={'restored_from_version': version},
         )
         return Response(item)
+
+    @action(detail=True, methods=['post'], url_path='copy')
+    def copy(self, request, pk=None):
+        data = request.data if isinstance(request.data, dict) else {}
+        with engine_connection() as conn:
+            item = _run(
+                prompt_ops.copy_prompt, conn, pk, data, _username(request),
+                change_reason=str(data.get('change_reason') or ''),
+            )
+            if not item:
+                raise NotFound('Prompt 不存在。')
+            conn.commit()
+        mirror_event(
+            request,
+            action='netops.prompt.copy',
+            title=f"复制 Prompt {item.get('code')}",
+            summary=str(item.get('name') or ''),
+            resource_type='ai_prompt',
+            resource_id=str(item.get('id') or ''),
+            resource_name=str(item.get('name') or ''),
+            metadata={'source_prompt_id': str(pk)},
+        )
+        return Response(item, status=201)
+
+    @action(detail=True, methods=['get'], url_path='versions/compare')
+    def compare(self, request, pk=None):
+        with engine_connection() as conn:
+            if not _run(prompt_ops.get_prompt, conn, pk):
+                raise NotFound('Prompt 不存在。')
+            payload = _run(
+                prompt_ops.compare_versions, conn, pk,
+                request.query_params.get('left_version'),
+                request.query_params.get('right_version'),
+            )
+        return Response(payload)
 
     @action(detail=True, methods=['get'], url_path='audit')
     def audit(self, request, pk=None):

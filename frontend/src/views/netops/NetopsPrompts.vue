@@ -119,10 +119,11 @@
         <el-table-column label="更新时间" width="170">
           <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="130" fixed="right">
+        <el-table-column label="操作" width="170" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click.stop="openDetail(row)">详情</el-button>
             <el-button v-if="canManage" link type="primary" size="small" @click.stop="openEditor(row)">编辑</el-button>
+            <el-button v-if="canManage" link type="primary" size="small" @click.stop="openCopy(row)">复制</el-button>
           </template>
         </el-table-column>
         <template #empty>
@@ -340,6 +341,53 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="copyVisible" title="复制 Prompt" width="560px" destroy-on-close>
+      <el-form label-width="100px" label-position="right">
+        <el-form-item label="源 Prompt">
+          <span class="toolbar-desc">{{ copySource.code }} · v{{ copySource.version }} · {{ copySource.name }}</span>
+        </el-form-item>
+        <el-form-item label="新 Code" required>
+          <el-input v-model="copyForm.code" placeholder="大写字母开头，仅含大写字母、数字与下划线" />
+        </el-form-item>
+        <el-form-item label="新名称">
+          <el-input v-model="copyForm.name" maxlength="128" show-word-limit :placeholder="`${copySource.name || 'Prompt'} (Copy)`" />
+        </el-form-item>
+        <el-form-item label="变更说明">
+          <el-input v-model="copyForm.change_reason" maxlength="500" show-word-limit placeholder="可选，写入新 Prompt 的 v1 版本记录" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="copyVisible = false">取消</el-button>
+        <el-button type="primary" :loading="copying" @click="submitCopy">复制</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="compareVisible" title="版本对比" width="860px" destroy-on-close>
+      <div v-if="compareResult" class="version-compare">
+        <div class="version-compare-head">
+          <el-tag effect="plain">v{{ compareResult.left.version }}</el-tag>
+          <span class="version-compare-arrow">→</span>
+          <el-tag effect="plain" type="success">v{{ compareResult.right.version }}</el-tag>
+          <span class="toolbar-desc">
+            变更字段：{{ compareResult.changed_fields.length ? compareResult.changed_fields.map(fieldLabel).join('、') : '无差异' }}
+          </span>
+        </div>
+        <div v-for="(lines, field) in compareResult.diff" :key="field" class="prompt-block">
+          <div class="prompt-block-title">{{ fieldLabel(field) }}</div>
+          <pre class="prompt-pre">{{ lines.join('\n') }}</pre>
+        </div>
+        <div v-if="parameterDiff" class="prompt-block">
+          <div class="prompt-block-title">采样参数</div>
+          <pre class="prompt-pre">{{ parameterDiff }}</pre>
+        </div>
+        <el-empty
+          v-if="!Object.keys(compareResult.diff).length && !parameterDiff"
+          description="两个版本内容一致"
+          :image-size="70"
+        />
+      </div>
+    </el-dialog>
+
     <el-drawer v-model="detailVisible" title="Prompt 详情" size="680px">
       <div v-if="detail" class="prompt-detail">
         <div class="prompt-detail-head">
@@ -376,7 +424,24 @@
           </el-tab-pane>
 
           <el-tab-pane label="版本历史" name="versions">
-            <el-table v-loading="versionsLoading" :data="versions" size="small" stripe>
+            <div class="version-compare-toolbar">
+              <span class="toolbar-desc">勾选两个版本后对比系统提示词、用户模板、输出 Schema 与采样参数的差异。</span>
+              <el-button
+                size="small"
+                :disabled="versionSelection.length !== 2"
+                :loading="comparing"
+                @click="handleCompare"
+              >对比所选版本</el-button>
+            </div>
+            <el-table
+              v-loading="versionsLoading"
+              :data="versions"
+              size="small"
+              stripe
+              row-key="version"
+              @selection-change="versionSelection = $event"
+            >
+              <el-table-column type="selection" width="44" />
               <el-table-column label="版本" width="80">
                 <template #default="{ row }">v{{ row.version }}</template>
               </el-table-column>
@@ -441,6 +506,8 @@ import {
   analyzeCommand,
   analyzeConfig,
   analyzeDiff,
+  comparePromptVersions,
+  copyPrompt,
   createPrompt,
   getAIAudit,
   getAIStatus,
@@ -476,8 +543,42 @@ const detail = ref(null)
 const detailTab = ref('content')
 const versions = ref([])
 const versionsLoading = ref(false)
+const versionSelection = ref([])
 const auditRows = ref([])
 const auditLoading = ref(false)
+
+const copyVisible = ref(false)
+const copying = ref(false)
+const copySource = ref({})
+const copyForm = reactive({ code: '', name: '', change_reason: '' })
+const compareVisible = ref(false)
+const comparing = ref(false)
+const compareResult = ref(null)
+
+const COMPARE_FIELD_LABELS = {
+  system_prompt: '系统提示词',
+  user_prompt_template: '用户模板',
+  output_schema: '输出 Schema',
+  temperature: '温度',
+  max_tokens: 'Max Tokens',
+}
+
+function fieldLabel(field) {
+  return COMPARE_FIELD_LABELS[field] || field
+}
+
+const parameterDiff = computed(() => {
+  const result = compareResult.value
+  if (!result?.left || !result?.right) return ''
+  const lines = []
+  if (Number(result.left.temperature) !== Number(result.right.temperature)) {
+    lines.push(`温度：${result.left.temperature} → ${result.right.temperature}`)
+  }
+  if (Number(result.left.max_tokens) !== Number(result.right.max_tokens)) {
+    lines.push(`Max Tokens：${result.left.max_tokens} → ${result.right.max_tokens}`)
+  }
+  return lines.join('\n')
+})
 
 const analysisKinds = [
   { value: 'command', label: '命令解释' },
@@ -628,6 +729,56 @@ async function saveEditor() {
   }
 }
 
+function openCopy(row) {
+  if (!row?.id) return
+  copySource.value = row
+  copyForm.code = row.code ? `${row.code}_COPY` : ''
+  copyForm.name = `${row.name || row.code || 'Prompt'} (Copy)`
+  copyForm.change_reason = ''
+  copyVisible.value = true
+}
+
+async function submitCopy() {
+  if (!copySource.value?.id) return
+  if (!copyForm.code.trim()) {
+    ElMessage.warning('新 Code 不能为空')
+    return
+  }
+  copying.value = true
+  try {
+    const data = await copyPrompt(copySource.value.id, {
+      code: copyForm.code.trim(),
+      name: copyForm.name.trim(),
+      change_reason: copyForm.change_reason.trim(),
+    })
+    ElMessage.success(`已复制为 ${data?.code || copyForm.code}`)
+    copyVisible.value = false
+    await load()
+  } catch (error) {
+    ElMessage.error(errorText(error, '复制 Prompt 失败'))
+  } finally {
+    copying.value = false
+  }
+}
+
+async function handleCompare() {
+  if (!detail.value?.id || versionSelection.value.length !== 2) return
+  const versionsToCompare = versionSelection.value.map((item) => Number(item.version)).sort((a, b) => a - b)
+  comparing.value = true
+  try {
+    compareResult.value = await comparePromptVersions(detail.value.id, {
+      left_version: versionsToCompare[0],
+      right_version: versionsToCompare[1],
+    })
+    compareVisible.value = true
+  } catch (error) {
+    compareResult.value = null
+    ElMessage.error(errorText(error, '对比版本失败'))
+  } finally {
+    comparing.value = false
+  }
+}
+
 async function handleSeed() {
   seeding.value = true
   try {
@@ -646,6 +797,8 @@ async function openDetail(row) {
   detail.value = row
   detailVisible.value = true
   detailTab.value = 'content'
+  versionSelection.value = []
+  compareResult.value = null
   try {
     const data = await getPrompt(row.id)
     if (data) {
@@ -664,6 +817,7 @@ async function loadVersions(id) {
   try {
     const data = await listPromptVersions(id)
     versions.value = data?.items || []
+    versionSelection.value = []
   } catch (error) {
     versions.value = []
     ElMessage.error(errorText(error, '加载版本历史失败'))
@@ -908,6 +1062,33 @@ onMounted(() => {
   display: flex;
   gap: 12px;
   width: 100%;
+}
+
+.version-compare-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.version-compare {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.version-compare-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.version-compare-arrow {
+  color: var(--el-text-color-secondary);
 }
 
 .prompt-detail {
