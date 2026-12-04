@@ -918,6 +918,80 @@
           </el-table>
         </el-tab-pane>
 
+        <el-tab-pane label="评测观测" name="evaluation">
+          <div class="netops-diagnostic-stats">
+            <div class="netops-diagnostic-stat">
+              <span class="stat-value">{{ evaluation.runs.length }}</span>
+              <span class="stat-label">实验运行</span>
+            </div>
+            <div class="netops-diagnostic-stat">
+              <span class="stat-value">{{ evaluation.rollouts.length }}</span>
+              <span class="stat-label">灰度指针</span>
+            </div>
+            <div class="netops-diagnostic-stat">
+              <span class="stat-value">{{ evaluation.shadow_observations.length }}</span>
+              <span class="stat-label">影子观测</span>
+            </div>
+            <div class="netops-diagnostic-stat">
+              <span class="stat-value">{{ evaluation.redacted ? '是' : '否' }}</span>
+              <span class="stat-label">已脱敏</span>
+            </div>
+          </div>
+          <div class="netops-toolbar">
+            <span class="netops-device-sub">
+              {{ evaluation.database || 'PostgreSQL' }} · 实验运行、灰度与影子观测只读展示，不含提示词、答案或文档标识；持久化不可用时返回 503。
+            </span>
+            <el-select v-model="evaluationLimit" style="width: 110px" @change="loadEvaluation">
+              <el-option :value="20" label="20 条" />
+              <el-option :value="50" label="50 条" />
+              <el-option :value="100" label="100 条" />
+            </el-select>
+            <el-button :loading="loading.evaluation" @click="loadEvaluation">刷新</el-button>
+          </div>
+          <div v-if="evaluationError" class="netops-device-sub">{{ evaluationError }}</div>
+          <el-table v-loading="loading.evaluation" :data="evaluation.runs" size="small" empty-text="暂无实验运行">
+            <el-table-column prop="run_id" label="运行" width="180" show-overflow-tooltip />
+            <el-table-column prop="status" label="状态" width="100" />
+            <el-table-column prop="dataset_id" label="数据集" min-width="150" show-overflow-tooltip />
+            <el-table-column prop="provider_model" label="提供方模型" min-width="150" show-overflow-tooltip />
+            <el-table-column prop="embedding_model" label="嵌入模型" min-width="140" show-overflow-tooltip />
+            <el-table-column prop="created_at" label="创建时间" min-width="160" />
+            <el-table-column prop="updated_at" label="更新时间" min-width="160" />
+          </el-table>
+          <div class="netops-device-sub evaluation-block-title">灰度指针</div>
+          <el-table :data="evaluation.rollouts" size="small" empty-text="暂无灰度指针">
+            <el-table-column prop="component" label="组件" width="140" />
+            <el-table-column prop="mode" label="模式" width="100" />
+            <el-table-column label="灰度比例" width="100">
+              <template #default="{ row }">{{ row.rollout_percent }}%</template>
+            </el-table-column>
+            <el-table-column prop="baseline_version" label="基线版本" min-width="140" show-overflow-tooltip />
+            <el-table-column prop="candidate_version" label="候选版本" min-width="140" show-overflow-tooltip />
+            <el-table-column label="熔断" width="80">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.kill_switch ? 'danger' : 'info'" effect="plain">
+                  {{ row.kill_switch ? '已熔断' : '正常' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="updated_at" label="更新时间" min-width="160" />
+          </el-table>
+          <div class="netops-device-sub evaluation-block-title">影子观测</div>
+          <el-table :data="evaluation.shadow_observations" size="small" empty-text="暂无影子观测">
+            <el-table-column prop="observation_id" label="观测" width="180" show-overflow-tooltip />
+            <el-table-column prop="component" label="组件" width="140" />
+            <el-table-column label="排序变化" width="96">
+              <template #default="{ row }">{{ row.order_changed ? '是' : '否' }}</template>
+            </el-table-column>
+            <el-table-column label="基线/候选条数" width="130">
+              <template #default="{ row }">{{ row.baseline_count }} / {{ row.candidate_count }}</template>
+            </el-table-column>
+            <el-table-column prop="status" label="状态" width="100" />
+            <el-table-column prop="reason_code" label="原因" width="130" />
+            <el-table-column prop="observed_at" label="观测时间" min-width="160" />
+          </el-table>
+        </el-tab-pane>
+
         <el-tab-pane label="导入任务" name="ingestion">
           <div class="netops-diagnostic-stats">
             <div class="netops-diagnostic-stat">
@@ -2371,6 +2445,7 @@ import {
   updateKnowledgeModel,
   deleteKnowledgeModel,
   listKnowledgeUatCases,
+  getAiExperimentObservability,
   listKnowledgeRetrievalTraces,
   getKnowledgeRetrievalTrace,
   listKnowledgeIngestionJobs,
@@ -2481,6 +2556,7 @@ const loading = reactive({
   aiModels: false,
   uat: false,
   traces: false,
+  evaluation: false,
   ingestion: false,
   officialSuggestions: false,
   officialAlerts: false,
@@ -2604,6 +2680,16 @@ const uatFilters = reactive({ suite: '', vendor: '', status: 'all', search: '' }
 const uatSignDialog = reactive({ visible: false, saving: false, caseId: '', decision: 'approved', comment: '', evidenceRef: '' })
 const uatHistoryDialog = reactive({ visible: false, loading: false, caseId: '', items: [] })
 const traces = reactive({ items: [], total: 0, limit: 50, status: 'all', redacted: true })
+const evaluation = reactive({
+  schema_version: '',
+  database: '',
+  redacted: true,
+  runs: [],
+  rollouts: [],
+  shadow_observations: [],
+})
+const evaluationLimit = ref(50)
+const evaluationError = ref('')
 const traceFilters = reactive({ status: 'all', limit: 50 })
 const traceDetail = reactive({ visible: false, loading: false, item: null })
 const traceStatusSummary = computed(() => {
@@ -4150,6 +4236,29 @@ function traceStatusType(status) {
   }[status] || 'info'
 }
 
+async function loadEvaluation() {
+  loading.evaluation = true
+  evaluationError.value = ''
+  try {
+    const data = await getAiExperimentObservability({ limit: evaluationLimit.value })
+    evaluation.schema_version = data?.schema_version || ''
+    evaluation.database = data?.database || ''
+    evaluation.redacted = data?.redacted !== false
+    evaluation.runs = Array.isArray(data?.runs) ? data.runs : []
+    evaluation.rollouts = Array.isArray(data?.rollouts) ? data.rollouts : []
+    evaluation.shadow_observations = Array.isArray(data?.shadow_observations)
+      ? data.shadow_observations
+      : []
+  } catch (error) {
+    evaluation.runs = []
+    evaluation.rollouts = []
+    evaluation.shadow_observations = []
+    evaluationError.value = error?.response?.data?.detail || '实验观测暂不可用。'
+  } finally {
+    loading.evaluation = false
+  }
+}
+
 async function loadTraces() {
   loading.traces = true
   try {
@@ -4558,6 +4667,7 @@ function onTabChange() {
   if (activeTab.value === 'diagnostic') loadDiagnosticCases()
   if (activeTab.value === 'uat') loadUat()
   if (activeTab.value === 'traces') loadTraces()
+  if (activeTab.value === 'evaluation') loadEvaluation()
   if (activeTab.value === 'ingestion') loadIngestionJobs()
   if (activeTab.value === 'official') {
     loadOfficialSuggestions()
@@ -5112,6 +5222,11 @@ onUnmounted(() => window.clearTimeout(reindexTimer))
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 8px;
+}
+
+.evaluation-block-title {
+  margin: 14px 0 6px;
+  font-weight: 600;
 }
 
 .netops-diagnostic-stats {

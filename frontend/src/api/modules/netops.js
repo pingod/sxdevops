@@ -1212,6 +1212,7 @@ export const signKnowledgeUatCase = (id, data) => request.post(`/netops/knowledg
 export const getKnowledgeUatHistory = (id) => request.get(`/netops/knowledge/uat/${id}/history/`)
 export const listKnowledgeRetrievalTraces = (params = {}) => request.get('/netops/knowledge/retrieval-traces/', { params })
 export const getKnowledgeRetrievalTrace = (id) => request.get(`/netops/knowledge/retrieval-traces/${id}/`)
+export const getAiExperimentObservability = (params = {}) => request.get('/netops/ai/evaluation/observability/', { params })
 export const listKnowledgeIngestionJobs = (params = {}) => request.get('/netops/knowledge/ingestion/jobs/', { params })
 export const getKnowledgeIngestionJob = (id) => request.get(`/netops/knowledge/ingestion/jobs/${encodeURIComponent(id)}/`)
 export const listKnowledgeIngestionJobErrors = (id) => request.get(`/netops/knowledge/ingestion/jobs/${encodeURIComponent(id)}/errors/`)
