@@ -53,6 +53,84 @@ def _split_device_index_ids(raw):
     return result
 
 
+def _text_list(value):
+    """只接受列表/元组，避免把字符串按字符拆开。"""
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [str(item) for item in value]
+
+
+def _positive_int(value, field, *, maximum):
+    """把查询参数收敛为正整数；缺失或越界时抛中文 ValueError。"""
+    try:
+        number = int(str(value).strip())
+    except (TypeError, ValueError):
+        raise ValueError(f'{field} 必须是 1–{maximum} 的整数') from None
+    if number < 1 or number > maximum:
+        raise ValueError(f'{field} 必须在 1–{maximum} 之间')
+    return number
+
+
+def validate_u(
+    conn,
+    *,
+    rack_ref,
+    start_u,
+    u_height,
+    position='front',
+    mount_kind='u_mount',
+    exclude_asset_id='',
+):
+    """按机架引用与 U 位范围做只读占用预检。
+
+    与 ``RackDeviceViewSet.validate`` 不同，这里不要求设备类型：调用方只需
+    给出机架、起始 U、占用高度与安装面，适合拖拽前快速判断 U 位是否可用。
+    只读取机架与占用关系，不写库，也不生成迁移批次。
+    """
+    reference = str(rack_ref or '').strip()
+    if not reference:
+        raise ValueError('必须指定机架名称、编码或 ID')
+    start = _positive_int(start_u, 'start_u', maximum=200)
+    height = _positive_int(u_height, 'u_height', maximum=100)
+    rack = rack_service.resolve_rack_reference(conn, reference)
+    if not rack:
+        raise LookupError(f'机架不存在：{reference}')
+    exclude_device_id = ''
+    asset_id = str(exclude_asset_id or '').strip()
+    if asset_id:
+        row = conn.execute(
+            'SELECT id FROM rack_devices WHERE asset_id = ?', (asset_id,),
+        ).fetchone()
+        if row:
+            exclude_device_id = str(row['id'])
+    result = rack_placement_service.validate(
+        conn,
+        rack_id=str(rack.get('id') or ''),
+        device_type_id='',
+        start_u=start,
+        position=str(position or 'front').strip() or 'front',
+        mount_kind=str(mount_kind or 'u_mount').strip() or 'u_mount',
+        height_u=height,
+        exclude_device_id=exclude_device_id,
+        check_asset=False,
+    )
+    errors = _text_list(result.get('errors'))
+    warnings = _text_list(result.get('warnings'))
+    return {
+        'valid': bool(result.get('valid')),
+        'rack_id': str(rack.get('id') or ''),
+        'rack_name': str(rack.get('name') or rack.get('rack_name') or ''),
+        'rack_code': str(rack.get('rack_code') or ''),
+        'start_u': start,
+        'u_height': height,
+        'position': str(position or 'front').strip() or 'front',
+        'mount_kind': str(mount_kind or 'u_mount').strip() or 'u_mount',
+        'reason': '; '.join(errors),
+        'errors': errors,
+        'warnings': warnings,
+    }
+
+
 def device_index(conn, rack_ids=''):
     """批量返回机架到设备身份的轻量索引，供跨柜链路映射使用。
 

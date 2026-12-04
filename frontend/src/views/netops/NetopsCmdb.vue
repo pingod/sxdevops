@@ -937,6 +937,7 @@
           <span class="netops-device-sub">拖动机柜内设备到另一机柜的 U 位即可加入迁移批次；同机柜内调整请用布局视图</span>
           <div class="netops-drawer-toolbar-spacer" />
           <el-checkbox v-model="rackHall.perspective">透视</el-checkbox>
+          <el-button size="small" @click="openRackUCheck">U 位校验</el-button>
           <el-button size="small" @click="openRackAssets">资产目录</el-button>
           <el-button size="small" @click="loadRackHall">刷新</el-button>
         </div>
@@ -1073,6 +1074,63 @@
         </el-table>
       </div>
     </el-drawer>
+
+    <el-dialog v-model="rackUCheck.visible" title="U 位占用校验" width="560px">
+      <el-form label-width="96px">
+        <el-form-item label="机架">
+          <el-select v-model="rackUCheck.form.rack_ref" filterable placeholder="选择机架" style="width: 100%">
+            <el-option
+              v-for="rack in rackHall.racks"
+              :key="rack.id"
+              :label="rack.rack_code ? `${rack.name} · ${rack.rack_code}` : rack.name"
+              :value="String(rack.id)"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="起始 U">
+          <el-input-number v-model="rackUCheck.form.start_u" :min="1" :max="200" controls-position="right" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="占用高度">
+          <el-input-number v-model="rackUCheck.form.u_height" :min="1" :max="100" controls-position="right" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="安装面">
+          <el-select v-model="rackUCheck.form.position" style="width: 100%">
+            <el-option label="前面板" value="front" />
+            <el-option label="后面板" value="rear" />
+            <el-option label="全深" value="full_depth" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="挂载方式">
+          <el-select v-model="rackUCheck.form.mount_kind" style="width: 100%">
+            <el-option label="U 位安装" value="u_mount" />
+            <el-option label="零 U 安装" value="zero_u" />
+            <el-option label="侧挂" value="side_mount" />
+            <el-option label="落地" value="floor" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <el-alert
+        v-if="rackUCheck.result"
+        :type="rackUCheck.result.valid ? 'success' : 'error'"
+        :closable="false"
+        show-icon
+        :title="rackUCheck.result.valid ? 'U 位可用' : `U 位不可用：${rackUCheck.result.reason || '存在占用冲突'}`"
+        style="margin-bottom: 12px"
+      />
+      <el-descriptions v-if="rackUCheck.result" :column="2" border size="small">
+        <el-descriptions-item label="机架">{{ rackUCheck.result.rack_name || rackUCheck.result.rack_id }}</el-descriptions-item>
+        <el-descriptions-item label="机架编码">{{ rackUCheck.result.rack_code || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="范围">U{{ rackUCheck.result.start_u }} · {{ rackUCheck.result.u_height }}U</el-descriptions-item>
+        <el-descriptions-item label="安装面">{{ rackUCheck.result.position }}</el-descriptions-item>
+      </el-descriptions>
+      <ul v-if="rackUCheck.result?.warnings?.length" class="rack-ucheck-warnings">
+        <li v-for="(item, index) in rackUCheck.result.warnings" :key="index">{{ item }}</li>
+      </ul>
+      <template #footer>
+        <el-button @click="rackUCheck.visible = false">关闭</el-button>
+        <el-button type="primary" :loading="rackUCheck.loading" @click="runRackUCheck">校验</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="rackAsset.visible" title="机架视觉资产目录" width="1080px">
       <div class="netops-drawer-toolbar">
@@ -1673,6 +1731,7 @@ import {
   updateRackDevice,
   updateVlanBusinessBinding,
   validateRackPlacement,
+  validateRackUPlacement,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
 
@@ -1885,6 +1944,13 @@ const rackHall = reactive({
   crossRackError: '',
 })
 const HALL_CROSS_RACK_MAX_ROWS = 300
+
+const rackUCheck = reactive({
+  visible: false,
+  loading: false,
+  result: null,
+  form: { rack_ref: '', start_u: 1, u_height: 1, position: 'front', mount_kind: 'u_mount' },
+})
 const hallDrag = reactive({ deviceId: '', rackId: '' })
 const hallHover = ref('')
 
@@ -2868,6 +2934,39 @@ async function loadRackHall() {
   }
 }
 
+function openRackUCheck() {
+  const firstRack = (rackHall.racks || [])[0]
+  rackUCheck.visible = true
+  rackUCheck.result = null
+  rackUCheck.form.rack_ref = firstRack ? String(firstRack.id || '') : ''
+  rackUCheck.form.start_u = 1
+  rackUCheck.form.u_height = 1
+  rackUCheck.form.position = 'front'
+  rackUCheck.form.mount_kind = 'u_mount'
+}
+
+async function runRackUCheck() {
+  if (!rackUCheck.form.rack_ref) {
+    ElMessage.warning('请选择机架')
+    return
+  }
+  rackUCheck.loading = true
+  try {
+    rackUCheck.result = await validateRackUPlacement({
+      rack: rackUCheck.form.rack_ref,
+      start_u: rackUCheck.form.start_u,
+      u_height: rackUCheck.form.u_height,
+      position: rackUCheck.form.position,
+      mount_kind: rackUCheck.form.mount_kind,
+    })
+  } catch (error) {
+    rackUCheck.result = null
+    ElMessage.error(errorMessage(error, '校验 U 位失败'))
+  } finally {
+    rackUCheck.loading = false
+  }
+}
+
 function hallRackIds() {
   return (rackHall.racks || [])
     .map((rack) => String(rack.id || '').trim())
@@ -3790,6 +3889,13 @@ onMounted(async () => {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.rack-ucheck-warnings {
+  color: var(--el-color-warning);
+  font-size: 12px;
+  margin: 8px 0 0;
+  padding-left: 18px;
 }
 
 .rack-hall {

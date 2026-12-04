@@ -1159,6 +1159,7 @@ class RackDeviceViewSet(NetopsServiceViewSet):
         'retrieve': 'netops.cmdb.view',
         'ports': 'netops.cmdb.view',
         'validate': 'netops.cmdb.view',
+        'validate_u': 'netops.cmdb.view',
         'create': 'netops.cmdb.manage',
         'update': 'netops.cmdb.manage',
         'partial_update': 'netops.cmdb.manage',
@@ -1205,6 +1206,21 @@ class RackDeviceViewSet(NetopsServiceViewSet):
                 'rack_placement_service', 'validate', conn, **payload,
             )
         return Response(result)
+
+    @action(detail=False, methods=['get'], url_path='validate-u')
+    def validate_u(self, request):
+        """按机架与 U 位范围做只读占用预检，不要求设备类型。"""
+        with engine_connection() as conn:
+            payload = _run(
+                rack_ops_service.validate_u, conn,
+                rack_ref=_query(request, 'rack') or _query(request, 'rack_id'),
+                start_u=_query(request, 'start_u'),
+                u_height=_query(request, 'u_height'),
+                position=_query(request, 'position') or 'front',
+                mount_kind=_query(request, 'mount_kind') or 'u_mount',
+                exclude_asset_id=_query(request, 'exclude_asset_id'),
+            )
+        return Response(payload)
 
     @action(detail=False, methods=['post'])
     def batch(self, request):

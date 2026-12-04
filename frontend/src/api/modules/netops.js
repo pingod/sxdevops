@@ -822,6 +822,7 @@ export const updateRackDevice = (id, data) => request.put(`/netops/cmdb-rack-dev
 export const deleteRackDevice = (id) => request.delete(`/netops/cmdb-rack-devices/${id}/`)
 export const getRackDevicePorts = (id) => request.get(`/netops/cmdb-rack-devices/${id}/ports/`)
 export const validateRackPlacement = (data) => request.post('/netops/cmdb-rack-devices/validate/', data)
+export const validateRackUPlacement = (params = {}) => request.get('/netops/cmdb-rack-devices/validate-u/', { params })
 export const batchRackDevices = (data) => request.post('/netops/cmdb-rack-devices/batch/', data)
 
 export const listOdfFrames = (params = {}) => request.get('/netops/cmdb-odf/', { params })
