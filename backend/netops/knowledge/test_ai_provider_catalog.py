@@ -12,6 +12,8 @@ os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 from netops.knowledge import provider_ops as ops
 from netops.knowledge import provider_views
 from netops.knowledge.provider_views import (
+    AiProviderDeletePreviewView,
+    AiProviderHealthView,
     AiProviderKeyHistoryView,
     AiProviderListView,
     AiProviderUpdateView,
@@ -412,9 +414,13 @@ class UpdateProviderViewTests(SimpleTestCase):
             '/api/netops/ai/providers/prov1/',
         )
 
-    def test_requires_config_manage(self):
+    def test_requires_view_to_read_and_manage_to_write(self):
         self.assertEqual(
-            AiProviderUpdateView.required_permissions, ('aiops.config.manage',),
+            AiProviderUpdateView.required_permissions, ('aiops.config.view',),
+        )
+        self.assertEqual(
+            AiProviderUpdateView.required_write_permissions,
+            ('aiops.config.manage',),
         )
 
     def test_put_commits_and_mirrors_field_names(self):
@@ -470,3 +476,162 @@ class UpdateProviderViewTests(SimpleTestCase):
             view.request = request
             with self.assertRaisesMessage(ValidationError, '没有可更新的字段'):
                 view.patch(request, 'prov1')
+
+
+class ProviderDetailTests(SimpleTestCase):
+    def test_detail_projects_without_address_or_key(self):
+        conn = _Conn([_Cursor(one=_row())])
+        payload = ops.get_provider(conn, ' prov1 ')
+        self.assertEqual(payload['id'], 'prov1')
+        self.assertEqual(payload['name'], 'OpenAI')
+        self.assertTrue(payload['has_api_key'])
+        text = str(payload)
+        for forbidden in (
+            'sk-', 'encrypted', 'api_key_masked', 'api_key_encrypted',
+            'https://', 'proxy',
+        ):
+            self.assertNotIn(forbidden, text)
+        self.assertEqual(conn.queries[0][0].count('SELECT'), 1)
+
+    def test_detail_missing_provider(self):
+        with self.assertRaisesMessage(LookupError, '提供商不存在'):
+            ops.get_provider(_Conn([_Cursor(one=None)]), 'missing')
+
+    def test_health_projects_last_error_at(self):
+        conn = _Conn([_Cursor(one=_row(
+            health_status='degraded', last_error_code='AI_RATE_LIMITED',
+            last_error_at='2026-12-04T01:00:00+00:00',
+        ))])
+        payload = ops.provider_health(conn, 'prov1')
+        self.assertEqual(payload, {
+            'provider_id': 'prov1',
+            'provider_name': 'OpenAI',
+            'health_status': 'degraded',
+            'last_health_check_at': '2026-12-04T00:00:00+00:00',
+            'last_success_at': '2026-12-04T00:00:00+00:00',
+            'last_error_code': 'AI_RATE_LIMITED',
+            'last_error_at': '2026-12-04T01:00:00+00:00',
+        })
+
+    def test_health_missing_provider(self):
+        with self.assertRaisesMessage(LookupError, '提供商不存在'):
+            ops.provider_health(_Conn([_Cursor(one=None)]), 'missing')
+
+    def test_delete_preview_lists_models_and_routes(self):
+        conn = _Conn([
+            _Cursor(one=('prov1', 'OpenAI', 1)),
+            _Cursor(many=[('m1', 'gpt-4o', 1), ('m2', 'gpt-4o-mini', 0)]),
+            _Cursor(many=[
+                ('chat', 'm1', 'm2'),
+                ('reasoning', 'other', 'm2'),
+            ]),
+        ])
+        payload = ops.delete_preview(conn, 'prov1')
+        self.assertEqual(payload['provider_id'], 'prov1')
+        self.assertEqual(payload['provider_name'], 'OpenAI')
+        self.assertTrue(payload['enabled'])
+        self.assertEqual(payload['model_count'], 2)
+        self.assertEqual(payload['models'], [
+            {'id': 'm1', 'name': 'gpt-4o', 'enabled': True},
+            {'id': 'm2', 'name': 'gpt-4o-mini', 'enabled': False},
+        ])
+        self.assertEqual(payload['route_count'], 2)
+        self.assertEqual(payload['routes'][0], {
+            'scene': 'chat', 'model_id': 'm1', 'fallback_model_id': 'm2',
+        })
+        self.assertFalse(payload['can_delete'])
+        self.assertEqual(conn.queries[2][1], ('prov1', 'prov1'))
+
+    def test_delete_preview_without_references_can_delete(self):
+        conn = _Conn([
+            _Cursor(one=('prov1', 'OpenAI', 0)),
+            _Cursor(many=[]),
+            _Cursor(many=[]),
+        ])
+        payload = ops.delete_preview(conn, 'prov1')
+        self.assertEqual(payload['model_count'], 0)
+        self.assertEqual(payload['route_count'], 0)
+        self.assertTrue(payload['can_delete'])
+        self.assertFalse(payload['enabled'])
+
+    def test_delete_preview_missing_provider(self):
+        with self.assertRaisesMessage(LookupError, '提供商不存在'):
+            ops.delete_preview(_Conn([_Cursor(one=None)]), 'missing')
+
+
+class ProviderDetailViewTests(SimpleTestCase):
+    def test_routes_reverse(self):
+        self.assertEqual(
+            reverse('netops-ai-provider-health', kwargs={'provider_id': 'prov1'}),
+            '/api/netops/ai/providers/prov1/health/',
+        )
+        self.assertEqual(
+            reverse(
+                'netops-ai-provider-delete-preview',
+                kwargs={'provider_id': 'prov1'},
+            ),
+            '/api/netops/ai/providers/prov1/delete-preview/',
+        )
+
+    def test_permissions(self):
+        self.assertEqual(
+            AiProviderHealthView.required_permissions, ('aiops.config.view',),
+        )
+        self.assertEqual(
+            AiProviderDeletePreviewView.required_permissions,
+            ('aiops.config.manage',),
+        )
+
+    def test_detail_get_uses_view_permission(self):
+        request = _request()
+        payload = {'id': 'prov1', 'name': 'OpenAI'}
+        manager = mock.MagicMock()
+        manager.__enter__.return_value = _Conn([])
+        manager.__exit__.return_value = False
+        with mock.patch.object(
+            provider_views, 'engine_connection', return_value=manager,
+        ), mock.patch.object(
+            ops, 'get_provider', return_value=payload,
+        ) as get_provider:
+            view = AiProviderUpdateView()
+            view.request = request
+            response = view.get(request, 'prov1')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, payload)
+        self.assertEqual(get_provider.call_args.args[1], 'prov1')
+
+    def test_health_and_delete_preview_return_payloads(self):
+        request = _request()
+        manager = mock.MagicMock()
+        manager.__enter__.return_value = _Conn([])
+        manager.__exit__.return_value = False
+        health = {'provider_id': 'prov1', 'health_status': 'healthy'}
+        preview = {'provider_id': 'prov1', 'can_delete': False}
+        with mock.patch.object(
+            provider_views, 'engine_connection', return_value=manager,
+        ), mock.patch.object(
+            ops, 'provider_health', return_value=health,
+        ), mock.patch.object(
+            ops, 'delete_preview', return_value=preview,
+        ):
+            view = AiProviderHealthView()
+            view.request = request
+            self.assertEqual(view.get(request, 'prov1').data, health)
+            preview_view = AiProviderDeletePreviewView()
+            preview_view.request = request
+            self.assertEqual(preview_view.get(request, 'prov1').data, preview)
+
+    def test_missing_provider_maps_to_404(self):
+        request = _request()
+        manager = mock.MagicMock()
+        manager.__enter__.return_value = _Conn([])
+        manager.__exit__.return_value = False
+        with mock.patch.object(
+            provider_views, 'engine_connection', return_value=manager,
+        ), mock.patch.object(
+            ops, 'provider_health', side_effect=LookupError('提供商不存在。'),
+        ):
+            view = AiProviderHealthView()
+            view.request = request
+            with self.assertRaisesMessage(NotFound, '提供商不存在'):
+                view.get(request, 'missing')

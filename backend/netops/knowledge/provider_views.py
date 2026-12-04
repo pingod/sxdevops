@@ -43,9 +43,35 @@ class AiProviderKeyHistoryView(NetopsAPIView):
         return Response(payload)
 
 
-class AiProviderUpdateView(NetopsAPIView):
+class AiProviderHealthView(NetopsAPIView):
+    netops_module = 'knowledge'
+    required_permissions = ('aiops.config.view',)
+
+    def get(self, request, provider_id):
+        with engine_connection() as conn:
+            payload = _call(provider_ops.provider_health, conn, provider_id)
+        return Response(payload)
+
+
+class AiProviderDeletePreviewView(NetopsAPIView):
     netops_module = 'knowledge'
     required_permissions = ('aiops.config.manage',)
+
+    def get(self, request, provider_id):
+        with engine_connection() as conn:
+            payload = _call(provider_ops.delete_preview, conn, provider_id)
+        return Response(payload)
+
+
+class AiProviderUpdateView(NetopsAPIView):
+    netops_module = 'knowledge'
+    required_permissions = ('aiops.config.view',)
+    required_write_permissions = ('aiops.config.manage',)
+
+    def get(self, request, provider_id):
+        with engine_connection() as conn:
+            payload = _call(provider_ops.get_provider, conn, provider_id)
+        return Response(payload)
 
     def _update(self, request, provider_id):
         with engine_connection() as conn:

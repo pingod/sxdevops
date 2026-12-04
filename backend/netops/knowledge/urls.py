@@ -46,6 +46,8 @@ from .model_views import (
     AiSemanticEmbeddingStatusView,
 )
 from .provider_views import (
+    AiProviderDeletePreviewView,
+    AiProviderHealthView,
     AiProviderKeyHistoryView,
     AiProviderListView,
     AiProviderUpdateView,
@@ -180,6 +182,16 @@ urlpatterns = [
         'ai/providers/<str:provider_id>/key-history/',
         AiProviderKeyHistoryView.as_view(),
         name='netops-ai-provider-key-history',
+    ),
+    path(
+        'ai/providers/<str:provider_id>/health/',
+        AiProviderHealthView.as_view(),
+        name='netops-ai-provider-health',
+    ),
+    path(
+        'ai/providers/<str:provider_id>/delete-preview/',
+        AiProviderDeletePreviewView.as_view(),
+        name='netops-ai-provider-delete-preview',
     ),
     path(
         'ai/providers/<str:provider_id>/',

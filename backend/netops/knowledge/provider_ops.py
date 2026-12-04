@@ -357,6 +357,98 @@ def key_history(conn, provider_id) -> dict:
     }
 
 
+def get_provider(conn, provider_id) -> dict:
+    """读取单个提供商的白名单投影。"""
+    key = _text(provider_id, 'provider_id', MAX_PROVIDER_ID)
+    if not key:
+        raise ValueError('provider_id 不能为空。')
+    row = conn.execute(
+        f"SELECT {', '.join(PROVIDER_COLUMNS)} FROM ai_provider WHERE id = ?",
+        (key,),
+    ).fetchone()
+    if row is None:
+        raise LookupError('提供商不存在。')
+    return _project(row)
+
+
+def provider_health(conn, provider_id) -> dict:
+    """读取提供商最近巡检状态，不返回地址或密钥。"""
+    key = _text(provider_id, 'provider_id', MAX_PROVIDER_ID)
+    if not key:
+        raise ValueError('provider_id 不能为空。')
+    row = conn.execute(
+        'SELECT id, name, health_status, last_health_check_at, last_success_at, '
+        'last_error_code, last_error_at FROM ai_provider WHERE id = ?',
+        (key,),
+    ).fetchone()
+    if row is None:
+        raise LookupError('提供商不存在。')
+    item = _row_dict(row, (
+        'id', 'name', 'health_status', 'last_health_check_at',
+        'last_success_at', 'last_error_code', 'last_error_at',
+    ))
+    return {
+        'provider_id': str(item.get('id') or key),
+        'provider_name': str(item.get('name') or ''),
+        'health_status': str(item.get('health_status') or 'unknown'),
+        'last_health_check_at': str(item.get('last_health_check_at') or ''),
+        'last_success_at': str(item.get('last_success_at') or ''),
+        'last_error_code': str(item.get('last_error_code') or ''),
+        'last_error_at': str(item.get('last_error_at') or ''),
+    }
+
+
+def delete_preview(conn, provider_id) -> dict:
+    """列出阻止提供商删除的模型与场景路由引用。"""
+    key = _text(provider_id, 'provider_id', MAX_PROVIDER_ID)
+    if not key:
+        raise ValueError('provider_id 不能为空。')
+    provider = conn.execute(
+        'SELECT id, name, enabled FROM ai_provider WHERE id = ?', (key,),
+    ).fetchone()
+    if provider is None:
+        raise LookupError('提供商不存在。')
+    info = _row_dict(provider, ('id', 'name', 'enabled'))
+    model_rows = conn.execute(
+        'SELECT id, name, enabled FROM ai_model WHERE provider_id = ? '
+        'ORDER BY priority DESC, id ASC',
+        (key,),
+    ).fetchall()
+    route_rows = conn.execute(
+        'SELECT scene, model_id, fallback_model_id FROM ai_model_route '
+        'WHERE model_id IN (SELECT id FROM ai_model WHERE provider_id = ?) '
+        'OR fallback_model_id IN (SELECT id FROM ai_model WHERE provider_id = ?) '
+        'ORDER BY scene ASC',
+        (key, key),
+    ).fetchall()
+    models = []
+    for row in model_rows or []:
+        item = _row_dict(row, ('id', 'name', 'enabled'))
+        models.append({
+            'id': str(item.get('id') or ''),
+            'name': str(item.get('name') or ''),
+            'enabled': _bool_value(item.get('enabled')),
+        })
+    routes = []
+    for row in route_rows or []:
+        item = _row_dict(row, ('scene', 'model_id', 'fallback_model_id'))
+        routes.append({
+            'scene': str(item.get('scene') or ''),
+            'model_id': str(item.get('model_id') or ''),
+            'fallback_model_id': str(item.get('fallback_model_id') or ''),
+        })
+    return {
+        'provider_id': str(info.get('id') or key),
+        'provider_name': str(info.get('name') or ''),
+        'enabled': _bool_value(info.get('enabled')),
+        'model_count': len(models),
+        'models': models,
+        'route_count': len(routes),
+        'routes': routes,
+        'can_delete': not models and not routes,
+    }
+
+
 def list_providers(conn, params) -> dict:
     """分页浏览提供商目录，不返回地址、代理或密钥。"""
     filters = normalize_filters(params)

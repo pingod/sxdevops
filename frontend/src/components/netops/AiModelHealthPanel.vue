@@ -466,17 +466,115 @@
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column v-if="canManage" label="操作" width="160" fixed="right">
+      <el-table-column label="操作" width="200" fixed="right">
         <template #default="{ row }">
-          <el-button size="small" link type="primary" @click="openProviderEdit(row)">
+          <el-button size="small" link type="primary" @click="openProviderDetail(row)">
+            详情
+          </el-button>
+          <el-button
+            v-if="canManage"
+            size="small"
+            link
+            type="primary"
+            @click="openProviderEdit(row)"
+          >
             编辑
           </el-button>
-          <el-button size="small" link type="primary" @click="openKeyHistory(row)">
+          <el-button
+            v-if="canManage"
+            size="small"
+            link
+            type="primary"
+            @click="openKeyHistory(row)"
+          >
             密钥历史
           </el-button>
         </template>
       </el-table-column>
     </el-table>
+
+    <el-dialog
+      v-model="providerDetailVisible"
+      :title="`提供商详情 · ${providerDetail.name || providerDetail.id || '-'}`"
+      width="760px"
+    >
+      <div v-loading="providerDetailLoading" class="delete-preview">
+        <div class="health-hint">
+          <el-icon><InfoFilled /></el-icon>
+          <span>只展示运行配置、最近健康与引用关系；不返回地址、代理、密钥或审批信息。</span>
+        </div>
+
+        <div class="key-history-block">运行配置</div>
+        <el-descriptions :column="2" border size="small">
+          <el-descriptions-item label="标识">{{ providerDetail.id || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="类型">{{ providerDetail.provider_type || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="状态">
+            <el-tag size="small" :type="providerDetail.enabled ? 'success' : 'info'" effect="plain">
+              {{ providerDetail.enabled ? '已启用' : '已停用' }}
+            </el-tag>
+          </el-descriptions-item>
+          <el-descriptions-item label="密钥">
+            <el-tag size="small" :type="providerDetail.has_api_key ? 'success' : 'info'" effect="plain">
+              {{ providerDetail.has_api_key ? '已配置' : '未配置' }}
+            </el-tag>
+          </el-descriptions-item>
+          <el-descriptions-item label="超时">{{ providerDetail.timeout || '-' }} 秒</el-descriptions-item>
+          <el-descriptions-item label="最大重试">{{ providerDetail.max_retries ?? '-' }}</el-descriptions-item>
+          <el-descriptions-item label="数据区域">{{ providerDetail.data_region || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="数据分级">{{ providerDetail.allowed_data_classification || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="禁止训练确认">{{ providerDetail.no_training_confirmed ? '是' : '否' }}</el-descriptions-item>
+          <el-descriptions-item label="数据保留天数">{{ providerDetail.retention_days ?? '未声明' }}</el-descriptions-item>
+          <el-descriptions-item label="标签" :span="2">
+            <template v-if="providerDetail.tags?.length">
+              <el-tag v-for="tag in providerDetail.tags" :key="tag" size="small" effect="plain" class="provider-detail-tag">
+                {{ tag }}
+              </el-tag>
+            </template>
+            <span v-else>-</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="创建时间">{{ providerDetail.created_at || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="更新时间">{{ providerDetail.updated_at || '-' }}</el-descriptions-item>
+        </el-descriptions>
+
+        <div class="key-history-block">最近健康</div>
+        <el-descriptions :column="2" border size="small">
+          <el-descriptions-item label="状态">
+            <el-tag size="small" :type="statusType(providerDetail.health_status)">
+              {{ statusLabel(providerDetail.health_status) }}
+            </el-tag>
+          </el-descriptions-item>
+          <el-descriptions-item label="最近巡检">{{ providerDetail.last_health_check_at || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="最近成功">{{ providerDetail.last_success_at || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="最近错误">{{ providerDetail.last_error_code || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="错误时间" :span="2">{{ providerDetail.last_error_at || '-' }}</el-descriptions-item>
+        </el-descriptions>
+
+        <template v-if="canManage">
+          <div class="key-history-block">引用关系</div>
+          <div class="provider-reference-summary">
+            <span>模型 {{ providerPreview.model_count }} 个 · 场景路由 {{ providerPreview.route_count }} 条</span>
+            <el-tag size="small" :type="providerPreview.can_delete ? 'success' : 'warning'" effect="plain">
+              {{ providerPreview.can_delete ? '无引用，可删除' : '存在引用，暂不可删除' }}
+            </el-tag>
+          </div>
+          <el-table :data="providerPreview.models" size="small" class="console-table" empty-text="暂无关联模型">
+            <el-table-column prop="id" label="模型标识" min-width="140" />
+            <el-table-column prop="name" label="模型名称" min-width="160" />
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">{{ row.enabled ? '已启用' : '已停用' }}</template>
+            </el-table-column>
+          </el-table>
+          <el-table :data="providerPreview.routes" size="small" class="console-table" empty-text="暂无场景路由">
+            <el-table-column prop="scene" label="场景" width="140" />
+            <el-table-column prop="model_id" label="主模型" min-width="140" />
+            <el-table-column prop="fallback_model_id" label="回退模型" min-width="140" />
+          </el-table>
+        </template>
+      </div>
+      <template #footer>
+        <el-button size="small" @click="providerDetailVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="providerEditVisible" title="编辑提供商配置" width="560px">
       <el-form label-width="130px">
@@ -900,6 +998,9 @@ import {
   getAiModelHealthSummary,
   getAiModelPreference,
   getAiModels,
+  getAiProvider,
+  getAiProviderDeletePreview,
+  getAiProviderHealth,
   getAiProviderKeyHistory,
   getAiProviders,
   getAiSemanticEmbeddingStatus,
@@ -960,6 +1061,36 @@ const providerEditForm = reactive({
   no_training_confirmed: false,
   retention_days: null,
   tags: '',
+})
+const providerDetailVisible = ref(false)
+const providerDetailLoading = ref(false)
+const providerDetail = reactive({
+  id: '',
+  name: '',
+  provider_type: '',
+  enabled: false,
+  timeout: 0,
+  max_retries: 0,
+  data_region: '',
+  allowed_data_classification: '',
+  no_training_confirmed: false,
+  retention_days: null,
+  tags: [],
+  has_api_key: false,
+  created_at: '',
+  updated_at: '',
+  health_status: 'unknown',
+  last_health_check_at: '',
+  last_success_at: '',
+  last_error_code: '',
+  last_error_at: '',
+})
+const providerPreview = reactive({
+  model_count: 0,
+  models: [],
+  route_count: 0,
+  routes: [],
+  can_delete: false,
 })
 const keyHistoryVisible = ref(false)
 const keyHistoryLoading = ref(false)
@@ -1503,6 +1634,48 @@ function keyActionLabel(value) {
   return KEY_ACTION_LABELS[value] || value || '-'
 }
 
+async function openProviderDetail(row) {
+  Object.assign(providerDetail, {
+    id: row.id,
+    name: row.name || '',
+    provider_type: row.provider_type || '',
+    enabled: Boolean(row.enabled),
+    timeout: 0,
+    max_retries: 0,
+    data_region: '',
+    allowed_data_classification: '',
+    no_training_confirmed: false,
+    retention_days: null,
+    tags: [],
+    has_api_key: false,
+    created_at: '',
+    updated_at: '',
+    health_status: row.health_status || 'unknown',
+    last_health_check_at: '',
+    last_success_at: '',
+    last_error_code: '',
+    last_error_at: '',
+  })
+  Object.assign(providerPreview, {
+    model_count: 0, models: [], route_count: 0, routes: [], can_delete: false,
+  })
+  providerDetailVisible.value = true
+  providerDetailLoading.value = true
+  try {
+    const [detail, health, preview] = await Promise.all([
+      getAiProvider(row.id),
+      getAiProviderHealth(row.id),
+      canManage.value ? getAiProviderDeletePreview(row.id) : Promise.resolve(null),
+    ])
+    Object.assign(providerDetail, detail || {}, health || {})
+    if (preview) Object.assign(providerPreview, preview)
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载提供商详情失败'))
+  } finally {
+    providerDetailLoading.value = false
+  }
+}
+
 function openProviderEdit(row) {
   providerEditId.value = row.id
   Object.assign(providerEditForm, {
@@ -1757,6 +1930,18 @@ defineExpose({ reload: load, reloadCatalog: loadCatalog, reloadEmbedding: loadEm
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  gap: 8px;
+}
+
+.provider-detail-tag {
+  margin-right: 6px;
+}
+
+.provider-reference-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
 }
 </style>
