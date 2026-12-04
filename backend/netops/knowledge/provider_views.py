@@ -30,3 +30,13 @@ class AiProviderListView(NetopsAPIView):
                 provider_ops.list_providers, conn, request.query_params,
             )
         return Response(payload)
+
+
+class AiProviderKeyHistoryView(NetopsAPIView):
+    netops_module = 'knowledge'
+    required_permissions = ('aiops.config.manage',)
+
+    def get(self, request, provider_id):
+        with engine_connection() as conn:
+            payload = _call(provider_ops.key_history, conn, provider_id)
+        return Response(payload)

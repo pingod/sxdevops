@@ -5,13 +5,16 @@ from unittest import mock
 
 from django.test import SimpleTestCase
 from django.urls import reverse
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import NotFound, ValidationError
 
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops.knowledge import provider_ops as ops
 from netops.knowledge import provider_views
-from netops.knowledge.provider_views import AiProviderListView
+from netops.knowledge.provider_views import (
+    AiProviderKeyHistoryView,
+    AiProviderListView,
+)
 
 
 class _Cursor:
@@ -199,3 +202,108 @@ class ViewTests(SimpleTestCase):
             view.request = request
             with self.assertRaisesMessage(ValidationError, '查询失败'):
                 view.get(request)
+
+
+class KeyHistoryTests(SimpleTestCase):
+    def test_returns_versions_and_audit_without_key_material(self):
+        conn = _Conn([
+            _Cursor(one=('prov1', 'OpenAI')),
+            _Cursor(many=[(
+                2, 'active', 'admin', '2026-12-04T00:00:00+00:00',
+                None, None, True,
+            )]),
+            _Cursor(many=[(
+                2, 'rotate', 'admin', 'manual_rotation',
+                '2026-12-04T00:00:00+00:00',
+            )]),
+        ])
+        payload = ops.key_history(conn, ' prov1 ')
+        self.assertEqual(payload['provider_id'], 'prov1')
+        self.assertEqual(payload['provider_name'], 'OpenAI')
+        self.assertEqual(payload['versions'], [{
+            'key_version': 2, 'status': 'active', 'created_by': 'admin',
+            'created_at': '2026-12-04T00:00:00+00:00', 'retired_at': '',
+            'invalidated_at': '', 'ciphertext_retained': True,
+        }])
+        self.assertEqual(payload['audit'], [{
+            'key_version': 2, 'action': 'rotate', 'actor': 'admin',
+            'reason_code': 'manual_rotation',
+            'created_at': '2026-12-04T00:00:00+00:00',
+        }])
+        self.assertEqual(
+            conn.queries[1][1], ('prov1', ops.MAX_KEY_VERSIONS),
+        )
+        self.assertEqual(conn.queries[2][1], ('prov1', ops.MAX_KEY_AUDIT))
+        text = str(payload)
+        for forbidden in ('sk-', 'encrypted', 'api_key', 'https://'):
+            self.assertNotIn(forbidden, text)
+
+    def test_empty_history_returns_lists(self):
+        conn = _Conn([
+            _Cursor(one=('prov1', 'OpenAI')),
+            _Cursor(many=[]),
+            _Cursor(many=[]),
+        ])
+        payload = ops.key_history(conn, 'prov1')
+        self.assertEqual(payload['versions'], [])
+        self.assertEqual(payload['audit'], [])
+
+    def test_missing_provider_is_not_found(self):
+        conn = _Conn([_Cursor(one=None)])
+        with self.assertRaisesMessage(LookupError, '提供商不存在'):
+            ops.key_history(conn, 'missing')
+        self.assertEqual(len(conn.queries), 1)
+
+    def test_empty_id_is_rejected(self):
+        conn = _Conn([])
+        with self.assertRaisesMessage(ValueError, 'provider_id 不能为空'):
+            ops.key_history(conn, '   ')
+        self.assertEqual(conn.queries, [])
+
+
+class KeyHistoryViewTests(SimpleTestCase):
+    def test_route_reverses(self):
+        self.assertEqual(
+            reverse('netops-ai-provider-key-history', kwargs={'provider_id': 'prov1'}),
+            '/api/netops/ai/providers/prov1/key-history/',
+        )
+
+    def test_requires_config_manage(self):
+        self.assertEqual(
+            AiProviderKeyHistoryView.required_permissions,
+            ('aiops.config.manage',),
+        )
+
+    def test_returns_payload(self):
+        request = _request()
+        payload = {'provider_id': 'prov1', 'provider_name': 'OpenAI',
+                   'versions': [], 'audit': []}
+        manager = mock.MagicMock()
+        manager.__enter__.return_value = _Conn([])
+        manager.__exit__.return_value = False
+        with mock.patch.object(
+            provider_views, 'engine_connection', return_value=manager,
+        ), mock.patch.object(
+            ops, 'key_history', return_value=payload,
+        ) as key_history:
+            view = AiProviderKeyHistoryView()
+            view.request = request
+            response = view.get(request, 'prov1')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, payload)
+        self.assertEqual(key_history.call_args.args[1], 'prov1')
+
+    def test_missing_provider_maps_to_404(self):
+        request = _request()
+        manager = mock.MagicMock()
+        manager.__enter__.return_value = _Conn([])
+        manager.__exit__.return_value = False
+        with mock.patch.object(
+            provider_views, 'engine_connection', return_value=manager,
+        ), mock.patch.object(
+            ops, 'key_history', side_effect=LookupError('提供商不存在。'),
+        ):
+            view = AiProviderKeyHistoryView()
+            view.request = request
+            with self.assertRaisesMessage(NotFound, '提供商不存在'):
+                view.get(request, 'missing')

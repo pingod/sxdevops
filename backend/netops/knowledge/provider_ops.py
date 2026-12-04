@@ -12,6 +12,16 @@ DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100
 MAX_SEARCH = 128
 MAX_FILTER = 64
+MAX_PROVIDER_ID = 128
+MAX_KEY_VERSIONS = 50
+MAX_KEY_AUDIT = 100
+KEY_VERSION_COLUMNS = (
+    'key_version', 'status', 'created_by', 'created_at', 'retired_at',
+    'invalidated_at', 'ciphertext_retained',
+)
+KEY_AUDIT_COLUMNS = (
+    'key_version', 'action', 'actor', 'reason_code', 'created_at',
+)
 PROVIDER_COLUMNS = (
     'id', 'name', 'provider_type', 'enabled', 'timeout', 'max_retries',
     'health_status', 'last_health_check_at', 'last_success_at',
@@ -136,6 +146,60 @@ def _count(row) -> int:
     if row is None:
         return 0
     return int(_row_dict(row, ('total',)).get('total') or 0)
+
+
+def key_history(conn, provider_id) -> dict:
+    """读取密钥版本与审计轨迹，不返回密钥明文、密文或掩码值。"""
+    key = _text(provider_id, 'provider_id', MAX_PROVIDER_ID)
+    if not key:
+        raise ValueError('provider_id 不能为空。')
+    provider = conn.execute(
+        'SELECT id, name FROM ai_provider WHERE id = ?', (key,),
+    ).fetchone()
+    if not provider:
+        raise LookupError('提供商不存在。')
+    info = _row_dict(provider, ('id', 'name'))
+    version_rows = conn.execute(
+        'SELECT key_version, status, created_by, created_at, retired_at, '
+        'invalidated_at, api_key_encrypted IS NOT NULL AS ciphertext_retained '
+        'FROM ai_provider_key_rotation WHERE provider_id = ? '
+        'ORDER BY key_version DESC LIMIT ?',
+        (key, MAX_KEY_VERSIONS),
+    ).fetchall()
+    audit_rows = conn.execute(
+        'SELECT key_version, action, actor_id, reason_code, created_at '
+        'FROM ai_provider_key_audit WHERE provider_id = ? '
+        'ORDER BY created_at DESC LIMIT ?',
+        (key, MAX_KEY_AUDIT),
+    ).fetchall()
+    versions = []
+    for row in version_rows or []:
+        item = _row_dict(row, KEY_VERSION_COLUMNS)
+        versions.append({
+            'key_version': _int_or_none(item.get('key_version')),
+            'status': str(item.get('status') or ''),
+            'created_by': str(item.get('created_by') or ''),
+            'created_at': str(item.get('created_at') or ''),
+            'retired_at': str(item.get('retired_at') or ''),
+            'invalidated_at': str(item.get('invalidated_at') or ''),
+            'ciphertext_retained': _bool_value(item.get('ciphertext_retained')),
+        })
+    audit = []
+    for row in audit_rows or []:
+        item = _row_dict(row, KEY_AUDIT_COLUMNS)
+        audit.append({
+            'key_version': _int_or_none(item.get('key_version')),
+            'action': str(item.get('action') or ''),
+            'actor': str(item.get('actor') or ''),
+            'reason_code': str(item.get('reason_code') or ''),
+            'created_at': str(item.get('created_at') or ''),
+        })
+    return {
+        'provider_id': str(info.get('id') or key),
+        'provider_name': str(info.get('name') or ''),
+        'versions': versions,
+        'audit': audit,
+    }
 
 
 def list_providers(conn, params) -> dict:

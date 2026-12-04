@@ -420,6 +420,123 @@
       />
     </div>
 
+    <div class="section-toolbar catalog-toolbar provider-toolbar">
+      <div class="toolbar-head">
+        <span class="toolbar-title">提供商</span>
+        <span class="toolbar-desc">只读展示启用、健康、数据区域与密钥配置；不返回地址或密钥内容</span>
+      </div>
+    </div>
+
+    <el-table
+      :data="providers"
+      stripe
+      size="small"
+      class="console-table"
+      empty-text="暂无提供商"
+    >
+      <el-table-column label="提供商" min-width="180">
+        <template #default="{ row }">
+          <div class="netops-device-cell">
+            <span class="netops-device-name">{{ row.name || row.id }}</span>
+            <span class="netops-device-sub">{{ row.id }} · {{ row.provider_type || '-' }}</span>
+          </div>
+        </template>
+      </el-table-column>
+      <el-table-column label="数据区域" width="100">
+        <template #default="{ row }">{{ row.data_region || '-' }}</template>
+      </el-table-column>
+      <el-table-column label="健康" width="96">
+        <template #default="{ row }">
+          <el-tag size="small" :type="statusType(row.health_status)">
+            {{ statusLabel(row.health_status) }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="密钥" width="96">
+        <template #default="{ row }">
+          <el-tag size="small" :type="row.has_api_key ? 'success' : 'info'" effect="plain">
+            {{ row.has_api_key ? '已配置' : '未配置' }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="状态" width="90">
+        <template #default="{ row }">
+          <el-tag size="small" :type="row.enabled ? 'success' : 'info'" effect="plain">
+            {{ row.enabled ? '已启用' : '已停用' }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column v-if="canManage" label="操作" width="110" fixed="right">
+        <template #default="{ row }">
+          <el-button size="small" link type="primary" @click="openKeyHistory(row)">
+            密钥历史
+          </el-button>
+        </template>
+      </el-table-column>
+    </el-table>
+
+    <el-dialog
+      v-model="keyHistoryVisible"
+      :title="`密钥历史 · ${keyHistory.provider_name || keyHistory.provider_id || '-'}`"
+      width="720px"
+    >
+      <div v-loading="keyHistoryLoading" class="delete-preview">
+        <div class="health-hint">
+          <el-icon><InfoFilled /></el-icon>
+          <span>仅展示密钥版本与操作轨迹，不返回密钥明文、密文或掩码值。</span>
+        </div>
+
+        <div class="key-history-block">密钥版本</div>
+        <el-table
+          :data="keyHistory.versions"
+          size="small"
+          class="console-table"
+          empty-text="暂无密钥版本记录"
+        >
+          <el-table-column label="版本" width="80">
+            <template #default="{ row }">{{ row.key_version ?? '-' }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="96">
+            <template #default="{ row }">
+              <el-tag size="small" :type="keyStatusType(row.status)" effect="plain">
+                {{ keyStatusLabel(row.status) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="created_by" label="创建人" width="110" />
+          <el-table-column prop="created_at" label="创建时间" min-width="160" />
+          <el-table-column prop="retired_at" label="退役时间" min-width="160" />
+          <el-table-column prop="invalidated_at" label="失效时间" min-width="160" />
+          <el-table-column label="密文保留" width="90">
+            <template #default="{ row }">
+              {{ row.ciphertext_retained ? '是' : '否' }}
+            </template>
+          </el-table-column>
+        </el-table>
+
+        <div class="key-history-block">审计轨迹</div>
+        <el-table
+          :data="keyHistory.audit"
+          size="small"
+          class="console-table"
+          empty-text="暂无审计记录"
+        >
+          <el-table-column label="版本" width="80">
+            <template #default="{ row }">{{ row.key_version ?? '-' }}</template>
+          </el-table-column>
+          <el-table-column label="动作" width="96">
+            <template #default="{ row }">{{ keyActionLabel(row.action) }}</template>
+          </el-table-column>
+          <el-table-column prop="actor" label="操作人" width="110" />
+          <el-table-column prop="reason_code" label="原因" width="130" />
+          <el-table-column prop="created_at" label="时间" min-width="160" />
+        </el-table>
+      </div>
+      <template #footer>
+        <el-button size="small" @click="keyHistoryVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="deletePreviewVisible" title="模型删除预检" width="560px">
       <div v-loading="deletePreviewLoading" class="delete-preview">
         <el-descriptions :column="2" border size="small">
@@ -728,6 +845,7 @@ import {
   getAiModelHealthSummary,
   getAiModelPreference,
   getAiModels,
+  getAiProviderKeyHistory,
   getAiProviders,
   getAiSemanticEmbeddingStatus,
   setAiModelAccess,
@@ -773,6 +891,14 @@ const catalogProvider = ref('')
 const catalogType = ref('')
 const catalogEnabled = ref(null)
 const providers = ref([])
+const keyHistoryVisible = ref(false)
+const keyHistoryLoading = ref(false)
+const keyHistory = reactive({
+  provider_id: '',
+  provider_name: '',
+  versions: [],
+  audit: [],
+})
 
 const embeddingLoading = ref(false)
 const embedding = reactive({
@@ -1284,6 +1410,48 @@ async function saveEdit() {
   }
 }
 
+const KEY_STATUS_LABELS = { active: '使用中', retired: '已退役', invalidated: '已失效' }
+
+function keyStatusLabel(value) {
+  return KEY_STATUS_LABELS[value] || value || '-'
+}
+
+function keyStatusType(value) {
+  if (value === 'active') return 'success'
+  if (value === 'invalidated') return 'danger'
+  return 'info'
+}
+
+const KEY_ACTION_LABELS = {
+  create: '创建',
+  rotate: '轮换',
+  invalidate: '失效',
+  retire: '退役',
+}
+
+function keyActionLabel(value) {
+  return KEY_ACTION_LABELS[value] || value || '-'
+}
+
+async function openKeyHistory(row) {
+  Object.assign(keyHistory, {
+    provider_id: row.id,
+    provider_name: row.name || '',
+    versions: [],
+    audit: [],
+  })
+  keyHistoryVisible.value = true
+  keyHistoryLoading.value = true
+  try {
+    const data = await getAiProviderKeyHistory(row.id)
+    Object.assign(keyHistory, data || {})
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载密钥历史失败'))
+  } finally {
+    keyHistoryLoading.value = false
+  }
+}
+
 async function loadProviders() {
   try {
     const data = await getAiProviders({ page: 1, page_size: 100 })
@@ -1429,6 +1597,15 @@ defineExpose({ reload: load, reloadCatalog: loadCatalog, reloadEmbedding: loadEm
 .edit-switch-gap {
   display: inline-block;
   width: 16px;
+}
+
+.provider-toolbar {
+  margin-top: 14px;
+}
+
+.key-history-block {
+  margin: 12px 0 6px;
+  font-weight: 600;
 }
 
 .provider-option-sub {
