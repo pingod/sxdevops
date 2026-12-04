@@ -502,6 +502,7 @@
         <el-divider content-position="left">安全事件工单</el-divider>
         <div class="workbench-toolbar-left security-filter-row">
           <el-button v-if="canManageSecurity" size="small" type="primary" @click="openSecurityIncidentCreate">新建工单</el-button>
+          <el-button size="small" :loading="securityIncidentExporting" @click="exportSecurityIncidents">导出工单</el-button>
           <el-input v-model="securityIncidentFilters.search" clearable placeholder="搜索请求 / 任务 / 类型" style="width: 220px" @keyup.enter="loadSecurityIncidents(true)" />
           <el-select v-model="securityIncidentFilters.status" clearable placeholder="状态" style="width: 130px" @change="loadSecurityIncidents(true)">
             <el-option label="待处理" value="open" />
@@ -1177,6 +1178,7 @@ import {
   checkAISecurityAttachment,
   createAISecurityIncident,
   exportAISecurityEvents,
+  exportAISecurityIncidents,
   getAISecurityAdapterAudit,
   getAISecurityEvents,
   getAISecurityIncidents,
@@ -1238,6 +1240,7 @@ const securityTestForm = reactive({
 })
 const securityIncidentCreateVisible = ref(false)
 const securityIncidentCreateLoading = ref(false)
+const securityIncidentExporting = ref(false)
 const securityIncidentTypes = [
   { value: 'policy_violation', label: '策略违规' },
   { value: 'secret_egress', label: '敏感内容外发' },
@@ -2404,6 +2407,30 @@ async function exportSecurityEvents() {
     ElMessage.error(securityError(error, '导出 AI 安全事件失败'))
   } finally {
     securityExporting.value = false
+  }
+}
+
+async function exportSecurityIncidents() {
+  if (!canViewSecurity.value) return
+  securityIncidentExporting.value = true
+  try {
+    const params = {}
+    if (securityIncidentFilters.status) params.status = securityIncidentFilters.status
+    if (securityIncidentFilters.severity) params.severity = securityIncidentFilters.severity
+    if (securityIncidentFilters.search.trim()) params.search = securityIncidentFilters.search.trim()
+    const blob = await exportAISecurityIncidents(params)
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '')
+    const url = window.URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `ai-security-incidents-${stamp}.csv`
+    link.click()
+    window.URL.revokeObjectURL(url)
+    ElMessage.success('AI 安全事件工单已导出')
+  } catch (error) {
+    ElMessage.error(securityError(error, '导出 AI 安全事件工单失败'))
+  } finally {
+    securityIncidentExporting.value = false
   }
 }
 

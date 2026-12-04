@@ -460,14 +460,37 @@ EXPORT_FIELDS = (
     'decision', 'disposition', 'provider_id', 'model_id', 'finding_categories',
     'payload_bytes', 'error_code', 'created_at',
 )
+INCIDENT_EXPORT_FIELDS = (
+    'id', 'incident_type', 'severity', 'category', 'status', 'task_id',
+    'request_id', 'created_at', 'resolved_at',
+)
 
 
-def export_events(user, params=None) -> str:
-    """按页面筛选导出当前租户最近 500 条安全事件的脱敏 CSV。"""
+def _csv_export(fields, rows, json_fields=()) -> str:
     import csv
     import io
     import json
 
+    output = io.StringIO()
+    writer = csv.DictWriter(output, fieldnames=list(fields))
+    writer.writeheader()
+    for row in rows or []:
+        item = row if isinstance(row, dict) else {}
+        record = {}
+        for field in fields:
+            value = item.get(field)
+            if field in json_fields:
+                record[field] = json.dumps(value or [], ensure_ascii=False)
+            elif value is None:
+                record[field] = ''
+            else:
+                record[field] = value
+        writer.writerow(record)
+    return output.getvalue()
+
+
+def export_events(user, params=None) -> str:
+    """按页面筛选导出当前租户最近 500 条安全事件的脱敏 CSV。"""
     filters = normalize_event_filters(params or {})
     from netops.engine.ai.security.security_service import list_security_events
 
@@ -479,25 +502,26 @@ def export_events(user, params=None) -> str:
         limit=EXPORT_LIMIT,
         offset=0,
     )
-    output = io.StringIO()
-    writer = csv.DictWriter(output, fieldnames=list(EXPORT_FIELDS))
-    writer.writeheader()
-    for row in rows:
-        item = row if isinstance(row, dict) else {}
-        record = {}
-        for field in EXPORT_FIELDS:
-            value = item.get(field)
-            if field == 'finding_categories':
-                record[field] = json.dumps(value or [], ensure_ascii=False)
-            elif value is None:
-                record[field] = ''
-            else:
-                record[field] = value
-        writer.writerow(record)
-    content = output.getvalue()
+    content = _csv_export(EXPORT_FIELDS, rows, json_fields=('finding_categories',))
     if not content.strip():
         raise ValueError('没有可导出的 AI 安全事件。')
     return content
+
+
+def export_incidents(user, params=None) -> str:
+    """按页面筛选导出当前租户最近 500 条安全事件工单的脱敏 CSV。"""
+    filters = normalize_incident_filters(params or {})
+    from netops.engine.ai.security.security_service import list_security_incidents
+
+    rows = list_security_incidents(
+        tenant_id=_tenant_id(user),
+        status=filters['status'] or None,
+        severity=filters['severity'],
+        search=filters['search'],
+        limit=EXPORT_LIMIT,
+        offset=0,
+    )
+    return _csv_export(INCIDENT_EXPORT_FIELDS, rows)
 
 
 def _incident_type(value) -> str:

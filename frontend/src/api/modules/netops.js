@@ -1358,6 +1358,7 @@ export const getAISecurityEvents = (params = {}) => request.get('/netops/ai/secu
 export const exportAISecurityEvents = (params = {}) => request.get('/netops/ai/security/events/export/', { params, responseType: 'blob' })
 export const getAISecurityIncidents = (params = {}) => request.get('/netops/ai/security/incidents/', { params })
 export const createAISecurityIncident = (data) => request.post('/netops/ai/security/incidents/', data)
+export const exportAISecurityIncidents = (params = {}) => request.get('/netops/ai/security/incidents/export/', { params, responseType: 'blob' })
 export const resolveAISecurityIncident = (id) => request.post(`/netops/ai/security/incidents/${id}/resolve/`)
 
 // ── Wave 9 变更工单 ──

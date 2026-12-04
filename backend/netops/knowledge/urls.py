@@ -42,6 +42,7 @@ from .security_views import (
     AiSecurityAttachmentCheckView,
     AiSecurityEventExportView,
     AiSecurityEventView,
+    AiSecurityIncidentExportView,
     AiSecurityIncidentResolveView,
     AiSecurityIncidentView,
     AiSecurityPolicyView,
@@ -244,6 +245,11 @@ urlpatterns = [
         name='netops-ai-security-events-export',
     ),
     path('ai/security/incidents/', AiSecurityIncidentView.as_view(), name='netops-ai-security-incidents'),
+    path(
+        'ai/security/incidents/export/',
+        AiSecurityIncidentExportView.as_view(),
+        name='netops-ai-security-incidents-export',
+    ),
     path(
         'ai/security/incidents/<str:incident_id>/resolve/',
         AiSecurityIncidentResolveView.as_view(),

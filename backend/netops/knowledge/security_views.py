@@ -133,6 +133,35 @@ class AiSecurityIncidentView(NetopsAPIView):
         return Response(payload, status=201)
 
 
+class AiSecurityIncidentExportView(NetopsAPIView):
+    netops_module = 'knowledge'
+    required_permissions = ('aiops.audit.view',)
+
+    def get(self, request):
+        content = _call(
+            security_ops.export_incidents, self.netops_user(), request.query_params,
+        )
+        row_count = max(len(content.strip().splitlines()) - 1, 0)
+        response = HttpResponse(
+            ('\ufeff' + content).encode('utf-8'),
+            content_type='text/csv; charset=utf-8',
+        )
+        response['Content-Disposition'] = 'attachment; filename="ai-security-incidents.csv"'
+        response['X-Export-Limit'] = str(security_ops.EXPORT_LIMIT)
+        response['X-Export-Rows'] = str(row_count)
+        mirror_event(
+            request,
+            action='aiops.security.incidents.export',
+            title='导出 AI 安全事件工单',
+            summary=f'共 {row_count} 条',
+            severity='info',
+            resource_type='aiops_security_incident',
+            resource_id='export',
+            metadata={'row_count': row_count},
+        )
+        return response
+
+
 class AiSecurityIncidentResolveView(NetopsAPIView):
     netops_module = 'knowledge'
     required_permissions = ('aiops.audit.manage',)
