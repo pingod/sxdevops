@@ -477,6 +477,7 @@
 
         <el-divider content-position="left">安全事件工单</el-divider>
         <div class="workbench-toolbar-left security-filter-row">
+          <el-button v-if="canManageSecurity" size="small" type="primary" @click="openSecurityIncidentCreate">新建工单</el-button>
           <el-input v-model="securityIncidentFilters.search" clearable placeholder="搜索请求 / 任务 / 类型" style="width: 220px" @keyup.enter="loadSecurityIncidents(true)" />
           <el-select v-model="securityIncidentFilters.status" clearable placeholder="状态" style="width: 130px" @change="loadSecurityIncidents(true)">
             <el-option label="待处理" value="open" />
@@ -556,6 +557,37 @@
           <template #footer>
             <el-button size="small" @click="securityTestVisible = false">关闭</el-button>
             <el-button size="small" type="primary" :loading="securityTestLoading" :disabled="!securityTestForm.content.trim()" @click="submitSecurityTest">运行检测</el-button>
+          </template>
+        </el-dialog>
+
+        <el-dialog v-model="securityIncidentCreateVisible" title="新建 AI 安全事件工单" width="560px">
+          <el-form label-width="96px" size="small">
+            <el-form-item label="事件类型">
+              <el-select v-model="securityIncidentForm.incident_type" style="width: 100%">
+                <el-option v-for="item in securityIncidentTypes" :key="item.value" :label="item.label" :value="item.value" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="严重度">
+              <el-select v-model="securityIncidentForm.severity" style="width: 100%">
+                <el-option label="低" value="low" />
+                <el-option label="中" value="medium" />
+                <el-option label="高" value="high" />
+                <el-option label="严重" value="critical" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="类别">
+              <el-input v-model="securityIncidentForm.category" maxlength="64" placeholder="默认 policy" />
+            </el-form-item>
+            <el-form-item label="任务标识">
+              <el-input v-model="securityIncidentForm.task_id" maxlength="128" placeholder="可选，关联已有任务" />
+            </el-form-item>
+            <el-form-item label="请求标识">
+              <el-input v-model="securityIncidentForm.request_id" maxlength="256" placeholder="可选，关联已有请求" />
+            </el-form-item>
+          </el-form>
+          <template #footer>
+            <el-button size="small" @click="securityIncidentCreateVisible = false">取消</el-button>
+            <el-button size="small" type="primary" :loading="securityIncidentCreateLoading" @click="submitSecurityIncident">创建工单</el-button>
           </template>
         </el-dialog>
       </template>
@@ -1090,6 +1122,7 @@ import {
   updateAIOpsSkill,
 } from '@/api/modules/aiops'
 import {
+  createAISecurityIncident,
   exportAISecurityEvents,
   getAISecurityEvents,
   getAISecurityIncidents,
@@ -1146,6 +1179,22 @@ const securityTestLoading = ref(false)
 const securityTestResult = ref(null)
 const securityTestForm = reactive({
   content: '', provider_type: 'deepseek', data_classification: '', data_region: '',
+})
+const securityIncidentCreateVisible = ref(false)
+const securityIncidentCreateLoading = ref(false)
+const securityIncidentTypes = [
+  { value: 'policy_violation', label: '策略违规' },
+  { value: 'secret_egress', label: '敏感内容外发' },
+  { value: 'adapter_bypass', label: '适配器绕过' },
+  { value: 'cross_tenant', label: '跨租户访问' },
+  { value: 'provider_compromise', label: '提供商失陷' },
+  { value: 'attachment', label: '附件风险' },
+  { value: 'prompt_injection', label: '提示词注入' },
+  { value: 'diagnostic', label: '诊断任务' },
+]
+const securityIncidentForm = reactive({
+  incident_type: 'policy_violation', severity: 'high', category: 'policy',
+  task_id: '', request_id: '',
 })
 const securityEvents = reactive({ items: [], total: 0 })
 const securityIncidents = reactive({ items: [], total: 0 })
@@ -2279,6 +2328,36 @@ async function exportSecurityEvents() {
 function openSecurityTest() {
   securityTestResult.value = null
   securityTestVisible.value = true
+}
+
+function openSecurityIncidentCreate() {
+  securityIncidentForm.incident_type = 'policy_violation'
+  securityIncidentForm.severity = 'high'
+  securityIncidentForm.category = 'policy'
+  securityIncidentForm.task_id = ''
+  securityIncidentForm.request_id = ''
+  securityIncidentCreateVisible.value = true
+}
+
+async function submitSecurityIncident() {
+  securityIncidentCreateLoading.value = true
+  try {
+    const payload = {
+      incident_type: securityIncidentForm.incident_type,
+      severity: securityIncidentForm.severity,
+      category: securityIncidentForm.category.trim() || 'policy',
+    }
+    if (securityIncidentForm.task_id.trim()) payload.task_id = securityIncidentForm.task_id.trim()
+    if (securityIncidentForm.request_id.trim()) payload.request_id = securityIncidentForm.request_id.trim()
+    await createAISecurityIncident(payload)
+    ElMessage.success('安全事件工单已创建')
+    securityIncidentCreateVisible.value = false
+    loadSecurityIncidents(true)
+  } catch (error) {
+    ElMessage.error(securityError(error, '创建 AI 安全事件工单失败'))
+  } finally {
+    securityIncidentCreateLoading.value = false
+  }
 }
 
 async function submitSecurityTest() {

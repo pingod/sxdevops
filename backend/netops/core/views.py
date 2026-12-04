@@ -192,9 +192,14 @@ class NetopsServiceViewSet(viewsets.ViewSet):
 
 
 class NetopsAPIView(APIView):
-    """非 ViewSet 场景的最小基类。"""
+    """非 ViewSet 场景的最小基类。
+
+    同一视图同时承载读写方法时，可用 ``required_write_permissions`` 覆盖
+    写方法的权限；未声明时沿用 ``required_permissions``。
+    """
 
     required_permissions = ()
+    required_write_permissions = ()
     netops_module = None
 
     def initial(self, request, *args, **kwargs):
@@ -207,10 +212,13 @@ class NetopsAPIView(APIView):
         _ensure_engine_ready()
 
     def get_permissions(self):
-        return [
-            IsAuthenticated(),
-            build_rbac_permission(*_split_codes(self.required_permissions))(),
-        ]
+        if getattr(self.request, 'method', 'GET') in SAFE_METHODS:
+            codes = _split_codes(self.required_permissions)
+        else:
+            codes = _split_codes(self.required_write_permissions) or _split_codes(
+                self.required_permissions
+            )
+        return [IsAuthenticated(), build_rbac_permission(*codes)()]
 
     def netops_user(self):
         return netops_user_dict(self.request.user)

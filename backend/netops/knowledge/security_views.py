@@ -85,12 +85,33 @@ class AiSecurityEventExportView(NetopsAPIView):
 class AiSecurityIncidentView(NetopsAPIView):
     netops_module = 'knowledge'
     required_permissions = ('aiops.audit.view',)
+    required_write_permissions = ('aiops.audit.manage',)
 
     def get(self, request):
         payload = _call(
             security_ops.list_incidents, self.netops_user(), request.query_params,
         )
         return Response(payload)
+
+    def post(self, request):
+        payload = _call(
+            security_ops.create_incident, self.netops_user(), request.data,
+        )
+        mirror_event(
+            request,
+            action='aiops.security.incident.create',
+            title=f"创建 AI 安全事件工单 {payload.get('id')}",
+            summary=str(payload.get('incident_type') or ''),
+            severity='warning',
+            resource_type='aiops_security_incident',
+            resource_id=str(payload.get('id') or ''),
+            metadata={
+                'incident_type': payload.get('incident_type'),
+                'severity': payload.get('severity'),
+                'evidence_key_count': len(payload.get('evidence_keys') or []),
+            },
+        )
+        return Response(payload, status=201)
 
 
 class AiSecurityIncidentResolveView(NetopsAPIView):

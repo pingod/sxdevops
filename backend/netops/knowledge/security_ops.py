@@ -15,6 +15,15 @@ DECISIONS = ('ALLOW', 'MINIMIZE', 'TOKENIZE', 'BLOCK')
 CLASSIFICATIONS = ('PUBLIC', 'INTERNAL', 'CONFIDENTIAL', 'SECRET')
 INCIDENT_STATUSES = ('open', 'investigating', 'resolved')
 INCIDENT_SEVERITIES = ('low', 'medium', 'high', 'critical')
+INCIDENT_TYPES = (
+    'policy_violation', 'secret_egress', 'adapter_bypass', 'cross_tenant',
+    'provider_compromise', 'attachment', 'prompt_injection', 'diagnostic',
+)
+MAX_INCIDENT_CATEGORY = 64
+MAX_INCIDENT_TASK = 128
+MAX_INCIDENT_REQUEST = 256
+MAX_INCIDENT_EVIDENCE_KEYS = 64
+MAX_INCIDENT_EVIDENCE_ITEMS = 20
 MAX_POLICY_TEXT = 64
 MAX_POLICY_ITEMS = 50
 MAX_POLICY_KEYS = 100
@@ -435,6 +444,66 @@ def export_events(user) -> str:
     if not isinstance(content, str) or not content.strip():
         raise ValueError('没有可导出的 AI 安全事件。')
     return content
+
+
+def _incident_type(value) -> str:
+    text = str(value or 'policy_violation').strip().lower()
+    if text not in INCIDENT_TYPES:
+        raise ValueError(f'incident_type 仅支持 {"/".join(INCIDENT_TYPES)}。')
+    return text
+
+
+def create_incident(user, data) -> dict:
+    """按当前租户手动登记安全事件工单；证据由引擎按白名单裁剪。"""
+    payload = data if isinstance(data, dict) else {}
+    incident_type = _incident_type(payload.get('incident_type'))
+    severity = _lower_enum(
+        payload.get('severity') or 'high', 'severity', INCIDENT_SEVERITIES,
+    )
+    category = _text(
+        payload.get('category') or 'policy', 'category', MAX_INCIDENT_CATEGORY,
+    ) or 'policy'
+    task_id = _optional_text(payload.get('task_id'), 'task_id', MAX_INCIDENT_TASK)
+    request_id = _optional_text(
+        payload.get('request_id'), 'request_id', MAX_INCIDENT_REQUEST,
+    )
+    evidence = payload.get('evidence')
+    if evidence is None:
+        evidence = {}
+    if not isinstance(evidence, dict):
+        raise ValueError('evidence 必须是对象。')
+    if len(evidence) > MAX_INCIDENT_EVIDENCE_KEYS:
+        raise ValueError(
+            f'evidence 不能超过 {MAX_INCIDENT_EVIDENCE_KEYS} 个键。'
+        )
+
+    from netops.engine.ai.security.security_service import create_security_incident
+
+    created = create_security_incident(
+        tenant_id=_tenant_id(user),
+        incident_type=incident_type,
+        severity=severity,
+        category=category,
+        task_id=task_id or None,
+        request_id=request_id or None,
+        evidence=evidence,
+    )
+    item = created if isinstance(created, dict) else {}
+    keys = item.get('evidence_keys')
+    if not isinstance(keys, (list, tuple, set, frozenset)):
+        keys = []
+    return {
+        'id': str(item.get('id') or ''),
+        'incident_type': str(item.get('incident_type') or incident_type),
+        'severity': str(item.get('severity') or severity),
+        'category': str(item.get('category') or category),
+        'status': str(item.get('status') or 'open'),
+        'evidence_keys': [
+            str(value)[:MAX_POLICY_TEXT]
+            for value in list(keys)[:MAX_INCIDENT_EVIDENCE_KEYS]
+        ],
+        'created_at': str(item.get('created_at') or ''),
+    }
 
 
 def list_events(user, params) -> dict:
