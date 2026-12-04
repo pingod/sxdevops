@@ -54,11 +54,18 @@ def _require_manage(request):
 
 class KnowledgeOverviewViewSet(NetopsServiceViewSet):
     netops_module = 'knowledge'
-    rbac_permissions = {'stats': 'netops.knowledge.view'}
+    rbac_permissions = {
+        'stats': 'netops.knowledge.view',
+        'options': 'netops.knowledge.view',
+    }
 
     @action(detail=False, methods=['get'])
     def stats(self, request):
         return Response(_run(services.get_stats))
+
+    @action(detail=False, methods=['get'])
+    def options(self, request):
+        return Response(_run(services.list_asset_options))
 
 
 class KnowledgeBaseViewSet(NetopsServiceViewSet):

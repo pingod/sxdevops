@@ -29,6 +29,9 @@ REINDEX_OPERATIONS = {'reparse', 'rechunk', 'reindex'}
 MAX_BATCH_DELETE = 100
 MAX_IMPORT_BYTES = 64 * 1024 * 1024
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+MAX_OPTION_VENDORS = 300
+MAX_OPTION_PLATFORMS = 200
+MAX_OPTION_TEXT = 128
 UPLOAD_EXTENSIONS = (
     '.md', '.markdown', '.txt', '.text', '.log', '.html', '.htm',
     '.json', '.yaml', '.yml', '.csv', '.xml', '.conf', '.cfg', '.ini',
@@ -116,6 +119,61 @@ def create_base(data, user):
 
 def get_stats():
     return _service().get_knowledge_stats(tenant_id=None)
+
+
+def _option_text(value):
+    return str(value or '').strip()[:MAX_OPTION_TEXT]
+
+
+def _option_count(value):
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def list_asset_options():
+    """资产台账中可用的厂商/平台组合，供文档与来源元数据选择。
+
+    引擎按 `physical_assets` 聚合；这里再做去空、去重与数量上限，
+    避免异常数据撑大响应。返回的标签只包含资产台账中的名称。
+    """
+    payload = _service().list_asset_vendor_platform_options()
+    payload = payload if isinstance(payload, dict) else {}
+    vendors = []
+    vendor_seen = set()
+    asset_count = 0
+    for entry in payload.get('vendors') or []:
+        if len(vendors) >= MAX_OPTION_VENDORS:
+            break
+        if not isinstance(entry, dict):
+            continue
+        vendor = _option_text(entry.get('value') or entry.get('label'))
+        if not vendor or vendor in vendor_seen:
+            continue
+        vendor_seen.add(vendor)
+        platforms = []
+        seen = set()
+        for item in entry.get('platforms') or []:
+            if len(platforms) >= MAX_OPTION_PLATFORMS:
+                break
+            if not isinstance(item, dict):
+                continue
+            platform = _option_text(item.get('value') or item.get('label'))
+            if not platform or platform in seen:
+                continue
+            seen.add(platform)
+            count = _option_count(item.get('asset_count'))
+            platforms.append(
+                {'value': platform, 'label': platform, 'asset_count': count}
+            )
+            asset_count += count
+        vendors.append({'value': vendor, 'label': vendor, 'platforms': platforms})
+    return {
+        'source': str(payload.get('source') or 'physical_assets'),
+        'asset_count': asset_count,
+        'vendors': vendors,
+    }
 
 
 def _default_base(user):

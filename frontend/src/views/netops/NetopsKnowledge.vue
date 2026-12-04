@@ -1599,10 +1599,37 @@
           </el-select>
         </el-form-item>
         <el-form-item label="厂商">
-          <el-input v-model="sourceDialog.vendor" maxlength="128" placeholder="可选，如 Huawei" />
+          <el-select
+            v-model="sourceDialog.vendor"
+            filterable
+            allow-create
+            default-first-option
+            clearable
+            :loading="knowledgeOptions.loading"
+            placeholder="可选，如 Huawei"
+            style="width: 100%"
+          >
+            <el-option v-for="vendor in vendorOptionValues" :key="vendor" :label="vendor" :value="vendor" />
+          </el-select>
         </el-form-item>
         <el-form-item label="平台编码">
-          <el-input v-model="sourceDialog.platform" maxlength="128" placeholder="可选，如 huawei_vrp" />
+          <el-select
+            v-model="sourceDialog.platform"
+            filterable
+            allow-create
+            default-first-option
+            clearable
+            :loading="knowledgeOptions.loading"
+            placeholder="可选，如 huawei_vrp"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="platform in platformOptionValues(sourceDialog.vendor)"
+              :key="platform"
+              :label="platform"
+              :value="platform"
+            />
+          </el-select>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -2383,10 +2410,37 @@
           </el-upload>
         </el-form-item>
         <el-form-item label="厂商">
-          <el-input v-model="uploadDialog.vendor" placeholder="可选，例如 Huawei" maxlength="128" />
+          <el-select
+            v-model="uploadDialog.vendor"
+            filterable
+            allow-create
+            default-first-option
+            clearable
+            :loading="knowledgeOptions.loading"
+            placeholder="可选，例如 Huawei"
+            style="width: 100%"
+          >
+            <el-option v-for="vendor in vendorOptionValues" :key="vendor" :label="vendor" :value="vendor" />
+          </el-select>
         </el-form-item>
         <el-form-item label="平台">
-          <el-input v-model="uploadDialog.platform" placeholder="可选，例如 VRP" maxlength="128" />
+          <el-select
+            v-model="uploadDialog.platform"
+            filterable
+            allow-create
+            default-first-option
+            clearable
+            :loading="knowledgeOptions.loading"
+            placeholder="可选，例如 VRP"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="platform in platformOptionValues(uploadDialog.vendor)"
+              :key="platform"
+              :label="platform"
+              :value="platform"
+            />
+          </el-select>
         </el-form-item>
         <el-form-item label="目录路径">
           <el-input v-model="uploadDialog.directoryPath" placeholder="可选，例如 官方文档/Huawei" maxlength="500" />
@@ -2476,6 +2530,7 @@ import {
   getKnowledgeDocument,
   getKnowledgeReindexJob,
   getKnowledgeStats,
+  getKnowledgeOptions,
   importKnowledgeBundle,
   uploadKnowledgeDocument,
   listKnowledgeBases,
@@ -2565,6 +2620,8 @@ const reindexJob = reactive({ id: '', status: '', operation: '', processed: 0, t
 let reindexTimer = null
 
 const stats = reactive({ total_documents: 0, total_chunks: 0, total_vendors: 0, ready_indexes: 0 })
+const knowledgeOptions = reactive({ loading: false, assetCount: 0, vendors: [] })
+const vendorOptionValues = computed(() => knowledgeOptions.vendors.map((item) => item.value))
 const filters = reactive({ search: '', vendor: '', sourceType: '', status: 'active' })
 const documents = reactive({ items: [], total: 0, page: 1, pageSize: 20 })
 const selectedDocuments = ref([])
@@ -2995,6 +3052,26 @@ async function loadStats() {
   }
 }
 
+async function loadKnowledgeOptions() {
+  knowledgeOptions.loading = true
+  try {
+    const data = await getKnowledgeOptions()
+    knowledgeOptions.vendors = Array.isArray(data?.vendors) ? data.vendors : []
+    knowledgeOptions.assetCount = Number(data?.asset_count || 0)
+  } catch (error) {
+    // 错误提示由请求层统一处理
+  } finally {
+    knowledgeOptions.loading = false
+  }
+}
+
+function platformOptionValues(vendor) {
+  const value = String(vendor || '').trim()
+  if (!value) return []
+  const matched = knowledgeOptions.vendors.find((item) => item.value === value)
+  return (matched?.platforms || []).map((item) => item.value)
+}
+
 async function loadDocuments(page = documents.page) {
   loading.documents = true
   try {
@@ -3403,6 +3480,7 @@ function openSourceDialog() {
     vendor: '',
     platform: '',
   })
+  if (!knowledgeOptions.vendors.length) loadKnowledgeOptions()
 }
 
 async function submitSource() {
@@ -4642,6 +4720,7 @@ async function removeConversation(row) {
 async function refreshAll() {
   await Promise.all([
     loadStats(),
+    loadKnowledgeOptions(),
     loadDocuments(),
     loadDirectories(),
     loadBases(),
@@ -4805,6 +4884,7 @@ function openUploadDialog() {
   })
   uploadRef.value?.clearFiles()
   if (!bases.items.length) loadBases()
+  if (!knowledgeOptions.vendors.length) loadKnowledgeOptions()
 }
 
 function onUploadFileChange(file) {

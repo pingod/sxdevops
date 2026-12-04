@@ -1132,6 +1132,7 @@ export const createStorageMigration = (data) => request.post('/netops/storage/mi
 
 // ── Wave 9 知识库 ──
 export const getKnowledgeStats = () => request.get('/netops/knowledge/stats/')
+export const getKnowledgeOptions = () => request.get('/netops/knowledge/options/')
 export const listKnowledgeBases = () => request.get('/netops/knowledge/bases/')
 export const createKnowledgeBase = (data) => request.post('/netops/knowledge/bases/', data)
 export const listKnowledgeDirectories = () => request.get('/netops/knowledge/directories/')
