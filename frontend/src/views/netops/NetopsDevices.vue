@@ -429,6 +429,32 @@
 
     <NetopsHardwareSensorsDialog v-model="hardwareVisible" :device="hardwareDevice" />
 
+    <el-dialog v-model="snmpDiscoveryVisible" title="硬件发现交接状态" width="620px">
+      <div v-loading="snmpDiscoveryLoading">
+        <el-alert
+          v-if="snmpDiscoveryResult"
+          type="info"
+          :closable="false"
+          show-icon
+          :title="snmpDiscoveryResult.reason"
+        />
+        <el-descriptions v-if="snmpDiscoveryResult" :column="2" border size="small" style="margin-top: 12px">
+          <el-descriptions-item label="设备">{{ snmpDiscoveryResult.device_id }}</el-descriptions-item>
+          <el-descriptions-item label="状态">由 LibreNMS 接管</el-descriptions-item>
+          <el-descriptions-item label="厂商">{{ snmpDiscoveryResult.identity?.vendor || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="平台">{{ snmpDiscoveryResult.identity?.platform || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="型号">{{ snmpDiscoveryResult.identity?.model || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="序列号">{{ snmpDiscoveryResult.serial_number || '-' }}</el-descriptions-item>
+        </el-descriptions>
+        <div v-if="snmpDiscoveryResult" class="netops-snmp-hint" style="margin-top: 10px">
+          本平台不直接执行 SNMP 硬件发现与轮询；指标、接口与导出模块由绑定的 LibreNMS 运行时提供，因此此页不展示这些数据。
+        </div>
+      </div>
+      <template #footer>
+        <el-button @click="snmpDiscoveryVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
     <NetopsDeviceDiagnosticDialog
       v-model="diagnosticVisible"
       :device="diagnosticDevice"
@@ -531,6 +557,7 @@
             <el-button v-if="canManage" link type="primary" size="small" @click="openOnboard(detail)">入网</el-button>
             <el-button link type="primary" size="small" @click="openDeviceDiagnostic(detail)">只读诊断</el-button>
             <el-button link type="primary" size="small" @click="openHardwareSensors(detail)">硬件传感器</el-button>
+            <el-button link type="primary" size="small" @click="openSnmpDiscovery(detail)">硬件发现</el-button>
             <el-button v-if="canViewPanorama" link type="primary" size="small" @click="openPanorama(detail)">全息视图</el-button>
           </div>
         </div>
@@ -654,6 +681,7 @@ import {
   getDeviceTags,
   importDevices,
   getDeviceImportJob,
+  getDeviceSnmpDiscovery,
   listCredentials,
   listDeviceInterfaces,
   listDeviceStackMembers,
@@ -766,6 +794,11 @@ const onboardTarget = ref({})
 
 const hardwareVisible = ref(false)
 const hardwareDevice = ref({})
+
+const snmpDiscoveryVisible = ref(false)
+const snmpDiscoveryDevice = ref({})
+const snmpDiscoveryLoading = ref(false)
+const snmpDiscoveryResult = ref(null)
 
 const diagnosticVisible = ref(false)
 const diagnosticDevice = ref({})
@@ -1309,6 +1342,21 @@ function openHardwareSensors(row) {
   if (!row?.id) return
   hardwareDevice.value = row
   hardwareVisible.value = true
+}
+
+async function openSnmpDiscovery(row) {
+  if (!row?.id) return
+  snmpDiscoveryDevice.value = row
+  snmpDiscoveryResult.value = null
+  snmpDiscoveryVisible.value = true
+  snmpDiscoveryLoading.value = true
+  try {
+    snmpDiscoveryResult.value = await getDeviceSnmpDiscovery(row.id)
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '加载硬件发现状态失败')
+  } finally {
+    snmpDiscoveryLoading.value = false
+  }
 }
 
 function openPanorama(row) {

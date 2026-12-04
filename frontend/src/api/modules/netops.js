@@ -106,6 +106,7 @@ export const listDeviceHardwareCapabilities = (id) => request.get(`/netops/devic
 export const listDeviceHardwareDiscoveryRuns = (id, params = {}) => request.get(`/netops/devices/${id}/hardware-discovery-runs/`, { params })
 export const getDeviceHardwareStatus = (id) => request.get(`/netops/devices/${id}/hardware-status/`)
 export const getDeviceHardwareDiagnostic = (id) => request.get(`/netops/devices/${id}/hardware-diagnostic/`)
+export const getDeviceSnmpDiscovery = (id) => request.get(`/netops/devices/${id}/snmp-discovery/`)
 export const listDeviceStackMembers = (id, params = {}) => request.get(`/netops/devices/${id}/stack-members/`, { params })
 export const reconcileDeviceStackMembers = (id) => request.post(`/netops/devices/${id}/stack-members/reconcile/`, {})
 export const previewStackMemberImport = (rows) => request.post('/netops/stack-members/import/preview/', { rows })

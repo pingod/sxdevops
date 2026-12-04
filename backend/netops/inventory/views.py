@@ -27,7 +27,7 @@ from . import (
     discovery_ops, hardware_diagnostic_ops, hardware_sensor_ops, hardware_status_ops,
     interface_refresh_ops,
     librenms_probe_ops, onboarding_ops, operational_data_ops,
-    parsed_command_ops, snmp_diagnostics, stack_member_ops,
+    parsed_command_ops, snmp_discovery_ops, snmp_diagnostics, stack_member_ops,
 )
 from .device_tools import (
     build_probe_result,
@@ -531,6 +531,7 @@ class DeviceViewSet(NetopsServiceViewSet):
         'tags': 'netops.device.view',
         'connectivity': 'netops.device.view',
         'snmp_diagnostics': 'netops.device.view',
+        'snmp_discovery': 'netops.device.view',
         'librenms_rule_probe': 'netops.device.view',
         'operational_data': 'netops.device.view',
         'parsed_command': 'netops.device.manage',
@@ -924,6 +925,15 @@ class DeviceViewSet(NetopsServiceViewSet):
             },
         )
         return Response(result)
+
+    @action(detail=True, methods=['get'], url_path='snmp-discovery')
+    def snmp_discovery(self, request, pk=None):
+        """只读返回硬件发现的交接状态与设备身份，不触发采集或外部请求。"""
+        try:
+            payload = snmp_discovery_ops.discover(pk)
+        except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+            raise translate_engine_exception(exc) from exc
+        return Response(payload)
 
     @action(detail=True, methods=['post'], url_path='librenms-rule-probe')
     def librenms_rule_probe(self, request, pk=None):
