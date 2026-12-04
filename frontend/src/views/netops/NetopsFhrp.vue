@@ -200,6 +200,65 @@
 
         <div class="netops-fhrp-section">
           <div class="netops-fhrp-head">
+            <span>当前状态（{{ currentData.items?.length || 0 }}）</span>
+            <el-button
+              link
+              type="primary"
+              size="small"
+              :loading="currentLoading"
+              @click="loadCurrent(activeGroup.id)"
+            >
+              刷新
+            </el-button>
+          </div>
+          <el-alert
+            v-if="currentError"
+            type="warning"
+            :closable="false"
+            show-icon
+            :title="currentError"
+            style="margin-bottom: 8px"
+          />
+          <el-table v-loading="currentLoading" :data="currentData.items || []" size="small" max-height="240">
+            <el-table-column prop="device_name" label="设备" min-width="110" show-overflow-tooltip />
+            <el-table-column prop="interface_name" label="接口" min-width="100" show-overflow-tooltip />
+            <el-table-column prop="state" label="状态" width="90" />
+            <el-table-column prop="priority" label="优先级" width="78" />
+            <el-table-column prop="virtual_ip" label="虚拟 IP" min-width="130" show-overflow-tooltip />
+            <el-table-column prop="master_address" label="Master" min-width="130" show-overflow-tooltip />
+            <el-table-column label="采集" width="90">
+              <template #default="{ row }">
+                <el-tag v-if="row.coverage_complete" type="success" size="small">完整</el-tag>
+                <el-tag v-else type="warning" size="small">{{ row.collection_status || '待采集' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="观测时间" width="170">
+              <template #default="{ row }">{{ formatTime(row.observed_at) }}</template>
+            </el-table-column>
+          </el-table>
+          <el-empty
+            v-if="!currentLoading && !(currentData.items || []).length"
+            description="暂无当前 FHRP 观测"
+            :image-size="60"
+          />
+          <el-table
+            v-if="(currentData.collection_states || []).length"
+            :data="currentData.collection_states"
+            size="small"
+            style="margin-top: 8px"
+          >
+            <el-table-column prop="device_name" label="成员采集" min-width="110" show-overflow-tooltip />
+            <el-table-column prop="latest_status" label="最近状态" width="100" />
+            <el-table-column prop="last_success_generation" label="成功代次" width="90" />
+            <el-table-column label="最近成功" width="170">
+              <template #default="{ row }">{{ formatTime(row.last_success_at) }}</template>
+            </el-table-column>
+            <el-table-column prop="last_error_code" label="错误码" min-width="120" show-overflow-tooltip />
+          </el-table>
+        </div>
+
+        <div class="netops-fhrp-section">
+          <div class="netops-fhrp-head">
             <span>成员（{{ activeGroup.members?.length || 0 }}）</span>
             <el-button v-if="canManage" link type="primary" size="small" @click="openMember">添加成员</el-button>
           </div>
@@ -349,6 +408,7 @@ import {
   deleteFhrpGroup,
   detachFhrpGroupVip,
   getFhrpGroup,
+  getFhrpGroupCurrent,
   listDeviceInterfaces,
   listDevices,
   listFhrpGroups,
@@ -385,6 +445,9 @@ const form = ref(defaultForm())
 
 const detailVisible = ref(false)
 const activeGroup = ref(null)
+const currentLoading = ref(false)
+const currentError = ref('')
+const currentData = ref({ items: [], collection_states: [] })
 const detailTitle = computed(() => {
   if (!activeGroup.value) return '冗余组详情'
   return `${protocolLabel(activeGroup.value.protocol)} · ${activeGroup.value.display_name || activeGroup.value.group_id}`
@@ -554,8 +617,23 @@ async function openDetail(row) {
   try {
     activeGroup.value = await getFhrpGroup(row.id)
     detailVisible.value = true
+    loadCurrent(row.id)
   } catch (error) {
     ElMessage.error(error?.response?.data?.detail || '冗余组详情加载失败')
+  }
+}
+
+async function loadCurrent(id) {
+  if (!id) return
+  currentLoading.value = true
+  currentError.value = ''
+  try {
+    currentData.value = await getFhrpGroupCurrent(id)
+  } catch (error) {
+    currentData.value = { items: [], collection_states: [] }
+    currentError.value = error?.response?.data?.detail || '当前 FHRP 观测加载失败'
+  } finally {
+    currentLoading.value = false
   }
 }
 

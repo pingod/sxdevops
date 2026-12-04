@@ -19,6 +19,7 @@ from . import cmdb_interface_ops
 from . import cmdb_mapping_service
 from . import cmdb_resource_ops
 from . import endpoint_history_ops
+from . import fhrp_current_ops
 from . import fhrp_ops
 from . import ipam_endpoint_action_ops
 from . import ipam_native_ops
@@ -1524,6 +1525,7 @@ class FhrpGroupViewSet(NetopsServiceViewSet):
         'attach_vip': 'netops.ipam.manage',
         'detach_vip': 'netops.ipam.manage',
         'vip_candidates': 'netops.ipam.view',
+        'current': 'netops.ipam.view',
     }
 
     def _revision_from(self, request):
@@ -1659,6 +1661,12 @@ class FhrpGroupViewSet(NetopsServiceViewSet):
         payload = _run(
             fhrp_ops.vip_candidates, pk, _query(request, 'q'),
         )
+        return Response(payload)
+
+    @action(detail=True, methods=['get'])
+    def current(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = _run(fhrp_current_ops.current_group, conn, pk)
         return Response(payload)
 
     @action(detail=True, methods=['post'], url_path='vips')

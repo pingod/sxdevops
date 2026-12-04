@@ -663,6 +663,7 @@ export const listIpamAddressSpaces = (params = {}) => request.get('/netops/ipam-
 export const createIpamAddressSpace = (data) => request.post('/netops/ipam-address-spaces/', data)
 export const listFhrpGroups = (params = {}) => request.get('/netops/ipam-fhrp-groups/', { params })
 export const getFhrpGroup = (id) => request.get(`/netops/ipam-fhrp-groups/${id}/`)
+export const getFhrpGroupCurrent = (id) => request.get(`/netops/ipam-fhrp-groups/${id}/current/`)
 export const createFhrpGroup = (data) => request.post('/netops/ipam-fhrp-groups/', data)
 export const updateFhrpGroup = (id, data) => request.put(`/netops/ipam-fhrp-groups/${id}/`, data)
 export const deleteFhrpGroup = (id, expectedRevision) => request.delete(
