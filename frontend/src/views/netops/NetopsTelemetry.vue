@@ -261,6 +261,24 @@
       </div>
     </el-drawer>
 
+    <el-dialog v-model="publishJobVisible" title="发布任务详情" width="620px">
+      <el-descriptions v-if="publishJob" :column="2" border size="small">
+        <el-descriptions-item label="任务">{{ publishJob.id || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="采集器">{{ publishJob.collector_id || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="动作">{{ publishJob.action || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="状态">
+          <el-tag size="small" :type="publishStateType(publishJob.state)">{{ publishJob.state || '-' }}</el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item label="目标版本">v{{ publishJob.desired_version ?? '-' }}</el-descriptions-item>
+        <el-descriptions-item label="尝试次数">{{ publishJob.attempt ?? '-' }}</el-descriptions-item>
+        <el-descriptions-item label="设备配置">{{ publishJob.device_config_id || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="订阅">{{ publishJob.subscription_id || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="错误码" :span="2">{{ publishJob.error_code || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="创建时间">{{ formatTime(publishJob.created_at) }}</el-descriptions-item>
+        <el-descriptions-item label="更新时间">{{ formatTime(publishJob.updated_at) }}</el-descriptions-item>
+      </el-descriptions>
+    </el-dialog>
+
     <el-dialog v-model="capacityVisible" title="采集器容量" width="520px">
       <el-descriptions v-if="capacity" :column="1" border size="small">
         <el-descriptions-item label="设备数">{{ capacity.devices ?? '-' }}</el-descriptions-item>
@@ -496,6 +514,11 @@
         </el-table-column>
         <el-table-column prop="attempt" label="尝试" width="70" />
         <el-table-column prop="error_code" label="错误码" min-width="140" />
+        <el-table-column label="操作" width="80" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click.stop="openPublishJob(row)">详情</el-button>
+          </template>
+        </el-table-column>
         <template #empty>
           <el-empty description="暂无发布任务" :image-size="70" />
         </template>
@@ -518,6 +541,7 @@ import {
   disableTelemetrySubscription,
   enableTelemetrySubscription,
   getTelemetryCollectorCapacity,
+  getTelemetryPublishJob,
   getTelemetryReceiverStatus,
   getTelemetrySubscription,
   listDevices,
@@ -551,6 +575,8 @@ const publishDrawerVisible = ref(false)
 const publishLoading = ref(false)
 const publishing = ref(false)
 const publishJobs = ref([])
+const publishJobVisible = ref(false)
+const publishJob = ref(null)
 const receiverStatus = ref({})
 
 const detailVisible = ref(false)
@@ -995,6 +1021,18 @@ function publishStateType(state) {
 function openPublishDrawer() {
   publishDrawerVisible.value = true
   loadPublishJobs()
+}
+
+async function openPublishJob(row) {
+  publishJob.value = null
+  publishJobVisible.value = true
+  try {
+    const data = await getTelemetryPublishJob(row.id)
+    publishJob.value = data || {}
+  } catch (error) {
+    ElMessage.error(errorText(error, '读取发布任务详情失败'))
+    publishJobVisible.value = false
+  }
 }
 
 async function loadPublishJobs() {

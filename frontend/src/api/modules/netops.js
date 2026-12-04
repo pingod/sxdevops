@@ -494,6 +494,7 @@ export const getTelemetrySubscription = (id) => request.get(`/netops/telemetry/$
 export const listTelemetryProfiles = () => request.get('/netops/telemetry/profiles/')
 export const listTelemetryCollectors = () => request.get('/netops/telemetry/collectors/')
 export const listTelemetryPublishJobs = (params = {}) => request.get('/netops/telemetry/publish-jobs/', { params })
+export const getTelemetryPublishJob = (id) => request.get(`/netops/telemetry/jobs/${id}/`)
 export const drainTelemetryPublishJobs = (data = {}) => request.post('/netops/telemetry/publish-jobs/drain/', data)
 export const getTelemetryReceiverStatus = () => request.get('/netops/telemetry/receiver-status/')
 export const publishTelemetryCollector = (id, data = {}) => request.post(`/netops/telemetry/collectors/${id}/publish/`, data)

@@ -72,6 +72,31 @@ def _collector_endpoint_payload(payload):
     }
 
 
+def _publish_job_payload(payload):
+    """发布任务详情只透出白名单字段，丢弃租户、幂等键与租约信息。"""
+    data = payload if isinstance(payload, dict) else {}
+
+    def _int(value):
+        try:
+            return int(value or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    return {
+        'id': str(data.get('id') or ''),
+        'collector_id': str(data.get('collector_id') or ''),
+        'device_config_id': str(data.get('device_config_id') or ''),
+        'subscription_id': str(data.get('subscription_id') or ''),
+        'action': str(data.get('action') or ''),
+        'desired_version': _int(data.get('desired_version')),
+        'state': str(data.get('state') or ''),
+        'attempt': _int(data.get('attempt')),
+        'error_code': str(data.get('error_code') or ''),
+        'created_at': data.get('created_at') or '',
+        'updated_at': data.get('updated_at') or '',
+    }
+
+
 def _page(request, default_size=20):
     try:
         page = max(1, int(request.query_params.get('page') or 1))
@@ -483,6 +508,15 @@ class TelemetryViewSet(NetopsServiceViewSet):
                 request.query_params.get('limit') or None,
             )
         return Response(payload)
+
+    @action(
+        detail=False, methods=['get'],
+        url_path=r'jobs/(?P<job_id>[^/.]+)',
+    )
+    def job_detail(self, request, job_id=None):
+        """发布任务详情：按租户与设备可见范围校验后投影白名单字段。"""
+        payload = _run(self._service().get_job, job_id, self.netops_user())
+        return Response(_publish_job_payload(payload))
 
     @action(detail=False, methods=['get'], url_path='receiver-status')
     def receiver_status(self, request):
