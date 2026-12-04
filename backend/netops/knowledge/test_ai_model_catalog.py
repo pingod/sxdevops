@@ -5,24 +5,25 @@ from unittest import mock
 
 from django.test import SimpleTestCase
 from django.urls import reverse
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import NotFound, ValidationError
 
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops.knowledge import model_catalog_ops as ops
 from netops.knowledge import model_views
-from netops.knowledge.model_views import AiModelListView
+from netops.knowledge.model_views import AiModelDeletePreviewView, AiModelListView
 
 
 class _Cursor:
-    def __init__(self, many=None):
+    def __init__(self, many=None, one=None):
         self.many = many
+        self.one = one
 
     def fetchall(self):
         return self.many or []
 
     def fetchone(self):
-        return None
+        return self.one
 
 
 class _Conn:
@@ -196,3 +197,99 @@ class ViewTests(SimpleTestCase):
             view.request = request
             with self.assertRaisesMessage(ValidationError, 'page_size 必须在 1–200'):
                 view.get(request)
+
+
+class DeletePreviewTests(SimpleTestCase):
+    def test_route_reverses(self):
+        self.assertEqual(
+            reverse('netops-ai-model-delete-preview', args=['m1']),
+            '/api/netops/ai/models/m1/delete-preview/',
+        )
+
+    def test_requires_config_manage(self):
+        self.assertEqual(
+            AiModelDeletePreviewView.required_permissions, ('aiops.config.manage',),
+        )
+
+    def test_returns_dependencies(self):
+        conn = _Conn([
+            _Cursor(one={'id': 'm1', 'name': 'GPT-4o', 'model_code': 'gpt-4o'}),
+            _Cursor(many=[
+                {'scene': 'chat', 'model_id': 'm1', 'fallback_model_id': 'm2'},
+                {'scene': 'reasoning', 'model_id': 'm3', 'fallback_model_id': 'm1'},
+            ]),
+            _Cursor(one={'total': 3}),
+        ])
+        payload = ops.delete_preview(conn, 'm1')
+        self.assertEqual(payload['model_id'], 'm1')
+        self.assertEqual(payload['model_name'], 'GPT-4o')
+        self.assertEqual(payload['route_count'], 2)
+        self.assertEqual(payload['routes'][0]['scene'], 'chat')
+        self.assertEqual(payload['message_count'], 3)
+        self.assertFalse(payload['can_delete'])
+        self.assertEqual(conn.queries[0][1], ('m1',))
+        self.assertEqual(conn.queries[1][1], ('m1', 'm1'))
+        self.assertNotIn('tenant_id', str(payload))
+
+    def test_clean_model_can_delete(self):
+        conn = _Conn([
+            _Cursor(one=('m1', 'GPT-4o', 'gpt-4o')),
+            _Cursor(many=[]),
+            _Cursor(one={'total': 0}),
+        ])
+        payload = ops.delete_preview(conn, ' m1 ')
+        self.assertTrue(payload['can_delete'])
+        self.assertEqual(payload['routes'], [])
+        self.assertEqual(payload['message_count'], 0)
+        self.assertEqual(conn.queries[0][1], ('m1',))
+
+    def test_missing_model_raises_lookup(self):
+        conn = _Conn([_Cursor(one=None)])
+        with self.assertRaisesMessage(LookupError, '模型不存在'):
+            ops.delete_preview(conn, 'missing')
+        self.assertEqual(len(conn.queries), 1)
+
+    def test_blank_id_rejected_without_query(self):
+        conn = _Conn([])
+        with self.assertRaisesMessage(ValueError, 'model_id 不能为空'):
+            ops.delete_preview(conn, '  ')
+        self.assertEqual(conn.queries, [])
+
+
+class DeletePreviewViewTests(SimpleTestCase):
+    def _manager(self):
+        manager = mock.MagicMock()
+        manager.__enter__.return_value = _Conn([])
+        manager.__exit__.return_value = False
+        return manager
+
+    def test_returns_payload(self):
+        request = _request()
+        payload = {'model_id': 'm1', 'can_delete': True}
+        with mock.patch.object(
+            AiModelDeletePreviewView, 'netops_user', return_value={},
+        ), mock.patch.object(
+            model_views, 'engine_connection', return_value=self._manager(),
+        ), mock.patch.object(
+            ops, 'delete_preview', return_value=payload,
+        ) as delete_preview:
+            view = AiModelDeletePreviewView()
+            view.request = request
+            response = view.get(request, 'm1')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, payload)
+        self.assertEqual(delete_preview.call_args.args[1], 'm1')
+
+    def test_maps_lookup_error(self):
+        request = _request()
+        with mock.patch.object(
+            AiModelDeletePreviewView, 'netops_user', return_value={},
+        ), mock.patch.object(
+            model_views, 'engine_connection', return_value=self._manager(),
+        ), mock.patch.object(
+            ops, 'delete_preview', side_effect=LookupError('模型不存在。'),
+        ):
+            view = AiModelDeletePreviewView()
+            view.request = request
+            with self.assertRaisesMessage(NotFound, '模型不存在'):
+                view.get(request, 'missing')

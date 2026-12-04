@@ -13,6 +13,7 @@ MAX_PAGE_SIZE = 200
 MAX_SEARCH = 128
 MAX_PROVIDER_ID = 128
 MAX_MODEL_TYPE = 32
+MAX_MODEL_ID = 128
 MODEL_COLUMNS = (
     'id', 'provider_id', 'name', 'model_code', 'model_type',
     'thinking_supported', 'tool_call_supported', 'json_supported',
@@ -210,4 +211,51 @@ def list_models(conn, user, params) -> dict:
         'total': len(visible),
         'page': filters['page'],
         'page_size': filters['page_size'],
+    }
+
+
+def _count(row) -> int:
+    if row is None:
+        return 0
+    values = _row_dict(row, ('total',))
+    return int(values.get('total') or 0)
+
+
+def delete_preview(conn, model_id) -> dict:
+    """只读汇总删除模型前需要了解的依赖，供页面在删除前确认。"""
+    key = _text(model_id, 'model_id', MAX_MODEL_ID)
+    if not key:
+        raise ValueError('model_id 不能为空。')
+    model = conn.execute(
+        'SELECT id, name, model_code FROM ai_model WHERE id = ?', (key,),
+    ).fetchone()
+    if not model:
+        raise LookupError('模型不存在。')
+    info = _row_dict(model, ('id', 'name', 'model_code'))
+    route_rows = conn.execute(
+        'SELECT scene, model_id, fallback_model_id FROM ai_model_route '
+        'WHERE model_id = ? OR fallback_model_id = ? ORDER BY scene',
+        (key, key),
+    ).fetchall()
+    routes = []
+    for row in route_rows or []:
+        item = _row_dict(row, ('scene', 'model_id', 'fallback_model_id'))
+        routes.append({
+            'scene': str(item.get('scene') or ''),
+            'model_id': str(item.get('model_id') or ''),
+            'fallback_model_id': str(item.get('fallback_model_id') or ''),
+        })
+    message_count = _count(conn.execute(
+        'SELECT COUNT(*) AS total FROM ai_messages '
+        'WHERE requested_model_id = ? OR actual_model_id = ?',
+        (key, key),
+    ).fetchone())
+    return {
+        'model_id': str(info.get('id') or key),
+        'model_name': str(info.get('name') or ''),
+        'model_code': str(info.get('model_code') or ''),
+        'route_count': len(routes),
+        'routes': routes,
+        'message_count': message_count,
+        'can_delete': not routes and not message_count,
     }

@@ -31,3 +31,13 @@ class AiModelListView(NetopsAPIView):
                 conn, self.netops_user(), request.query_params,
             )
         return Response(payload)
+
+
+class AiModelDeletePreviewView(NetopsAPIView):
+    netops_module = 'knowledge'
+    required_permissions = ('aiops.config.manage',)
+
+    def get(self, request, model_id):
+        with engine_connection() as conn:
+            payload = _call(model_catalog_ops.delete_preview, conn, model_id)
+        return Response(payload)

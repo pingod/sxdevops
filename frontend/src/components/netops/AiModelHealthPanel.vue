@@ -244,6 +244,19 @@
           </el-tag>
         </template>
       </el-table-column>
+      <el-table-column v-if="canManage" label="操作" width="96" fixed="right">
+        <template #default="{ row }">
+          <el-button
+            size="small"
+            link
+            type="primary"
+            :loading="deletePreviewId === row.id"
+            @click="openDeletePreview(row)"
+          >
+            删除预检
+          </el-button>
+        </template>
+      </el-table-column>
     </el-table>
 
     <div class="catalog-footer">
@@ -259,6 +272,51 @@
         @current-change="loadCatalog"
       />
     </div>
+
+    <el-dialog v-model="deletePreviewVisible" title="模型删除预检" width="560px">
+      <div v-loading="deletePreviewLoading" class="delete-preview">
+        <el-descriptions :column="2" border size="small">
+          <el-descriptions-item label="模型">
+            {{ deletePreview.model_name || deletePreview.model_id || '-' }}
+          </el-descriptions-item>
+          <el-descriptions-item label="编码">
+            {{ deletePreview.model_code || '-' }}
+          </el-descriptions-item>
+          <el-descriptions-item label="路由引用">
+            {{ deletePreview.route_count ?? 0 }}
+          </el-descriptions-item>
+          <el-descriptions-item label="历史消息">
+            {{ deletePreview.message_count ?? 0 }}
+          </el-descriptions-item>
+          <el-descriptions-item label="结论">
+            <el-tag size="small" :type="deletePreview.can_delete ? 'success' : 'warning'">
+              {{ deletePreview.can_delete ? '无依赖，可删除' : '存在依赖，建议停用' }}
+            </el-tag>
+          </el-descriptions-item>
+        </el-descriptions>
+
+        <el-table
+          v-if="deletePreview.routes?.length"
+          :data="deletePreview.routes"
+          size="small"
+          class="console-table delete-preview-routes"
+        >
+          <el-table-column prop="scene" label="场景" min-width="140" />
+          <el-table-column prop="model_id" label="主模型" min-width="140" />
+          <el-table-column label="回退模型" min-width="140">
+            <template #default="{ row }">{{ row.fallback_model_id || '-' }}</template>
+          </el-table-column>
+        </el-table>
+
+        <div class="health-hint">
+          <el-icon><InfoFilled /></el-icon>
+          <span>预检只读取依赖信息，不会删除模型；存在路由或历史消息引用时应改为停用，以保留溯源。</span>
+        </div>
+      </div>
+      <template #footer>
+        <el-button size="small" @click="deletePreviewVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -266,6 +324,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
+  getAiModelDeletePreview,
   getAiModelHealthSummary,
   getAiModels,
   runAiModelHealthCheck,
@@ -302,6 +361,19 @@ const catalogSearch = ref('')
 const catalogProvider = ref('')
 const catalogType = ref('')
 const catalogEnabled = ref(null)
+
+const deletePreviewVisible = ref(false)
+const deletePreviewLoading = ref(false)
+const deletePreviewId = ref('')
+const deletePreview = reactive({
+  model_id: '',
+  model_name: '',
+  model_code: '',
+  route_count: 0,
+  routes: [],
+  message_count: 0,
+  can_delete: true,
+})
 
 const CAPABILITY_LABELS = [
   ['thinking_supported', '推理'],
@@ -404,6 +476,30 @@ async function checkOne(row) {
 function applyCatalogFilters() {
   catalogPage.value = 1
   loadCatalog()
+}
+
+async function openDeletePreview(row) {
+  deletePreviewId.value = row.id
+  deletePreviewVisible.value = true
+  deletePreviewLoading.value = true
+  Object.assign(deletePreview, {
+    model_id: row.id,
+    model_name: row.name,
+    model_code: row.model_code,
+    route_count: 0,
+    routes: [],
+    message_count: 0,
+    can_delete: true,
+  })
+  try {
+    const data = await getAiModelDeletePreview(row.id)
+    Object.assign(deletePreview, data || {})
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载删除预检失败'))
+  } finally {
+    deletePreviewLoading.value = false
+    deletePreviewId.value = ''
+  }
 }
 
 async function loadCatalog() {
@@ -534,5 +630,15 @@ defineExpose({ reload: load, reloadCatalog: loadCatalog })
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.delete-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.delete-preview-routes {
+  margin-top: 4px;
 }
 </style>
