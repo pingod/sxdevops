@@ -67,6 +67,11 @@
             <span class="tab-label"><el-icon><Odometer /></el-icon>模型健康</span>
           </template>
         </el-tab-pane>
+        <el-tab-pane v-if="canViewRuntimeMetrics" name="metrics">
+          <template #label>
+            <span class="tab-label"><el-icon><DataLine /></el-icon>运行指标</span>
+          </template>
+        </el-tab-pane>
         <el-tab-pane v-if="canViewSecurity" name="security">
           <template #label>
             <span class="tab-label"><el-icon><Warning /></el-icon>安全网关</span>
@@ -321,6 +326,10 @@
 
       <template v-else-if="activeTab === 'health'">
         <AiModelHealthPanel :can-manage="canManageModelHealth" />
+      </template>
+
+      <template v-else-if="activeTab === 'metrics'">
+        <AiRuntimeMetricsPanel />
       </template>
 
       <template v-else-if="activeTab === 'security'">
@@ -927,6 +936,7 @@ import AiMemoryPanel from '@/components/netops/AiMemoryPanel.vue'
 import AiConfigGovernance from '@/components/netops/AiConfigGovernance.vue'
 import AiModelRoutePanel from '@/components/netops/AiModelRoutePanel.vue'
 import AiModelHealthPanel from '@/components/netops/AiModelHealthPanel.vue'
+import AiRuntimeMetricsPanel from '@/components/netops/AiRuntimeMetricsPanel.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useRouteTabState } from '@/composables/useRouteTabState'
 import {
@@ -974,7 +984,7 @@ import {
   resolveAISecurityIncident,
 } from '@/api/modules/netops'
 
-const configTabs = ['strategy', 'actions', 'skills', 'mcp', 'orchestration', 'providers', 'agents', 'memories', 'governance', 'routes', 'health', 'security']
+const configTabs = ['strategy', 'actions', 'skills', 'mcp', 'orchestration', 'providers', 'agents', 'memories', 'governance', 'routes', 'health', 'metrics', 'security']
 const { activeTab } = useRouteTabState({
   tabs: configTabs,
   defaultTab: 'strategy',
@@ -1099,6 +1109,7 @@ const canViewModelRoutes = computed(() => authStore.hasPermission('aiops.config.
 const canManageModelRoutes = computed(() => authStore.hasPermission('aiops.config.manage'))
 const canViewModelHealth = computed(() => authStore.hasPermission('aiops.config.view'))
 const canManageModelHealth = computed(() => authStore.hasPermission('aiops.config.manage'))
+const canViewRuntimeMetrics = computed(() => authStore.hasPermission('aiops.chat.view'))
 const canManageSecurity = computed(() => authStore.hasPermission('aiops.audit.manage'))
 const mcpOverview = computed(() => [
   { label: 'MCP 总数', value: mcpServers.value.length },

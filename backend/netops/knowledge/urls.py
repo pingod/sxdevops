@@ -19,6 +19,7 @@ from .agent_views import (
     AiAgentTraceView,
 )
 from .governance_views import AiConfigDraftView, AiConfigGenerateView
+from .metrics_views import AiRuntimeMetricsView
 from .model_health_views import (
     AiModelHealthCheckAllView,
     AiModelHealthCheckView,
@@ -141,6 +142,7 @@ urlpatterns = [
     path('ai/analysis/diff/', DiffAnalysisView.as_view(), name='netops-ai-analysis-diff'),
     path('ai/analysis/alarm/', AlarmAnalysisView.as_view(), name='netops-ai-analysis-alarm'),
     path('ai/usage/', AIUsageView.as_view(), name='netops-ai-usage'),
+    path('ai/metrics/', AiRuntimeMetricsView.as_view(), name='netops-ai-metrics'),
     path('ai/audit/', AIAuditView.as_view(), name='netops-ai-audit'),
     path('ai/status/', AIStatusView.as_view(), name='netops-ai-status'),
     path(
