@@ -348,6 +348,7 @@
             <span class="toolbar-desc">查看出站安全事件的策略判定与脱敏结果，并关闭安全事件工单</span>
           </div>
           <el-button size="small" :loading="securityExporting" @click="exportSecurityEvents">导出安全事件</el-button>
+          <el-button v-if="canCheckAttachment" size="small" @click="openSecurityAttachment">附件预检</el-button>
           <el-button size="small" @click="openSecurityTest">策略试运行</el-button>
           <el-button size="small" @click="loadSecurity">刷新</el-button>
         </div>
@@ -557,6 +558,34 @@
           <template #footer>
             <el-button size="small" @click="securityTestVisible = false">关闭</el-button>
             <el-button size="small" type="primary" :loading="securityTestLoading" :disabled="!securityTestForm.content.trim()" @click="submitSecurityTest">运行检测</el-button>
+          </template>
+        </el-dialog>
+
+        <el-dialog v-model="securityAttachmentVisible" title="AI 附件安全预检" width="600px">
+          <div class="security-test-hint">在把文档或终端输出放入 AI 上下文前预检；只做本地安全扫描，不写入数据库，也不调用任何模型或外部服务。</div>
+          <el-form label-width="72px" size="small">
+            <el-form-item label="格式">
+              <el-select v-model="securityAttachmentForm.format" style="width: 100%">
+                <el-option v-for="item in securityAttachmentFormats" :key="item" :label="item" :value="item" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="内容">
+              <el-input v-model="securityAttachmentForm.text" type="textarea" :rows="8" maxlength="2000000" show-word-limit placeholder="粘贴待进入 AI 上下文的文本" />
+            </el-form-item>
+          </el-form>
+          <el-alert
+            v-if="securityAttachmentResult"
+            :type="securityAttachmentResult.decision === 'BLOCK' ? 'error' : securityAttachmentResult.decision === 'MINIMIZE' ? 'warning' : 'success'"
+            :closable="false"
+            show-icon
+          >
+            <template #title>判定：{{ securityAttachmentResult.decision }} · 分级 {{ securityAttachmentResult.classification || '-' }}</template>
+            <div class="security-test-result-line">原因码：{{ (securityAttachmentResult.reason_codes || [securityAttachmentResult.reason_code]).filter(Boolean).join('、') || '无' }}</div>
+            <div class="security-test-result-line">{{ securityAttachmentResult.user_message }}</div>
+          </el-alert>
+          <template #footer>
+            <el-button size="small" @click="securityAttachmentVisible = false">关闭</el-button>
+            <el-button size="small" type="primary" :loading="securityAttachmentLoading" :disabled="!securityAttachmentForm.text.trim()" @click="submitSecurityAttachment">开始预检</el-button>
           </template>
         </el-dialog>
 
@@ -1122,6 +1151,7 @@ import {
   updateAIOpsSkill,
 } from '@/api/modules/aiops'
 import {
+  checkAISecurityAttachment,
   createAISecurityIncident,
   exportAISecurityEvents,
   getAISecurityEvents,
@@ -1196,6 +1226,13 @@ const securityIncidentForm = reactive({
   incident_type: 'policy_violation', severity: 'high', category: 'policy',
   task_id: '', request_id: '',
 })
+const securityAttachmentVisible = ref(false)
+const securityAttachmentLoading = ref(false)
+const securityAttachmentResult = ref(null)
+const securityAttachmentFormats = [
+  'txt', 'markdown', 'csv', 'json', 'yaml', 'xml', 'config', 'html',
+]
+const securityAttachmentForm = reactive({ text: '', format: 'txt' })
 const securityEvents = reactive({ items: [], total: 0 })
 const securityIncidents = reactive({ items: [], total: 0 })
 const securityLoading = reactive({ events: false, incidents: false })
@@ -1273,6 +1310,7 @@ const currentMcpToolsTitle = ref('')
 const canInvokeA2A = computed(() => authStore.hasPermission('aiops.a2a.invoke'))
 const canManageCapabilities = computed(() => authStore.hasPermission('aiops.config.manage'))
 const canViewSecurity = computed(() => authStore.hasPermission('aiops.audit.view'))
+const canCheckAttachment = computed(() => authStore.hasPermission('aiops.chat.analyze'))
 const canViewAgents = computed(() => authStore.hasPermission('aiops.chat.view'))
 const canRunAgent = computed(() => authStore.hasPermission('aiops.chat.analyze'))
 const canViewMemories = computed(() => authStore.hasPermission('aiops.chat.view'))
@@ -2322,6 +2360,27 @@ async function exportSecurityEvents() {
     ElMessage.error(securityError(error, '导出 AI 安全事件失败'))
   } finally {
     securityExporting.value = false
+  }
+}
+
+function openSecurityAttachment() {
+  securityAttachmentResult.value = null
+  securityAttachmentVisible.value = true
+}
+
+async function submitSecurityAttachment() {
+  const text = securityAttachmentForm.text
+  if (!text.trim()) return
+  securityAttachmentLoading.value = true
+  try {
+    securityAttachmentResult.value = await checkAISecurityAttachment({
+      text,
+      format: securityAttachmentForm.format,
+    })
+  } catch (error) {
+    ElMessage.error(securityError(error, '附件安全预检失败'))
+  } finally {
+    securityAttachmentLoading.value = false
   }
 }
 

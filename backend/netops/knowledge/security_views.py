@@ -55,6 +55,15 @@ class AiSecurityEventView(NetopsAPIView):
         return Response(payload)
 
 
+class AiSecurityAttachmentCheckView(NetopsAPIView):
+    netops_module = 'knowledge'
+    required_permissions = ('aiops.chat.analyze',)
+
+    def post(self, request):
+        payload = _call(security_ops.scan_attachment, request.data)
+        return Response(payload)
+
+
 class AiSecurityEventExportView(NetopsAPIView):
     netops_module = 'knowledge'
     required_permissions = ('aiops.audit.view',)

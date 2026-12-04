@@ -41,6 +41,9 @@ MAX_DRY_RUN_CATEGORIES = 20
 DRY_RUN_DEFAULT_PROVIDER = 'deepseek'
 DRY_RUN_DEFAULT_TASK = 'dry-run'
 EXPORT_LIMIT = 500
+MAX_ATTACHMENT_BYTES = 2_000_000
+MAX_ATTACHMENT_FORMAT = 32
+MAX_ATTACHMENT_REASONS = 20
 
 
 def _text(value, field: str, limit: int) -> str:
@@ -503,6 +506,77 @@ def create_incident(user, data) -> dict:
             for value in list(keys)[:MAX_INCIDENT_EVIDENCE_KEYS]
         ],
         'created_at': str(item.get('created_at') or ''),
+    }
+
+
+def scan_attachment(data) -> dict:
+    """附件进入 AI 上下文前的只读安全预检；不调用模型或外部服务。"""
+    payload = data if isinstance(data, dict) else {}
+    text = payload.get('text', '')
+    if not isinstance(text, str):
+        raise ValueError('text 必须是字符串。')
+    if len(text.encode('utf-8')) > MAX_ATTACHMENT_BYTES:
+        return {
+            'decision': 'BLOCK',
+            'reason_code': 'ATTACHMENT_TOO_LARGE',
+            'user_message': '附件超过安全大小限制。',
+        }
+    attachment_format = str(payload.get('format') or 'txt').strip().lower()
+    if not attachment_format or len(attachment_format) > MAX_ATTACHMENT_FORMAT:
+        raise ValueError(
+            f'format 必须为 1–{MAX_ATTACHMENT_FORMAT} 个字符。'
+        )
+
+    from netops.engine.services.document_parser_adapters import (
+        ParsedBlock,
+        ParsedDocument,
+    )
+    from netops.engine.services.document_security_scan import scan_document_security
+
+    document = ParsedDocument(
+        format=attachment_format,
+        text=text,
+        blocks=(ParsedBlock(text=text),),
+        metadata={},
+        parser_name='netops-attachment-preview',
+        parser_version='1',
+    )
+    try:
+        result = scan_document_security(document)
+    except Exception:  # noqa: BLE001 - 扫描失败一律阻断，不透出内部错误
+        return {
+            'decision': 'BLOCK',
+            'classification': 'SECRET',
+            'reason_codes': ['ATTACHMENT_SCAN_FAILED'],
+            'user_message': '附件未通过安全预检，已阻止进入 AI 上下文。',
+        }
+
+    reasons = []
+    raw_reasons = getattr(result, 'reason_codes', ()) or ()
+    if isinstance(raw_reasons, (list, tuple, set, frozenset)):
+        for value in raw_reasons:
+            code = str(value or '').strip()[:MAX_POLICY_TEXT]
+            if code and code not in reasons:
+                reasons.append(code)
+            if len(reasons) >= MAX_ATTACHMENT_REASONS:
+                break
+    if bool(getattr(result, 'quarantined', False)):
+        decision = 'BLOCK'
+        classification = 'SECRET'
+        user_message = '附件包含不可外发内容，已阻止进入 AI 上下文。'
+    elif reasons:
+        decision = 'MINIMIZE'
+        classification = 'INTERNAL'
+        user_message = '附件包含敏感内容，进入 AI 上下文前会被最小化处理。'
+    else:
+        decision = 'ALLOW'
+        classification = 'INTERNAL'
+        user_message = '附件已通过安全检查。'
+    return {
+        'decision': decision,
+        'classification': classification,
+        'reason_codes': reasons,
+        'user_message': user_message,
     }
 
 
