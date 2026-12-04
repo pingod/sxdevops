@@ -76,6 +76,51 @@ def _observability():
     }
 
 
+def _database_snapshot():
+    return {
+        'backend': 'postgresql',
+        'status': 'PASS',
+        'read_only': True,
+        'production_authority': 'postgresql',
+        'relation_stats': {
+            'status': 'PASS',
+            'backend': 'postgresql',
+            'read_only': True,
+            'tables': [{
+                'table': 'ai_document', 'status': 'PASS', 'live_rows': 120,
+                'dead_rows': 2, 'total_bytes': 4096, 'index_bytes': 1024,
+                'planner_estimated_rows': 118.0, 'dead_to_live_ratio': 0.0167,
+                'vacuum_signal': None, 'sql': 'DROP SCHEMA public',
+            }],
+        },
+        'cache': {
+            'status': 'PASS', 'scope': 'allowlisted_knowledge_relations',
+            'hits': 900, 'reads': 100, 'hit_rate': 0.9,
+        },
+        'slow_queries': {
+            'status': 'PASS', 'extension': 'pg_stat_statements',
+            'threshold_ms': 500.0, 'sample_size': 1, 'slow_query_count': 1,
+            'max_active_ms': 0.0, 'query_text_included': False,
+            'queries': [{
+                'query_id': '123456', 'calls': 10, 'total_exec_ms': 1200.0,
+                'mean_exec_ms': 120.0, 'rows': 5, 'shared_blks_hit': 8,
+                'shared_blks_read': 1, 'query': 'SELECT secret FROM users',
+            }],
+        },
+        'capacity': {
+            'status': 'WARN', 'scope': 'current_database',
+            'database_bytes': 1024, 'budget_bytes': 1000, 'usage_ratio': 0.85,
+            'budget_source': 'DB-024', 'synthetic_rows_inserted': False,
+            'connection_string': 'postgresql://secret',
+        },
+        'redaction': {
+            'query_text': False, 'parameters': False, 'credentials': False,
+            'tenant_ids': False, 'document_content': False,
+        },
+        'connection_string': 'postgresql://secret',
+    }
+
+
 class RouteTests(SimpleTestCase):
     def test_route_reverse(self):
         self.assertEqual(reverse('netops-ai-metrics'), '/api/netops/ai/metrics/')
@@ -96,6 +141,7 @@ class ProjectionTests(SimpleTestCase):
         })
         self.assertEqual(payload['cache'], {'hits': 0, 'misses': 0})
         self.assertEqual(payload['jobs'], {'events': {}, 'queues': {}})
+        self.assertEqual(payload['database']['status'], 'UNAVAILABLE')
         self.assertIn('generated_at', payload)
 
     def test_projection_drops_unknown_fields(self):
@@ -115,6 +161,24 @@ class ProjectionTests(SimpleTestCase):
         payload = metrics_ops.project({'requests': {'x' * 300: 1}})
         self.assertEqual(len(list(payload['requests'])[0]), metrics_ops.MAX_KEY_LENGTH)
 
+    def test_database_projection_keeps_aggregates_and_drops_text(self):
+        payload = metrics_ops._database(_database_snapshot())
+        self.assertEqual(payload['status'], 'PASS')
+        self.assertTrue(payload['read_only'])
+        self.assertEqual(payload['relation_stats']['tables'][0]['live_rows'], 120)
+        self.assertNotIn('sql', payload['relation_stats']['tables'][0])
+        self.assertEqual(payload['cache']['hit_rate'], 0.9)
+        self.assertEqual(payload['slow_queries']['queries'][0]['mean_exec_ms'], 120.0)
+        self.assertNotIn('query', payload['slow_queries']['queries'][0])
+        self.assertFalse(payload['slow_queries']['query_text_included'])
+        self.assertEqual(payload['capacity']['usage_ratio'], 0.85)
+        self.assertNotIn('connection_string', payload['capacity'])
+        self.assertNotIn('connection_string', payload)
+        self.assertEqual(
+            payload['redaction'],
+            {field: False for field in metrics_ops.DB_REDACTION_FIELDS},
+        )
+
     def test_observability_projection(self):
         payload = metrics_ops._observability(_observability())
         self.assertEqual(payload['sources']['import'], 'process_local')
@@ -133,6 +197,9 @@ class SnapshotTests(SimpleTestCase):
         ), mock.patch(
             'netops.engine.ai.services.job_observability.snapshot',
             return_value=_observability(),
+        ), mock.patch(
+            'netops.engine.ai.services.database_observability.snapshot',
+            return_value=_database_snapshot(),
         ):
             payload = metrics_ops.snapshot()
         self.assertEqual(payload['jobs']['events']['enqueued'], 3)
@@ -140,6 +207,8 @@ class SnapshotTests(SimpleTestCase):
         self.assertEqual(
             payload['jobs']['observability']['alerts'][0]['severity'], 'error',
         )
+        self.assertEqual(payload['database']['status'], 'PASS')
+        self.assertEqual(payload['database']['capacity']['status'], 'WARN')
 
 
 class ViewTests(SimpleTestCase):

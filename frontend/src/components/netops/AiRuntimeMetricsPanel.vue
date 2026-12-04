@@ -3,7 +3,7 @@
     <div class="section-toolbar">
       <div class="toolbar-head">
         <span class="toolbar-title">AI 运行时指标</span>
-        <span class="toolbar-desc">读取引擎进程内的低基数计数：请求、场景延迟、提供商错误率与成本、回退与检索质量，以及导入/重建索引队列水位；不包含提示词、请求体或凭据</span>
+        <span class="toolbar-desc">读取引擎进程内的低基数计数：请求、场景延迟、提供商错误率与成本、回退与检索质量、导入/重建索引队列水位，以及数据库只读目录统计；不包含提示词、请求体、SQL 文本或凭据</span>
       </div>
       <el-button size="small" :loading="loading" @click="load">刷新</el-button>
     </div>
@@ -99,6 +99,47 @@
       <el-table-column prop="lease_anomalies" label="租约异常" width="100" />
     </el-table>
 
+    <div class="metrics-section-title">数据库可观测性</div>
+    <div class="metrics-queue-sources">
+      <el-tag size="small" :type="dbStatusType(metrics.database?.status)">
+        {{ metrics.database?.status || 'UNAVAILABLE' }}
+      </el-tag>
+      <span class="metrics-muted">只读 · {{ metrics.database?.backend || 'postgresql' }}</span>
+    </div>
+    <div class="metrics-stats">
+      <div class="metrics-stat">
+        <span class="metrics-stat-label">缓存命中率</span>
+        <span class="metrics-stat-value">{{ formatRate(metrics.database?.cache?.hit_rate) }}</span>
+      </div>
+      <div class="metrics-stat">
+        <span class="metrics-stat-label">慢查询</span>
+        <span class="metrics-stat-value">{{ metrics.database?.slow_queries?.slow_query_count ?? 0 }} / {{ metrics.database?.slow_queries?.sample_size ?? 0 }}</span>
+      </div>
+      <div class="metrics-stat">
+        <span class="metrics-stat-label">库容量</span>
+        <span class="metrics-stat-value">{{ formatBytes(metrics.database?.capacity?.database_bytes) }} · {{ formatRate(metrics.database?.capacity?.usage_ratio) }}</span>
+      </div>
+    </div>
+    <el-table :data="dbTables" stripe size="small" class="console-table" empty-text="暂无关系统计">
+      <el-table-column prop="table" label="关系" min-width="180" />
+      <el-table-column label="状态" width="100">
+        <template #default="{ row }">
+          <el-tag size="small" :type="dbStatusType(row.status)">{{ row.status }}</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column prop="live_rows" label="活跃行" width="90" />
+      <el-table-column prop="dead_rows" label="死行" width="80" />
+      <el-table-column label="总大小" width="110">
+        <template #default="{ row }">{{ formatBytes(row.total_bytes) }}</template>
+      </el-table-column>
+      <el-table-column label="索引大小" width="110">
+        <template #default="{ row }">{{ formatBytes(row.index_bytes) }}</template>
+      </el-table-column>
+      <el-table-column label="死行比" width="90">
+        <template #default="{ row }">{{ formatRate(row.dead_to_live_ratio) }}</template>
+      </el-table-column>
+    </el-table>
+
     <template v-if="alerts.length">
       <div class="metrics-section-title">队列告警</div>
       <el-alert
@@ -133,6 +174,7 @@ const metrics = reactive({
   tools: {},
   agents: {},
   jobs: { events: {}, queues: {}, observability: { sources: {}, queues: {}, alerts: [] } },
+  database: {},
 })
 
 const requestTotal = computed(() =>
@@ -152,6 +194,23 @@ const queueRows = computed(() =>
 )
 
 const alerts = computed(() => metrics.jobs?.observability?.alerts || [])
+const dbTables = computed(() => metrics.database?.relation_stats?.tables || [])
+
+function dbStatusType(status) {
+  if (status === 'CRITICAL') return 'danger'
+  if (status === 'WARN') return 'warning'
+  if (status === 'UNAVAILABLE') return 'info'
+  return 'success'
+}
+
+function formatBytes(value) {
+  const bytes = Number(value || 0)
+  if (!bytes) return '-'
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(2)} MB`
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${bytes} B`
+}
 
 function counterItems(map) {
   return Object.entries(map || {}).map(([key, value]) => ({ key, value }))

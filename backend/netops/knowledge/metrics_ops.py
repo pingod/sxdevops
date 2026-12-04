@@ -21,6 +21,20 @@ RETRIEVAL_FIELDS = (
     'version_conflict', 'low_confidence', 'errors',
 )
 ALERT_FIELDS = ('code', 'severity', 'kind', 'value', 'threshold', 'message')
+DB_REDACTION_FIELDS = (
+    'query_text', 'parameters', 'credentials', 'tenant_ids', 'document_content',
+)
+DB_TABLE_FIELDS = (
+    'table', 'status', 'live_rows', 'dead_rows', 'total_bytes', 'index_bytes',
+    'planner_estimated_rows', 'dead_to_live_ratio', 'vacuum_signal',
+    'error_class', 'probe',
+)
+DB_QUERY_FIELDS = (
+    'query_id', 'calls', 'total_exec_ms', 'mean_exec_ms', 'rows',
+    'shared_blks_hit', 'shared_blks_read',
+)
+MAX_DB_TABLES = 20
+MAX_DB_QUERIES = 20
 
 
 def _int(value) -> int:
@@ -111,6 +125,120 @@ def _observability(raw) -> dict:
     }
 
 
+def _probe_status(raw) -> dict:
+    item = raw if isinstance(raw, dict) else {}
+    return {
+        'status': _key(item.get('status') or 'UNAVAILABLE'),
+        'error_class': _key(item.get('error_class')),
+        'probe': _key(item.get('probe')),
+    }
+
+
+def _relation_stats(raw) -> dict:
+    item = raw if isinstance(raw, dict) else {}
+    tables = []
+    rows = item.get('tables')
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        table = {}
+        for field in DB_TABLE_FIELDS:
+            value = row.get(field)
+            if field == 'planner_estimated_rows':
+                table[field] = round(_float(value), 2)
+            elif field == 'dead_to_live_ratio':
+                table[field] = _float(value)
+            elif field in {'table', 'status', 'vacuum_signal', 'error_class', 'probe'}:
+                table[field] = _key(value)
+            else:
+                table[field] = _int(value)
+        tables.append(table)
+        if len(tables) >= MAX_DB_TABLES:
+            break
+    return {
+        **_probe_status(item),
+        'backend': _key(item.get('backend')),
+        'read_only': bool(item.get('read_only')),
+        'tables': tables,
+    }
+
+
+def _cache_stats(raw) -> dict:
+    item = raw if isinstance(raw, dict) else {}
+    return {
+        **_probe_status(item),
+        'scope': _key(item.get('scope')),
+        'hits': _int(item.get('hits')),
+        'reads': _int(item.get('reads')),
+        'hit_rate': _float(item.get('hit_rate')),
+    }
+
+
+def _slow_queries(raw) -> dict:
+    item = raw if isinstance(raw, dict) else {}
+    queries = []
+    rows = item.get('queries')
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        query = {}
+        for field in DB_QUERY_FIELDS:
+            value = row.get(field)
+            if field == 'query_id':
+                query[field] = _key(value)
+            elif field.endswith('_ms'):
+                query[field] = round(_float(value), 3)
+            else:
+                query[field] = _int(value)
+        queries.append(query)
+        if len(queries) >= MAX_DB_QUERIES:
+            break
+    return {
+        **_probe_status(item),
+        'extension': _key(item.get('extension')),
+        'extension_status': _key(item.get('extension_status')),
+        'extension_error_class': _key(item.get('extension_error_class')),
+        'threshold_ms': round(_float(item.get('threshold_ms')), 3),
+        'sample_size': _int(item.get('sample_size')),
+        'slow_query_count': _int(item.get('slow_query_count')),
+        'max_active_ms': round(_float(item.get('max_active_ms')), 3),
+        'query_text_included': bool(item.get('query_text_included')),
+        'queries': queries,
+    }
+
+
+def _capacity(raw) -> dict:
+    item = raw if isinstance(raw, dict) else {}
+    return {
+        **_probe_status(item),
+        'scope': _key(item.get('scope')),
+        'database_bytes': _int(item.get('database_bytes')),
+        'budget_bytes': _int(item.get('budget_bytes')),
+        'usage_ratio': _float(item.get('usage_ratio')),
+        'budget_source': _key(item.get('budget_source')),
+        'synthetic_rows_inserted': bool(item.get('synthetic_rows_inserted')),
+    }
+
+
+def _database(raw) -> dict:
+    item = raw if isinstance(raw, dict) else {}
+    redaction = item.get('redaction')
+    redaction = redaction if isinstance(redaction, dict) else {}
+    return {
+        'backend': _key(item.get('backend') or 'postgresql'),
+        'status': _key(item.get('status') or 'UNAVAILABLE'),
+        'read_only': bool(item.get('read_only')),
+        'production_authority': _key(item.get('production_authority')),
+        'relation_stats': _relation_stats(item.get('relation_stats')),
+        'cache': _cache_stats(item.get('cache')),
+        'slow_queries': _slow_queries(item.get('slow_queries')),
+        'capacity': _capacity(item.get('capacity')),
+        'redaction': {
+            field: bool(redaction.get(field)) for field in DB_REDACTION_FIELDS
+        },
+    }
+
+
 def project(raw) -> dict:
     """把引擎快照投影为页面可直接消费的固定结构。"""
     payload = raw if isinstance(raw, dict) else {}
@@ -140,6 +268,7 @@ def project(raw) -> dict:
                 if isinstance(queues, dict) else {}
             ),
         },
+        'database': _database(payload.get('database')),
     }
 
 
@@ -148,7 +277,12 @@ def snapshot() -> dict:
     from netops.engine.ai.services import job_observability
     from netops.engine.ai.services.metrics import ai_metrics
 
+    from netops.engine.ai.services.database_observability import (
+        snapshot as database_snapshot,
+    )
+
     payload = project(ai_metrics.snapshot())
     observability = _observability(job_observability.snapshot())
     payload['jobs']['observability'] = observability
+    payload['database'] = _database(database_snapshot())
     return payload
