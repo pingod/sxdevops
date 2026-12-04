@@ -1086,3 +1086,178 @@ class DeleteModelViewTests(SimpleTestCase):
             view.request = request
             with self.assertRaisesMessage(NotFound, '模型不存在'):
                 view.delete(request, 'missing')
+
+
+class CreateModelTests(SimpleTestCase):
+    def test_creates_model_with_defaults(self):
+        conn = _Conn([
+            _Cursor(one=('openai', 1)),
+            _Cursor(one=None),
+            _Cursor(),
+            _Cursor(one=_row(id='model_new', name='New', display_name='New',
+                             model_code='new')),
+        ])
+        payload = ops.create_model(conn, {}, {
+            'provider_id': ' p1 ', 'name': ' New ', 'model_code': ' new ',
+        })
+        self.assertTrue(payload['created'])
+        self.assertEqual(payload['id'], 'model_new')
+        self.assertEqual(payload['name'], 'New')
+        self.assertEqual(payload['display_name'], 'New')
+        self.assertEqual(payload['health_status'], 'healthy')
+        insert_sql, args = conn.queries[2]
+        self.assertTrue(insert_sql.startswith('INSERT INTO ai_model ('))
+        self.assertEqual(args[ops.INSERT_COLUMNS.index('provider_id')], 'p1')
+        self.assertEqual(args[ops.INSERT_COLUMNS.index('model_type')], 'chat')
+        self.assertEqual(args[ops.INSERT_COLUMNS.index('thinking_supported')], 0)
+        self.assertEqual(args[ops.INSERT_COLUMNS.index('tool_call_supported')], 1)
+        self.assertEqual(args[ops.INSERT_COLUMNS.index('enabled')], 1)
+        self.assertEqual(args[ops.INSERT_COLUMNS.index('priority')], 10)
+        self.assertEqual(args[ops.INSERT_COLUMNS.index('display_name')], 'New')
+
+    def test_default_flag_clears_other_models(self):
+        conn = _Conn([
+            _Cursor(one=('openai', 1)),
+            _Cursor(one=None),
+            _Cursor(),
+            _Cursor(),
+            _Cursor(one=_row(id='model_new')),
+        ])
+        ops.create_model(conn, {}, {
+            'provider_id': 'p1', 'name': 'New', 'model_code': 'new',
+            'is_default': True,
+        })
+        self.assertEqual(
+            conn.queries[2],
+            ('UPDATE ai_model SET is_default = 0', ()),
+        )
+
+    def test_missing_provider_is_not_found(self):
+        conn = _Conn([_Cursor(one=None)])
+        with self.assertRaisesMessage(LookupError, '提供商不存在'):
+            ops.create_model(conn, {}, {
+                'provider_id': 'p1', 'name': 'New', 'model_code': 'new',
+            })
+        self.assertEqual(len(conn.queries), 1)
+
+    def test_disabled_provider_is_conflict(self):
+        conn = _Conn([_Cursor(one=('openai', 0))])
+        with self.assertRaisesMessage(FileExistsError, '提供商已停用'):
+            ops.create_model(conn, {}, {
+                'provider_id': 'p1', 'name': 'New', 'model_code': 'new',
+            })
+        self.assertEqual(len(conn.queries), 1)
+
+    def test_duplicate_model_code_is_conflict(self):
+        conn = _Conn([_Cursor(one=('openai', 1)), _Cursor(one=('m9',))])
+        with self.assertRaisesMessage(FileExistsError, '模型编码'):
+            ops.create_model(conn, {}, {
+                'provider_id': 'p1', 'name': 'New', 'model_code': 'new',
+            })
+        self.assertEqual(len(conn.queries), 2)
+
+    def test_required_fields_are_validated_before_query(self):
+        cases = [
+            ({'name': 'New', 'model_code': 'new'}, 'provider_id 不能为空'),
+            ({'provider_id': 'p1', 'model_code': 'new'}, 'name 不能为空'),
+            ({'provider_id': 'p1', 'name': 'New'}, 'model_code 不能为空'),
+            ({'provider_id': 'p1', 'name': 'New', 'model_code': 'new',
+              'priority': 0}, 'priority 不能小于 1'),
+            ({'provider_id': 'p1', 'name': 'New', 'model_code': 'new',
+              'model_type': 'image'}, 'model_type 仅支持'),
+        ]
+        for data, message in cases:
+            conn = _Conn([])
+            with self.assertRaisesMessage(ValueError, message):
+                ops.create_model(conn, {}, data)
+            self.assertEqual(conn.queries, [])
+
+
+class CreateModelViewTests(SimpleTestCase):
+    def _manager(self, conn):
+        manager = mock.MagicMock()
+        manager.__enter__.return_value = conn
+        manager.__exit__.return_value = False
+        return manager
+
+    def test_post_commits_and_mirrors(self):
+        request = _request()
+        request.method = 'POST'
+        request.data = {'provider_id': 'p1', 'name': 'New', 'model_code': 'new'}
+        conn = _Conn([])
+        payload = {'id': 'model_new', 'provider_id': 'p1', 'model_code': 'new',
+                   'created': True}
+        with mock.patch.object(
+            AiModelListView, 'netops_user', return_value={'username': 'alice'},
+        ), mock.patch.object(
+            model_views, 'engine_connection', return_value=self._manager(conn),
+        ), mock.patch.object(
+            ops, 'create_model', return_value=payload,
+        ) as create_model, mock.patch.object(
+            model_views, 'mirror_event',
+        ) as mirror:
+            view = AiModelListView()
+            view.request = request
+            response = view.post(request)
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data, payload)
+        self.assertTrue(conn.committed)
+        self.assertEqual(create_model.call_args.args[2], request.data)
+        mirror.assert_called_once()
+        self.assertEqual(
+            mirror.call_args.kwargs['action'], 'aiops.model.create',
+        )
+        self.assertEqual(
+            mirror.call_args.kwargs['metadata'],
+            {'provider_id': 'p1', 'model_code': 'new'},
+        )
+
+    def test_duplicate_code_maps_to_conflict(self):
+        request = _request()
+        request.method = 'POST'
+        request.data = {'provider_id': 'p1', 'name': 'New', 'model_code': 'new'}
+        with mock.patch.object(
+            AiModelListView, 'netops_user', return_value={'username': 'alice'},
+        ), mock.patch.object(
+            model_views, 'engine_connection', return_value=self._manager(_Conn([])),
+        ), mock.patch.object(
+            ops, 'create_model',
+            side_effect=FileExistsError('该提供商下已存在相同的模型编码。'),
+        ):
+            view = AiModelListView()
+            view.request = request
+            with self.assertRaises(NetopsConflict):
+                view.post(request)
+
+    def test_invalid_payload_maps_to_400(self):
+        request = _request()
+        request.method = 'POST'
+        request.data = {}
+        with mock.patch.object(
+            AiModelListView, 'netops_user', return_value={'username': 'alice'},
+        ), mock.patch.object(
+            model_views, 'engine_connection', return_value=self._manager(_Conn([])),
+        ), mock.patch.object(
+            ops, 'create_model',
+            side_effect=ValueError('provider_id 不能为空。'),
+        ):
+            view = AiModelListView()
+            view.request = request
+            with self.assertRaisesMessage(ValidationError, 'provider_id 不能为空'):
+                view.post(request)
+
+    def test_missing_provider_maps_to_404(self):
+        request = _request()
+        request.method = 'POST'
+        request.data = {'provider_id': 'p1', 'name': 'New', 'model_code': 'new'}
+        with mock.patch.object(
+            AiModelListView, 'netops_user', return_value={'username': 'alice'},
+        ), mock.patch.object(
+            model_views, 'engine_connection', return_value=self._manager(_Conn([])),
+        ), mock.patch.object(
+            ops, 'create_model', side_effect=LookupError('提供商不存在。'),
+        ):
+            view = AiModelListView()
+            view.request = request
+            with self.assertRaisesMessage(NotFound, '提供商不存在'):
+                view.post(request)

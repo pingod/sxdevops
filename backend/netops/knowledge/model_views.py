@@ -26,6 +26,7 @@ def _call(function, *args):
 class AiModelListView(NetopsAPIView):
     netops_module = 'knowledge'
     required_permissions = ('aiops.config.view',)
+    required_write_permissions = ('aiops.config.manage',)
 
     def get(self, request):
         with engine_connection() as conn:
@@ -34,6 +35,28 @@ class AiModelListView(NetopsAPIView):
                 conn, self.netops_user(), request.query_params,
             )
         return Response(payload)
+
+    def post(self, request):
+        with engine_connection() as conn:
+            payload = _call(
+                model_catalog_ops.create_model,
+                conn, self.netops_user(), request.data or {},
+            )
+            conn.commit()
+        mirror_event(
+            request,
+            action='aiops.model.create',
+            title=f"新增 AI 模型 {payload.get('id') or ''}",
+            summary=str(payload.get('model_code') or ''),
+            severity='info',
+            resource_type='aiops_model',
+            resource_id=str(payload.get('id') or ''),
+            metadata={
+                'provider_id': str(payload.get('provider_id') or ''),
+                'model_code': str(payload.get('model_code') or ''),
+            },
+        )
+        return Response(payload, status=201)
 
 
 class AiModelDeletePreviewView(NetopsAPIView):

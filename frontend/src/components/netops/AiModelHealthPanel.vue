@@ -247,6 +247,14 @@
         </el-select>
         <el-button size="small" :loading="catalogLoading" @click="loadCatalog">查询</el-button>
         <el-button
+          v-if="canManage"
+          size="small"
+          type="primary"
+          @click="openCreate"
+        >
+          新增模型
+        </el-button>
+        <el-button
           v-if="preference.model_id && canSetDefault"
           size="small"
           :loading="clearingPreference"
@@ -453,10 +461,19 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="editVisible" title="编辑模型" width="640px">
+    <el-dialog
+      v-model="editVisible"
+      :title="editModelId ? '编辑模型' : '新增模型'"
+      width="640px"
+    >
       <div v-loading="editSaving" class="delete-preview">
         <el-form label-width="110px" size="small">
           <el-row :gutter="12">
+            <el-col v-if="!editModelId" :span="12">
+              <el-form-item label="提供商标识">
+                <el-input v-model="editForm.provider_id" maxlength="128" placeholder="ai_provider.id" />
+              </el-form-item>
+            </el-col>
             <el-col :span="12">
               <el-form-item label="名称">
                 <el-input v-model="editForm.name" maxlength="128" />
@@ -675,6 +692,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   clearAiModelPreference,
+  createAiModel,
   deleteAiModel,
   deleteAiModelAccess,
   exportAiModels,
@@ -796,6 +814,7 @@ const editVisible = ref(false)
 const editSaving = ref(false)
 const editModelId = ref('')
 const editForm = reactive({
+  provider_id: '',
   name: '',
   display_name: '',
   model_code: '',
@@ -1129,9 +1148,39 @@ async function confirmDeleteModel() {
   }
 }
 
+function resetEditForm(overrides = {}) {
+  Object.assign(editForm, {
+    provider_id: '',
+    name: '',
+    display_name: '',
+    model_code: '',
+    model_type: 'chat',
+    context_length: 131072,
+    max_output_tokens: 16384,
+    default_max_tokens: 4096,
+    default_temperature: 0.7,
+    priority: 10,
+    cost_input_per_1k: 0,
+    cost_output_per_1k: 0,
+    enabled: true,
+    is_default: false,
+    thinking_supported: false,
+    tool_call_supported: true,
+    json_supported: true,
+    stream_supported: true,
+    ...overrides,
+  })
+}
+
+function openCreate() {
+  editModelId.value = ''
+  resetEditForm()
+  editVisible.value = true
+}
+
 function openEdit(row) {
   editModelId.value = row.id
-  Object.assign(editForm, {
+  resetEditForm({
     name: row.name || '',
     display_name: row.display_name || '',
     model_code: row.model_code || '',
@@ -1154,6 +1203,11 @@ function openEdit(row) {
 }
 
 async function saveEdit() {
+  const creating = !editModelId.value
+  if (creating && !editForm.provider_id.trim()) {
+    ElMessage.warning('提供商标识不能为空')
+    return
+  }
   if (!editForm.name.trim()) {
     ElMessage.warning('名称不能为空')
     return
@@ -1162,33 +1216,40 @@ async function saveEdit() {
     ElMessage.warning('模型编码不能为空')
     return
   }
+  const body = {
+    name: editForm.name.trim(),
+    display_name: editForm.display_name.trim(),
+    model_code: editForm.model_code.trim(),
+    model_type: editForm.model_type,
+    context_length: editForm.context_length,
+    max_output_tokens: editForm.max_output_tokens,
+    default_max_tokens: editForm.default_max_tokens,
+    default_temperature: editForm.default_temperature,
+    priority: editForm.priority,
+    cost_input_per_1k: editForm.cost_input_per_1k,
+    cost_output_per_1k: editForm.cost_output_per_1k,
+    enabled: editForm.enabled,
+    is_default: editForm.is_default,
+    thinking_supported: editForm.thinking_supported,
+    tool_call_supported: editForm.tool_call_supported,
+    json_supported: editForm.json_supported,
+    stream_supported: editForm.stream_supported,
+  }
   editSaving.value = true
   try {
-    await updateAiModel(editModelId.value, {
-      name: editForm.name.trim(),
-      display_name: editForm.display_name.trim(),
-      model_code: editForm.model_code.trim(),
-      model_type: editForm.model_type,
-      context_length: editForm.context_length,
-      max_output_tokens: editForm.max_output_tokens,
-      default_max_tokens: editForm.default_max_tokens,
-      default_temperature: editForm.default_temperature,
-      priority: editForm.priority,
-      cost_input_per_1k: editForm.cost_input_per_1k,
-      cost_output_per_1k: editForm.cost_output_per_1k,
-      enabled: editForm.enabled,
-      is_default: editForm.is_default,
-      thinking_supported: editForm.thinking_supported,
-      tool_call_supported: editForm.tool_call_supported,
-      json_supported: editForm.json_supported,
-      stream_supported: editForm.stream_supported,
-    })
-    ElMessage.success('模型已更新')
+    if (creating) {
+      await createAiModel({ provider_id: editForm.provider_id.trim(), ...body })
+      ElMessage.success('模型已创建')
+      catalogPage.value = 1
+    } else {
+      await updateAiModel(editModelId.value, body)
+      ElMessage.success('模型已更新')
+    }
     editVisible.value = false
     await loadCatalog()
-    if (preference.model_id === editModelId.value) await loadPreference()
+    if (!creating && preference.model_id === editModelId.value) await loadPreference()
   } catch (error) {
-    ElMessage.error(errorMessage(error, '更新模型失败'))
+    ElMessage.error(errorMessage(error, creating ? '创建模型失败' : '更新模型失败'))
   } finally {
     editSaving.value = false
   }

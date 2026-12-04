@@ -402,6 +402,94 @@ def update_model(conn, user, model_id, data) -> dict:
     return result
 
 
+CREATE_DEFAULTS = {
+    'display_name': None,
+    'model_type': 'chat',
+    'thinking_supported': False,
+    'tool_call_supported': True,
+    'json_supported': True,
+    'stream_supported': True,
+    'context_length': 131072,
+    'max_output_tokens': 16384,
+    'default_max_tokens': 4096,
+    'default_temperature': 0.7,
+    'priority': 10,
+    'enabled': True,
+    'is_default': False,
+    'cost_input_per_1k': 0,
+    'cost_output_per_1k': 0,
+}
+INSERT_COLUMNS = (
+    'id', 'provider_id', 'name', 'display_name', 'model_code', 'model_type',
+    'thinking_supported', 'tool_call_supported', 'json_supported',
+    'stream_supported', 'context_length', 'max_output_tokens',
+    'default_temperature', 'default_max_tokens', 'enabled', 'is_default',
+    'priority', 'cost_input_per_1k', 'cost_output_per_1k',
+    'created_at', 'updated_at',
+)
+
+
+def create_model(conn, user, data) -> dict:
+    """新增模型；提供商需存在且启用，同提供商编码唯一。"""
+    del user  # 创建范围由权限码收敛
+    payload = data if hasattr(data, 'get') else {}
+    provider_id = _text(
+        payload.get('provider_id'), 'provider_id', MAX_PROVIDER_ID,
+    )
+    if not provider_id:
+        raise ValueError('provider_id 不能为空。')
+    name = _update_value('name', payload.get('name'))
+    model_code = _update_value('model_code', payload.get('model_code'))
+    changes = {'name': name, 'model_code': model_code}
+    for field, default in CREATE_DEFAULTS.items():
+        value = payload.get(field)
+        if field in payload and value is not None:
+            changes[field] = _update_value(field, value)
+        elif field == 'display_name':
+            changes[field] = name
+        else:
+            changes[field] = default
+    provider = conn.execute(
+        'SELECT provider_type, enabled FROM ai_provider WHERE id = ?',
+        (provider_id,),
+    ).fetchone()
+    if not provider:
+        raise LookupError('提供商不存在。')
+    provider_info = _row_dict(provider, ('provider_type', 'enabled'))
+    if not _bool_value(provider_info.get('enabled')):
+        raise FileExistsError('提供商已停用，不能添加模型。')
+    duplicate = conn.execute(
+        'SELECT id FROM ai_model WHERE provider_id = ? AND model_code = ?',
+        (provider_id, model_code),
+    ).fetchone()
+    if duplicate:
+        raise FileExistsError('该提供商下已存在相同的模型编码。')
+    if changes.get('is_default'):
+        conn.execute('UPDATE ai_model SET is_default = 0')
+    model_id = f'model_{uuid.uuid4().hex[:12]}'
+    now = datetime.now(timezone.utc).isoformat()
+    row_values = {'id': model_id, 'provider_id': provider_id,
+                  'created_at': now, 'updated_at': now, **changes}
+    conn.execute(
+        f"INSERT INTO ai_model ({', '.join(INSERT_COLUMNS)}) "
+        f"VALUES ({', '.join('?' for _ in INSERT_COLUMNS)})",
+        tuple(
+            int(row_values[column])
+            if column in BOOL_FIELDS else row_values[column]
+            for column in INSERT_COLUMNS
+        ),
+    )
+    row = conn.execute(
+        f"SELECT {', '.join(MODEL_COLUMNS)} FROM ai_model WHERE id = ?",
+        (model_id,),
+    ).fetchone()
+    if not row:
+        raise LookupError('模型不存在。')
+    result = _project(row)
+    result['created'] = True
+    return result
+
+
 def delete_model(conn, model_id) -> dict:
     """物理删除无引用的模型；路由或历史消息存在时拒绝并提示改为停用。"""
     key = _text(model_id, 'model_id', MAX_MODEL_ID)
