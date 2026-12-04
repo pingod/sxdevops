@@ -1318,6 +1318,12 @@ export const getAIUsage = (params = {}) => request.get('/netops/ai/usage/', { pa
 export const getAIAudit = (params = {}) => request.get('/netops/ai/audit/', { params })
 export const getAIStatus = () => request.get('/netops/ai/status/')
 
+// ── AI 运维记忆库（语义 / 情景记忆） ──
+export const listAiMemories = (params = {}) => request.get('/netops/ai/memories/', { params })
+export const createAiMemory = (data) => request.post('/netops/ai/memories/', data)
+export const reinforceAiMemory = (id) => request.post(`/netops/ai/memories/${id}/reinforce/`)
+export const deleteAiMemory = (id) => request.delete(`/netops/ai/memories/${id}/`)
+
 // ── AI Agent 智能诊断编排（只读工具循环） ──
 export const listAiAgents = () => request.get('/netops/ai/agents/')
 export const listAiAgentTools = () => request.get('/netops/ai/agents/tools/')

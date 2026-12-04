@@ -18,6 +18,11 @@ from .agent_views import (
     AiAgentToolListView,
     AiAgentTraceView,
 )
+from .memory_views import (
+    AiMemoryDetailView,
+    AiMemoryListView,
+    AiMemoryReinforceView,
+)
 from .prompt_views import PromptViewSet
 from .security_views import (
     AiSecurityEventView,
@@ -127,6 +132,17 @@ urlpatterns = [
     path('ai/usage/', AIUsageView.as_view(), name='netops-ai-usage'),
     path('ai/audit/', AIAuditView.as_view(), name='netops-ai-audit'),
     path('ai/status/', AIStatusView.as_view(), name='netops-ai-status'),
+    path('ai/memories/', AiMemoryListView.as_view(), name='netops-ai-memory-list'),
+    path(
+        'ai/memories/<str:memory_id>/reinforce/',
+        AiMemoryReinforceView.as_view(),
+        name='netops-ai-memory-reinforce',
+    ),
+    path(
+        'ai/memories/<str:memory_id>/',
+        AiMemoryDetailView.as_view(),
+        name='netops-ai-memory-detail',
+    ),
     path('ai/agents/', AiAgentListView.as_view(), name='netops-ai-agent-list'),
     path('ai/agents/tools/', AiAgentToolListView.as_view(), name='netops-ai-agent-tools'),
     path('ai/agents/run/', AiAgentRunView.as_view(), name='netops-ai-agent-run'),
