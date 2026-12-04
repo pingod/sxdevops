@@ -11,6 +11,13 @@ from .ai_analysis_views import (
     ConfigAnalysisView,
     DiffAnalysisView,
 )
+from .agent_views import (
+    AiAgentCancelView,
+    AiAgentListView,
+    AiAgentRunView,
+    AiAgentToolListView,
+    AiAgentTraceView,
+)
 from .prompt_views import PromptViewSet
 from .security_views import (
     AiSecurityEventView,
@@ -120,6 +127,19 @@ urlpatterns = [
     path('ai/usage/', AIUsageView.as_view(), name='netops-ai-usage'),
     path('ai/audit/', AIAuditView.as_view(), name='netops-ai-audit'),
     path('ai/status/', AIStatusView.as_view(), name='netops-ai-status'),
+    path('ai/agents/', AiAgentListView.as_view(), name='netops-ai-agent-list'),
+    path('ai/agents/tools/', AiAgentToolListView.as_view(), name='netops-ai-agent-tools'),
+    path('ai/agents/run/', AiAgentRunView.as_view(), name='netops-ai-agent-run'),
+    path(
+        'ai/agents/runs/<str:run_id>/trace/',
+        AiAgentTraceView.as_view(),
+        name='netops-ai-agent-trace',
+    ),
+    path(
+        'ai/agents/runs/<str:run_id>/cancel/',
+        AiAgentCancelView.as_view(),
+        name='netops-ai-agent-cancel',
+    ),
     path('ai/security/status/', AiSecurityStatusView.as_view(), name='netops-ai-security-status'),
     path('ai/security/events/', AiSecurityEventView.as_view(), name='netops-ai-security-events'),
     path('ai/security/incidents/', AiSecurityIncidentView.as_view(), name='netops-ai-security-incidents'),

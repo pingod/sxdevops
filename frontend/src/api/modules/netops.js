@@ -1317,6 +1317,13 @@ export const analyzeAlarm = (data) => request.post('/netops/ai/analysis/alarm/',
 export const getAIUsage = (params = {}) => request.get('/netops/ai/usage/', { params })
 export const getAIAudit = (params = {}) => request.get('/netops/ai/audit/', { params })
 export const getAIStatus = () => request.get('/netops/ai/status/')
+
+// ── AI Agent 智能诊断编排（只读工具循环） ──
+export const listAiAgents = () => request.get('/netops/ai/agents/')
+export const listAiAgentTools = () => request.get('/netops/ai/agents/tools/')
+export const runAiAgent = (data) => request.post('/netops/ai/agents/run/', data)
+export const getAiAgentTrace = (runId) => request.get(`/netops/ai/agents/runs/${runId}/trace/`)
+export const cancelAiAgentRun = (runId) => request.post(`/netops/ai/agents/runs/${runId}/cancel/`)
 export const getAISecurityStatus = () => request.get('/netops/ai/security/status/')
 export const getAISecurityEvents = (params = {}) => request.get('/netops/ai/security/events/', { params })
 export const getAISecurityIncidents = (params = {}) => request.get('/netops/ai/security/incidents/', { params })
