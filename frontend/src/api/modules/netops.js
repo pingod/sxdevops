@@ -503,6 +503,7 @@ export const listTelemetryTemplates = (params = {}) => request.get('/netops/tele
 export const getTelemetryTemplate = (id) => request.get(`/netops/telemetry/templates/${id}/`)
 export const listTelemetryTlsProfiles = () => request.get('/netops/telemetry/tls-profiles/')
 export const getTelemetryDeviceConfig = (id) => request.get(`/netops/telemetry/devices/${id}/config/`)
+export const validateTelemetryDeviceConfig = (id, data) => request.post(`/netops/telemetry/devices/${id}/validate/`, data)
 export const getTelemetryCollectorCapacity = (id) => request.get(`/netops/telemetry/collectors/${id}/capacity/`)
 export const validateTelemetryCollectorEndpoint = (id) => request.post(`/netops/telemetry/collectors/${id}/endpoint/validate/`)
 export const listSnmpCollectors = () => request.get('/netops/telemetry/snmp-collectors/')

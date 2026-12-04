@@ -97,6 +97,55 @@ def _publish_job_payload(payload):
     }
 
 
+def _device_validation_payload(payload):
+    """设备配置预校验只透出白名单字段，丢弃引擎内部键。"""
+    data = payload if isinstance(payload, dict) else {}
+
+    def _int(value):
+        try:
+            return int(value or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    def _num(value):
+        try:
+            number = float(value or 0)
+        except (TypeError, ValueError):
+            return 0
+        return int(number) if number.is_integer() else number
+
+    raw_fields = data.get('profile_match_fields')
+    fields = [str(item) for item in raw_fields] if isinstance(raw_fields, list) else []
+    raw_port = data.get('grpc_port')
+    try:
+        port = int(raw_port) if raw_port is not None else None
+    except (TypeError, ValueError):
+        port = None
+    return {
+        'valid': bool(data.get('valid')),
+        'device_id': str(data.get('device_id') or ''),
+        'profile_id': str(data.get('profile_id') or ''),
+        'support_status': str(data.get('support_status') or ''),
+        'estimated_series': _int(data.get('estimated_series')),
+        'estimated_samples_per_second': _num(
+            data.get('estimated_samples_per_second'),
+        ),
+        'allowed_source_count': _int(data.get('allowed_source_count')),
+        'ready_to_collect': bool(data.get('ready_to_collect')),
+        'state': str(data.get('state') or ''),
+        'profile_match_state': str(data.get('profile_match_state') or ''),
+        'profile_match_fields': fields,
+        'version_confirmation_required': bool(
+            data.get('version_confirmation_required'),
+        ),
+        'profile_match_message': str(data.get('profile_match_message') or ''),
+        'device_source_address': str(data.get('device_source_address') or ''),
+        'target_address': str(data.get('target_address') or ''),
+        'grpc_port': port,
+        'endpoint_configured': bool(data.get('endpoint_configured')),
+    }
+
+
 def _page(request, default_size=20):
     try:
         page = max(1, int(request.query_params.get('page') or 1))
@@ -120,6 +169,7 @@ class TelemetryViewSet(NetopsServiceViewSet):
         'destroy': 'netops.monitoring.manage',
         'simulate': 'netops.monitoring.manage',
         'collector_endpoint_validate': 'netops.monitoring.manage',
+        'device_validate': 'netops.monitoring.manage',
     }
 
     def _service(self):
@@ -379,6 +429,20 @@ class TelemetryViewSet(NetopsServiceViewSet):
         if payload is None:
             raise NotFound('该设备尚未配置 Telemetry')
         return Response(payload)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'devices/(?P<device_id>[^/.]+)/validate',
+    )
+    def device_validate(self, request, device_id=None):
+        """用与保存相同的请求体做只读预校验，不写库、不生成任务。"""
+        _require_manage(request)
+        payload = _payload('TelemetryDeviceConfigUpsert', request.data)
+        result = _run(
+            self._service().validate_device_config,
+            device_id, payload, self.netops_user(),
+        )
+        return Response(_device_validation_payload(result))
 
     # ----- 采集器 -----
 

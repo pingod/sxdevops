@@ -67,6 +67,7 @@
               <el-icon><Plus /></el-icon>
               新增订阅
             </el-button>
+            <el-button size="small" @click="openDeviceValidate">配置预检</el-button>
           </div>
           <el-table v-loading="loading" :data="subscriptions.items" stripe @row-click="openSubscription">
             <el-table-column label="设备" min-width="180">
@@ -439,6 +440,83 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="deviceValidateVisible" title="Telemetry 设备配置预检" width="640px">
+      <el-form label-width="110px">
+        <el-form-item label="设备" required>
+          <el-select v-model="deviceValidateForm.device_id" filterable style="width: 100%">
+            <el-option
+              v-for="device in deviceOptions"
+              :key="device.id"
+              :label="`${device.hostname || device.id} ${device.ip_address || ''}`"
+              :value="device.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="协议档案" required>
+          <el-select v-model="deviceValidateForm.profile_id" filterable style="width: 100%">
+            <el-option
+              v-for="profile in profiles"
+              :key="profile.id"
+              :label="`${profile.profile_key || profile.id} ${profile.vendor || ''}`"
+              :value="profile.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="采集器" required>
+          <el-select v-model="deviceValidateForm.collector_id" filterable style="width: 100%">
+            <el-option
+              v-for="collector in collectors"
+              :key="collector.id"
+              :label="collector.name || collector.code || collector.id"
+              :value="collector.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="允许来源">
+          <el-input
+            v-model="deviceValidateForm.allowed_sources_text"
+            type="textarea"
+            :rows="2"
+            placeholder="多个来源地址用逗号或换行分隔；TLS 档案模式至少需要一个"
+          />
+        </el-form-item>
+        <el-form-item label="按启用校验">
+          <el-switch v-model="deviceValidateForm.enabled" />
+        </el-form-item>
+      </el-form>
+      <template v-if="deviceValidateResult">
+        <el-alert
+          v-if="!deviceValidateResult.endpoint_configured"
+          type="warning"
+          :closable="false"
+          show-icon
+          title="采集器设备侧端点尚未配置，启用后设备无法推送"
+          style="margin-bottom: 12px"
+        />
+        <el-descriptions :column="2" border size="small">
+          <el-descriptions-item label="校验结果">
+            <el-tag size="small" :type="deviceValidateResult.valid ? 'success' : 'warning'">
+              {{ deviceValidateResult.valid ? '通过' : '未通过' }}
+            </el-tag>
+          </el-descriptions-item>
+          <el-descriptions-item label="状态">{{ deviceValidateResult.state || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="支持状态">{{ deviceValidateResult.support_status || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="档案匹配">{{ deviceValidateResult.profile_match_state || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="估算序列">{{ deviceValidateResult.estimated_series ?? '-' }}</el-descriptions-item>
+          <el-descriptions-item label="估算采样率">{{ deviceValidateResult.estimated_samples_per_second ?? '-' }} /s</el-descriptions-item>
+          <el-descriptions-item label="允许来源数">{{ deviceValidateResult.allowed_source_count ?? '-' }}</el-descriptions-item>
+          <el-descriptions-item label="需确认版本">{{ deviceValidateResult.version_confirmation_required ? '是' : '否' }}</el-descriptions-item>
+          <el-descriptions-item label="目标地址">{{ deviceValidateResult.target_address || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="gRPC 端口">{{ deviceValidateResult.grpc_port ?? '-' }}</el-descriptions-item>
+          <el-descriptions-item label="匹配说明" :span="2">{{ deviceValidateResult.profile_match_message || '-' }}</el-descriptions-item>
+        </el-descriptions>
+      </template>
+      <template #footer>
+        <el-button @click="deviceValidateVisible = false">关闭</el-button>
+        <el-button type="primary" :loading="deviceValidateLoading" @click="runDeviceValidate">预检</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog
       v-model="collectorDialogVisible"
       :title="collectorEditing ? '编辑采集器' : '新增采集器'"
@@ -556,6 +634,7 @@ import {
   updateTelemetryCollector,
   updateTelemetryTemplate,
   validateTelemetryCollectorEndpoint,
+  validateTelemetryDeviceConfig,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
 
@@ -589,6 +668,17 @@ const capacity = ref(null)
 
 const endpointVisible = ref(false)
 const endpoint = ref(null)
+
+const deviceValidateVisible = ref(false)
+const deviceValidateLoading = ref(false)
+const deviceValidateResult = ref(null)
+const deviceValidateForm = reactive({
+  device_id: '',
+  profile_id: '',
+  collector_id: '',
+  allowed_sources_text: '',
+  enabled: false,
+})
 
 const simulateVisible = ref(false)
 const simulatingId = ref('')
@@ -714,6 +804,44 @@ async function openSubscription(row) {
     runtime.value = data?.runtime || row.runtime || {}
   } finally {
     detailLoading.value = false
+  }
+}
+
+function openDeviceValidate() {
+  deviceValidateResult.value = null
+  Object.assign(deviceValidateForm, {
+    device_id: deviceOptions.value[0]?.id || '',
+    profile_id: profiles.value[0]?.id || '',
+    collector_id: collectors.value[0]?.id || '',
+    allowed_sources_text: '',
+    enabled: false,
+  })
+  deviceValidateVisible.value = true
+}
+
+async function runDeviceValidate() {
+  if (!deviceValidateForm.device_id || !deviceValidateForm.profile_id || !deviceValidateForm.collector_id) {
+    ElMessage.warning('请选择设备、协议档案与采集器')
+    return
+  }
+  deviceValidateLoading.value = true
+  try {
+    const allowedSources = deviceValidateForm.allowed_sources_text
+      .split(/[,，\n]/)
+      .map((item) => item.trim())
+      .filter(Boolean)
+    const data = await validateTelemetryDeviceConfig(deviceValidateForm.device_id, {
+      profile_id: deviceValidateForm.profile_id,
+      collector_id: deviceValidateForm.collector_id,
+      allowed_sources: allowedSources,
+      enabled: deviceValidateForm.enabled,
+    })
+    deviceValidateResult.value = data || {}
+  } catch (error) {
+    deviceValidateResult.value = null
+    ElMessage.error(errorText(error, '设备配置预检失败'))
+  } finally {
+    deviceValidateLoading.value = false
   }
 }
 
