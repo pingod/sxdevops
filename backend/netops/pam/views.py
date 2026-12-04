@@ -12,7 +12,7 @@ from rest_framework.response import Response
 
 from netops.core.audit import mirror_event, mirror_failure
 from netops.core.db import engine_connection
-from netops.core.views import NetopsServiceViewSet, translate_engine_exception
+from netops.core.views import NetopsAPIView, NetopsServiceViewSet, translate_engine_exception
 
 from . import (
     change_transaction_ops,
@@ -662,6 +662,23 @@ class PamRemoteDesktopViewSet(NetopsServiceViewSet):
             action='pam.remote_desktop.recover',
             title='回收过期远程桌面会话',
             summary=f'处理 {payload.get("attempted", 0)}，关闭 {payload.get("closed", 0)}',
+        )
+        return Response(payload)
+
+
+class PamRemoteDesktopProfileBatchView(NetopsAPIView):
+    """批量读取当前账号可见资产的远程桌面档案。"""
+
+    netops_module = 'pam'
+    required_permissions = ('netops.pam.view',)
+
+    def get(self, request):
+        raw = request.query_params.get('asset_ids') or ''
+        asset_ids = [part.strip() for part in str(raw).split(',') if part.strip()]
+        payload = _run(
+            remote_desktop.list_profiles_batch,
+            asset_ids,
+            self.netops_user(),
         )
         return Response(payload)
 

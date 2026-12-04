@@ -1023,6 +1023,7 @@ export const exportPamSessions = (params = {}) => request.get('/netops/pam/sessi
 export const createPamTerminalSession = (data) => request.post('/netops/pam/sessions/', data)
 export const createPamRemoteDesktopSession = (data) => request.post('/netops/pam/remote-desktop/sessions/', data)
 export const getPamRemoteDesktopProfiles = (assetId) => request.get(`/netops/pam/remote-desktop/profiles/${assetId}/`)
+export const getPamRemoteDesktopProfilesBatch = (assetIds = []) => request.get('/netops/pam/remote-desktop-profiles/', { params: { asset_ids: assetIds.join(',') } })
 export const savePamRemoteDesktopProfile = (assetId, protocol, data) => request.put(`/netops/pam/remote-desktop/profiles/${assetId}/${protocol}/`, data)
 export const recoverPamRemoteDesktopSessions = () => request.post('/netops/pam/remote-desktop/recover/')
 export const listPamAccessRequests = (params = {}) => request.get('/netops/pam/access-requests/', { params })

@@ -988,7 +988,7 @@
             <el-option
               v-for="item in launchDialog.assets"
               :key="item.id"
-              :label="`${item.hostname || item.id} (${item.management_ip || item.business_ip || '-'})`"
+              :label="launchAssetLabel(item)"
               :value="item.id"
             />
           </el-select>
@@ -1214,6 +1214,7 @@ import {
   createPamTerminalSession,
   exportPamSessions,
   getPamRemoteDesktopProfiles,
+  getPamRemoteDesktopProfilesBatch,
   getPamSession,
   getPamSessionCommandRisk,
   getPamSessionCommands,
@@ -1420,6 +1421,7 @@ const launchDialog = reactive({
   assetLoading: false,
   profileSaving: false,
   assets: [],
+  profileMap: {},
   profileHint: '选择资产后加载远程桌面档案；未配置时需要先保存。',
   form: { asset_id: '', mode: 'ssh', access_level: 'normal', reason: '', mfa_code: '' },
   profile: { port: 3389, rdp_domain: '', rdp_security_mode: 'nla', clipboard_enabled: false },
@@ -1494,13 +1496,42 @@ function resetLaunchProfile(protocol) {
   launchDialog.profileHint = '选择资产后加载远程桌面档案；未配置时需要先保存。'
 }
 
+function launchAssetLabel(item) {
+  const base = `${item.hostname || item.id} (${item.management_ip || item.business_ip || '-'})`
+  const profiles = launchDialog.profileMap[item.id] || []
+  const protocols = profiles
+    .filter((profile) => profile.enabled)
+    .map((profile) => String(profile.protocol || '').toUpperCase())
+    .filter(Boolean)
+  return protocols.length ? `${base} · ${protocols.join('/')}` : base
+}
+
+async function loadLaunchAssetProfiles(assets) {
+  const assetIds = assets.map((item) => item.id).filter(Boolean)
+  if (!assetIds.length) {
+    launchDialog.profileMap = {}
+    return
+  }
+  try {
+    const data = await getPamRemoteDesktopProfilesBatch(assetIds)
+    const byAsset = data?.by_asset && typeof data.by_asset === 'object' ? data.by_asset : {}
+    launchDialog.profileMap = Object.fromEntries(
+      assetIds.map((id) => [id, Array.isArray(byAsset[id]) ? byAsset[id] : []]),
+    )
+  } catch (error) {
+    launchDialog.profileMap = {}
+  }
+}
+
 async function loadLaunchAssets(search = '') {
   launchDialog.assetLoading = true
   try {
     const data = await listPamAssets({ search, limit: 50 })
     launchDialog.assets = Array.isArray(data?.items) ? data.items : []
+    await loadLaunchAssetProfiles(launchDialog.assets)
   } catch (error) {
     launchDialog.assets = []
+    launchDialog.profileMap = {}
   } finally {
     launchDialog.assetLoading = false
   }
@@ -1519,6 +1550,7 @@ function openLaunchDialog() {
     mfa_code: '',
   })
   resetLaunchProfile('rdp')
+  launchDialog.profileMap = {}
   launchDialog.visible = true
   loadLaunchAssets()
 }

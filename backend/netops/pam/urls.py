@@ -16,6 +16,7 @@ from .views import (
     PamBatchOperationViewSet,
     PamChangeTransactionViewSet,
     PamJitGrantViewSet,
+    PamRemoteDesktopProfileBatchView,
     PamRemoteDesktopViewSet,
     PamSessionViewSet,
     PamTacacsViewSet,
@@ -54,6 +55,10 @@ router.register(
 router.register('pam/windows', PamWindowsViewSet, basename='netops-pam-windows')
 
 urlpatterns = [
+    path(
+        'pam/remote-desktop-profiles/', PamRemoteDesktopProfileBatchView.as_view(),
+        name='netops-pam-remote-desktop-profiles-batch',
+    ),
     path(
         'pam/external-events/', PamExternalEventView.as_view(),
         name='netops-pam-external-event',

@@ -21,6 +21,8 @@ LEASE_SECONDS = 60
 MAX_SESSION_SECONDS = 8 * 60 * 60
 TICKET_TTL_SECONDS = 90
 RECORDING_SUFFIX = '.guac'
+MAX_BATCH_PROFILE_ASSETS = 200
+MAX_PROFILE_ASSET_ID = 200
 
 
 def _service():
@@ -78,6 +80,44 @@ def save_profile(asset_id, protocol, payload, *, actor=''):
         )
         conn.commit()
     return profile
+
+
+def list_profiles_batch(asset_ids, user):
+    """批量读取调用者可见资产的远程桌面档案。
+
+    与上游 ``GET /pam/remote-desktop-profiles`` 对齐：资产 ID 去重、单条
+    长度与单次数量受限，范围过滤由引擎 ``list_scoped_profiles`` 完成。
+    """
+    normalized = []
+    for raw in asset_ids or []:
+        value = str(raw or '').strip()
+        if not value:
+            continue
+        if len(value) > MAX_PROFILE_ASSET_ID:
+            raise ValueError('资产标识不能超过 200 个字符。')
+        if value not in normalized:
+            normalized.append(value)
+    if not normalized:
+        return {'asset_ids': [], 'items': [], 'by_asset': {}, 'count': 0}
+    if len(normalized) > MAX_BATCH_PROFILE_ASSETS:
+        raise ValueError('单次最多查询 200 个资产的远程桌面档案。')
+    service = _service()
+    with engine_connection() as conn:
+        rows = service.list_scoped_profiles(conn, user or {}, normalized)
+    by_asset = {asset_id: [] for asset_id in normalized}
+    items = []
+    for row in rows or []:
+        item = dict(row)
+        asset_id = str(item.get('asset_id') or '')
+        if asset_id in by_asset:
+            items.append(item)
+            by_asset[asset_id].append(item)
+    return {
+        'asset_ids': normalized,
+        'items': items,
+        'by_asset': by_asset,
+        'count': len(items),
+    }
 
 
 def _approved_request(conn, *, asset_id, requester_username, now):
