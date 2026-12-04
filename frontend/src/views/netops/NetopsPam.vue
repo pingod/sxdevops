@@ -121,6 +121,69 @@
           </div>
         </el-tab-pane>
 
+        <el-tab-pane label="行为风险台账" name="behavior">
+          <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
+            <div class="workbench-toolbar-left">
+              <el-input v-model="behaviorFlagFilters.search" clearable placeholder="搜索用户 / 会话 / 标记" style="width: 240px" @keyup.enter="resetBehaviorFlags" />
+              <el-select v-model="behaviorFlagFilters.state" clearable placeholder="状态" style="width: 130px" @change="resetBehaviorFlags">
+                <el-option label="待复核" value="open" />
+                <el-option label="仅提示" value="informational" />
+                <el-option label="已复核" value="reviewed" />
+                <el-option label="已关闭" value="closed" />
+              </el-select>
+              <el-select v-model="behaviorFlagFilters.risk_level" clearable placeholder="风险等级" style="width: 130px" @change="resetBehaviorFlags">
+                <el-option v-for="level in ['L4', 'L3', 'L2', 'L1']" :key="level" :label="level" :value="level" />
+              </el-select>
+              <el-button type="primary" @click="resetBehaviorFlags">查询</el-button>
+            </div>
+          </div>
+          <el-table v-loading="loading.behavior" :data="behaviorFlags.items" stripe>
+            <el-table-column label="风险" width="150">
+              <template #default="{ row }">
+                <el-tag size="small" :type="behaviorFlagLevelType(row.risk_level)">{{ row.risk_level }}</el-tag>
+                <span class="netops-device-sub">{{ row.risk_score }} 分</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="user_id" label="用户" min-width="120" />
+            <el-table-column label="会话" min-width="150">
+              <template #default="{ row }">
+                {{ row.session_id || '-' }}
+                <span class="netops-device-sub">{{ row.id }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="信号" min-width="220">
+              <template #default="{ row }">
+                <el-tag v-for="key in Object.keys(row.signals || {})" :key="key" size="small" effect="plain" style="margin-right: 6px">{{ behaviorSignalLabels[key] || key }}</el-tag>
+                <span v-if="!Object.keys(row.signals || {}).length" class="netops-device-sub">-</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.state === 'reviewed' ? 'success' : row.state === 'open' ? 'danger' : 'info'">{{ behaviorFlagStateLabel(row.state) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="创建时间" min-width="160">
+              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+            </el-table-column>
+            <el-table-column label="复核" min-width="160">
+              <template #default="{ row }">
+                <span v-if="row.reviewed_at" class="netops-device-sub">{{ row.reviewed_by }} · {{ formatTime(row.reviewed_at) }}</span>
+                <span v-else class="netops-device-sub">-</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="100" fixed="right">
+              <template #default="{ row }">
+                <el-button v-if="canOperate && ['open', 'informational'].includes(row.state)" link type="primary" size="small" @click="reviewBehaviorFlag(row)">复核</el-button>
+                <span v-else class="netops-device-sub">-</span>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="暂无行为风险记录" :image-size="80" /></template>
+          </el-table>
+          <div class="netops-pagination">
+            <el-pagination v-model:current-page="behaviorFlagFilters.page" v-model:page-size="behaviorFlagFilters.page_size" :total="behaviorFlags.total" :page-sizes="[10, 20, 50]" layout="total, sizes, prev, pager, next" @current-change="loadBehaviorFlags" @size-change="resetBehaviorFlags" />
+          </div>
+        </el-tab-pane>
+
         <el-tab-pane label="命令审批" name="approvals">
           <div class="workbench-toolbar workbench-toolbar--history release-filter-bar">
             <div class="workbench-toolbar-left">
@@ -1168,6 +1231,7 @@ import {
   collectPamTacacs,
   decidePamApproval,
   detectPamBehaviorRisk,
+  getPamBehaviorFlags,
   getPamTacacsCollector,
   listPamApprovals,
   listPamDeferredActions,
@@ -1176,6 +1240,7 @@ import {
   reconcilePamTacacs,
   rejectPamAccessRequest,
   requestPamApproval,
+  reviewPamBehaviorFlag,
   reviewPamBreakGlass,
   revokePamJitGrant,
   savePamRemoteDesktopProfile,
@@ -1234,6 +1299,21 @@ const behaviorLevelType = computed(() => {
   if (level === 'L2') return 'primary'
   return 'info'
 })
+const behaviorFlagStateLabels = {
+  open: '待复核',
+  informational: '仅提示',
+  reviewed: '已复核',
+  closed: '已关闭',
+}
+function behaviorFlagLevelType(level) {
+  if (level === 'L4') return 'danger'
+  if (level === 'L3') return 'warning'
+  if (level === 'L2') return 'primary'
+  return 'info'
+}
+function behaviorFlagStateLabel(state) {
+  return behaviorFlagStateLabels[state] || state || '-'
+}
 const canAdmin = computed(() => authStore.hasPermission('netops.admin'))
 
 const statusOptions = [
@@ -1245,7 +1325,7 @@ const statusOptions = [
 ]
 
 const activeTab = ref('sessions')
-const loading = reactive({ sessions: false, requests: false, jit: false, batch: false, tacacs: false, approvals: false, deferred: false })
+const loading = reactive({ sessions: false, requests: false, jit: false, batch: false, tacacs: false, approvals: false, deferred: false, behavior: false })
 const approvalStateLabels = {
   pending: '待审批',
   approved: '已通过',
@@ -1296,6 +1376,10 @@ const sessionFilters = reactive({
   search: '', status: '', access_level: '', connect_method: '', risk_level: '', page: 1, page_size: 20,
 })
 const sessions = reactive({ items: [], total: 0 })
+const behaviorFlags = reactive({ items: [], total: 0 })
+const behaviorFlagFilters = reactive({
+  search: '', state: '', risk_level: '', page: 1, page_size: 20,
+})
 const requestFilters = reactive({ status: '' })
 const requests = reactive({ items: [] })
 
@@ -1885,6 +1969,41 @@ async function loadSessions() {
   }
 }
 
+async function loadBehaviorFlags() {
+  loading.behavior = true
+  try {
+    const params = {
+      page: behaviorFlagFilters.page,
+      page_size: behaviorFlagFilters.page_size,
+    }
+    if (behaviorFlagFilters.state) params.state = behaviorFlagFilters.state
+    if (behaviorFlagFilters.risk_level) params.risk_level = behaviorFlagFilters.risk_level
+    if (behaviorFlagFilters.search.trim()) params.search = behaviorFlagFilters.search.trim()
+    const data = await getPamBehaviorFlags(params)
+    behaviorFlags.items = data?.items || []
+    behaviorFlags.total = data?.total || 0
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载行为风险台账失败'))
+  } finally {
+    loading.behavior = false
+  }
+}
+
+function resetBehaviorFlags() {
+  behaviorFlagFilters.page = 1
+  loadBehaviorFlags()
+}
+
+async function reviewBehaviorFlag(row) {
+  try {
+    await reviewPamBehaviorFlag(row.id)
+    ElMessage.success('行为风险已复核')
+    loadBehaviorFlags()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '复核行为风险失败'))
+  }
+}
+
 async function loadJitGrants() {
   loading.jit = true
   try {
@@ -1932,6 +2051,7 @@ function reloadActive() {
 function onTabChange(name) {
   if (name === 'requests' && !requests.items.length) loadRequests()
   if (name === 'sessions' && !sessions.items.length) loadSessions()
+  if (name === 'behavior' && !behaviorFlags.items.length) loadBehaviorFlags()
   if (name === 'jit' && !jitGrants.items.length) loadJitGrants()
   if (name === 'batch' && !batchOperations.items.length) loadBatchOperations()
   if (name === 'approvals' && !approvals.items.length) loadApprovals()

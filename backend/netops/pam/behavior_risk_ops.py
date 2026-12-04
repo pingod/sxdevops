@@ -11,13 +11,27 @@
 """
 from __future__ import annotations
 
+import json
+from datetime import datetime, timezone
+
 COUNT_METRICS = (
     'concurrent_sessions', 'blocked_commands', 'downloads', 'write_commands',
 )
 FLAG_METRICS = ('off_hours', 'critical_asset')
 MAX_COUNT = 1_000_000
 MAX_SESSION_ID = 128
+MAX_FLAG_SEARCH = 128
+MAX_FLAG_ID = 128
 DEFAULT_TENANT = 'tenant-default'
+DEFAULT_PAGE_SIZE = 20
+MAX_PAGE_SIZE = 100
+FLAG_STATES = ('open', 'informational', 'reviewed', 'closed')
+RISK_LEVELS = ('L1', 'L2', 'L3', 'L4')
+REVIEWABLE_STATES = ('open', 'informational')
+FLAG_COLUMNS = (
+    'id', 'user_id', 'session_id', 'risk_level', 'risk_score', 'signals_json',
+    'state', 'created_at', 'reviewed_by', 'reviewed_at',
+)
 SIGNAL_LABELS = {
     'many_sessions': '多会话并发',
     'off_hours': '非工作时间访问',
@@ -124,3 +138,158 @@ def detect(user, data) -> dict:
         metrics=metrics,
     )
     return _project(result)
+
+
+def _flag_text(value, field: str, limit: int) -> str:
+    text = str(value or '').strip()
+    if len(text) > limit:
+        raise ValueError(f'{field} 不能超过 {limit} 个字符。')
+    return text
+
+
+def _flag_enum(value, field: str, allowed) -> str:
+    text = str(value or '').strip().lower()
+    if text and text not in allowed:
+        raise ValueError(f'{field} 仅支持 {"/".join(allowed)}。')
+    return text
+
+
+def _paging(params) -> tuple[int, int]:
+    try:
+        page = int(params.get('page') or 1)
+    except (TypeError, ValueError):
+        raise ValueError('page 必须是整数。') from None
+    try:
+        page_size = int(
+            params.get('page_size') or params.get('limit') or DEFAULT_PAGE_SIZE
+        )
+    except (TypeError, ValueError):
+        raise ValueError('page_size 必须是整数。') from None
+    if page < 1:
+        raise ValueError('page 必须大于 0。')
+    if page_size < 1 or page_size > MAX_PAGE_SIZE:
+        raise ValueError(f'page_size 必须在 1–{MAX_PAGE_SIZE} 之间。')
+    return page, page_size
+
+
+def normalize_flag_filters(params) -> dict:
+    query = params if hasattr(params, 'get') else {}
+    page, page_size = _paging(query)
+    risk_level = str(query.get('risk_level') or '').strip().upper()
+    if risk_level and risk_level not in RISK_LEVELS:
+        raise ValueError(f'risk_level 仅支持 {"/".join(RISK_LEVELS)}。')
+    return {
+        'page': page,
+        'page_size': page_size,
+        'search': _flag_text(
+            query.get('search') or query.get('q'), 'search', MAX_FLAG_SEARCH,
+        ),
+        'state': _flag_enum(query.get('state'), 'state', FLAG_STATES),
+        'risk_level': risk_level,
+    }
+
+
+def _row_dict(row, columns) -> dict:
+    if row is None:
+        return {}
+    if hasattr(row, 'keys'):
+        data = {key: row[key] for key in row.keys()}
+    else:
+        data = dict(zip(columns, row))
+    return {key: data.get(key) for key in columns if key in data}
+
+
+def _project_flag(row) -> dict:
+    item = _row_dict(row, FLAG_COLUMNS)
+    try:
+        signals = json.loads(item.get('signals_json') or '{}')
+    except (TypeError, ValueError):
+        signals = {}
+    if not isinstance(signals, dict):
+        signals = {}
+    try:
+        score = int(item.get('risk_score') or 0)
+    except (TypeError, ValueError):
+        score = 0
+    return {
+        'id': str(item.get('id') or ''),
+        'user_id': str(item.get('user_id') or ''),
+        'session_id': str(item.get('session_id') or ''),
+        'risk_level': str(item.get('risk_level') or 'L1'),
+        'risk_score': max(0, min(100, score)),
+        'signals': {
+            str(key): bool(value) for key, value in signals.items() if value
+        },
+        'state': str(item.get('state') or 'open'),
+        'created_at': str(item.get('created_at') or ''),
+        'reviewed_by': str(item.get('reviewed_by') or ''),
+        'reviewed_at': str(item.get('reviewed_at') or ''),
+    }
+
+
+def list_flags(conn, user, params) -> dict:
+    """按当前账号租户分页浏览 PAM 行为风险台账。"""
+    filters = normalize_flag_filters(params)
+    conditions = ['tenant_id = ?']
+    args = [_tenant_id(user)]
+    if filters['state']:
+        conditions.append('state = ?')
+        args.append(filters['state'])
+    if filters['risk_level']:
+        conditions.append('risk_level = ?')
+        args.append(filters['risk_level'])
+    if filters['search']:
+        needle = f"%{filters['search'].casefold()}%"
+        conditions.append(
+            "(LOWER(COALESCE(user_id, '')) LIKE ? OR "
+            "LOWER(COALESCE(session_id, '')) LIKE ? OR "
+            "LOWER(COALESCE(id, '')) LIKE ?)"
+        )
+        args.extend([needle, needle, needle])
+    where = ' AND '.join(conditions)
+    total_row = conn.execute(
+        f'SELECT COUNT(*) FROM pam_behavior_flags WHERE {where}', tuple(args),
+    ).fetchone()
+    total = int(total_row[0] or 0) if total_row else 0
+    rows = conn.execute(
+        f"SELECT {', '.join(FLAG_COLUMNS)} FROM pam_behavior_flags "
+        f'WHERE {where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?',
+        tuple(args) + (filters['page_size'], (filters['page'] - 1) * filters['page_size']),
+    ).fetchall()
+    return {
+        'items': [_project_flag(row) for row in (rows or [])],
+        'total': total,
+        'page': filters['page'],
+        'page_size': filters['page_size'],
+    }
+
+
+def review_flag(conn, user, flag_id) -> dict | None:
+    """把仍待处理的风险标记置为已复核；已复核或不存在时按现状返回。"""
+    text = _flag_text(flag_id, 'flag_id', MAX_FLAG_ID)
+    if not text:
+        raise ValueError('flag_id 不能为空。')
+    tenant_id = _tenant_id(user)
+    row = conn.execute(
+        f"SELECT {', '.join(FLAG_COLUMNS)} FROM pam_behavior_flags "
+        'WHERE id = ? AND tenant_id = ?',
+        (text, tenant_id),
+    ).fetchone()
+    item = _row_dict(row, FLAG_COLUMNS)
+    if not item:
+        return None
+    if str(item.get('state') or '') not in REVIEWABLE_STATES:
+        return _project_flag(row)
+    reviewed_by = _user_id(user)
+    reviewed_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    conn.execute(
+        "UPDATE pam_behavior_flags SET state = 'reviewed', reviewed_by = ?, "
+        'reviewed_at = ? WHERE id = ? AND tenant_id = ?',
+        (reviewed_by, reviewed_at, text, tenant_id),
+    )
+    item.update({
+        'state': 'reviewed',
+        'reviewed_by': reviewed_by,
+        'reviewed_at': reviewed_at,
+    })
+    return _project_flag(item)

@@ -988,6 +988,8 @@ export const getPamSessionCommandRisk = (id) => request.get(`/netops/pam/session
 export const intervenePamSession = (id, data) => request.post(`/netops/pam/sessions/${id}/interventions/`, data)
 export const queuePamExternalEvent = (data) => request.post('/netops/pam/external-events/', data)
 export const detectPamBehaviorRisk = (data) => request.post('/netops/pam/behavior-risk/', data)
+export const getPamBehaviorFlags = (params = {}) => request.get('/netops/pam/behavior-flags/', { params })
+export const reviewPamBehaviorFlag = (id) => request.post(`/netops/pam/behavior-flags/${id}/review/`)
 export const listPamApprovals = (params = {}) => request.get('/netops/pam/approvals/', { params })
 export const getPamApproval = (id) => request.get(`/netops/pam/approvals/${id}/`)
 export const requestPamApproval = (data) => request.post('/netops/pam/approvals/', data)

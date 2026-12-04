@@ -3,7 +3,11 @@ from django.urls import path
 from rest_framework.routers import DefaultRouter
 
 from .approval_views import PamApprovalViewSet
-from .behavior_risk_views import PamBehaviorRiskView
+from .behavior_risk_views import (
+    PamBehaviorFlagListView,
+    PamBehaviorFlagReviewView,
+    PamBehaviorRiskView,
+)
 from .deferred_action_views import PamDeferredActionViewSet
 from .external_event_views import PamExternalEventView
 from .views import (
@@ -57,6 +61,15 @@ urlpatterns = [
     path(
         'pam/behavior-risk/', PamBehaviorRiskView.as_view(),
         name='netops-pam-behavior-risk',
+    ),
+    path(
+        'pam/behavior-flags/', PamBehaviorFlagListView.as_view(),
+        name='netops-pam-behavior-flag-list',
+    ),
+    path(
+        'pam/behavior-flags/<str:flag_id>/review/',
+        PamBehaviorFlagReviewView.as_view(),
+        name='netops-pam-behavior-flag-review',
     ),
     *router.urls,
 ]
