@@ -1337,6 +1337,7 @@ export const getAiModelDeletePreview = (id) => request.get(`/netops/ai/models/${
 export const getAiSemanticEmbeddingStatus = () => request.get('/netops/ai/models/semantic-embedding/status/')
 export const getAiModelAccess = (id) => request.get(`/netops/ai/models/${encodeURIComponent(id)}/access/`)
 export const setAiModelAccess = (id, data) => request.post(`/netops/ai/models/${encodeURIComponent(id)}/access/`, data)
+export const deleteAiModelAccess = (id, params = {}) => request.delete(`/netops/ai/models/${encodeURIComponent(id)}/access/`, { params })
 export const getAiModelPreference = () => request.get('/netops/ai/models/preferences/default/')
 export const setAiModelPreference = (data) => request.post('/netops/ai/models/preferences/default/', data)
 export const runAiModelHealthCheck = (modelId) => request.post(`/netops/ai/model-health/${encodeURIComponent(modelId)}/check/`)

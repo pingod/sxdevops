@@ -458,7 +458,20 @@
             </template>
           </el-table-column>
           <el-table-column prop="created_by" label="操作人" width="110" />
-          <el-table-column prop="created_at" label="更新时间" min-width="180" />
+          <el-table-column prop="created_at" label="更新时间" min-width="170" />
+          <el-table-column label="操作" width="80" fixed="right">
+            <template #default="{ row }">
+              <el-button
+                size="small"
+                link
+                type="danger"
+                :loading="accessRemovingId === `${row.subject_type}:${row.subject_id}`"
+                @click="removeAccess(row)"
+              >
+                移除
+              </el-button>
+            </template>
+          </el-table-column>
         </el-table>
 
         <el-divider content-position="left">新增或更新条目</el-divider>
@@ -494,8 +507,9 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import {
+  deleteAiModelAccess,
   getAiModelAccess,
   getAiModelDeletePreview,
   getAiModelHealthSummary,
@@ -580,6 +594,7 @@ const preference = reactive({ model_id: '', model_name: '', model_code: '' })
 const accessVisible = ref(false)
 const accessLoading = ref(false)
 const accessSaving = ref(false)
+const accessRemovingId = ref('')
 const accessModel = ref(null)
 const accessOpenToAll = ref(true)
 const accessEntries = ref([])
@@ -753,6 +768,33 @@ async function openAccessControl(row) {
   accessForm.subject_id = ''
   accessVisible.value = true
   await loadAccess()
+}
+
+async function removeAccess(row) {
+  const key = `${row.subject_type}:${row.subject_id}`
+  try {
+    await ElMessageBox.confirm(
+      `确定移除 ${subjectTypeLabel(row.subject_type)} ${row.subject_id} 的访问控制条目？移除后该主体将回到默认可见性判断。`,
+      '移除访问控制',
+      { type: 'warning', confirmButtonText: '移除', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  accessRemovingId.value = key
+  try {
+    await deleteAiModelAccess(accessModel.value.id, {
+      subject_type: row.subject_type,
+      subject_id: row.subject_id,
+    })
+    ElMessage.success('访问控制条目已移除')
+    await loadAccess()
+    await loadCatalog()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '移除访问控制失败'))
+  } finally {
+    accessRemovingId.value = ''
+  }
 }
 
 async function saveAccess() {

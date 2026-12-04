@@ -583,3 +583,84 @@ class ModelPreferenceViewTests(SimpleTestCase):
         self.assertEqual(set_pref.call_args.args[2], {})
         self.assertTrue(manager.__enter__.return_value.committed)
         mirror.assert_called_once()
+
+
+class ModelAccessDeleteTests(SimpleTestCase):
+    def test_removes_entry_and_reports_open_access(self):
+        conn = _Conn([
+            _Cursor(one={'id': 'm1'}),
+            _Cursor(one={'id': 'acl1'}),
+            _Cursor(),
+            _Cursor(one={'total': 0}),
+        ])
+        payload = ops.delete_model_acl(
+            conn, {'tenant_id': 'tenant-a'},
+            'm1', {'subject_type': 'Role', 'subject_id': ' ops '},
+        )
+        self.assertTrue(payload['removed'])
+        self.assertTrue(payload['open_to_all'])
+        self.assertEqual(payload['subject_type'], 'role')
+        self.assertEqual(payload['subject_id'], 'ops')
+        sql, args = conn.queries[2]
+        self.assertIn('DELETE FROM ai_model_acl', sql)
+        self.assertEqual(args, ('acl1',))
+        self.assertEqual(conn.queries[3][1], ('m1', 'tenant-a'))
+
+    def test_reports_remaining_entries(self):
+        conn = _Conn([
+            _Cursor(one={'id': 'm1'}),
+            _Cursor(one={'id': 'acl1'}),
+            _Cursor(),
+            _Cursor(one={'total': 2}),
+        ])
+        payload = ops.delete_model_acl(
+            conn, {}, 'm1', {'subject_type': 'user', 'subject_id': 'bob'},
+        )
+        self.assertFalse(payload['open_to_all'])
+
+    def test_missing_model_raises_lookup(self):
+        conn = _Conn([_Cursor(one=None)])
+        with self.assertRaisesMessage(LookupError, '模型不存在'):
+            ops.delete_model_acl(conn, {}, 'm1', {'subject_type': 'role', 'subject_id': 'ops'})
+
+    def test_missing_entry_raises_lookup(self):
+        conn = _Conn([_Cursor(one={'id': 'm1'}), _Cursor(one=None)])
+        with self.assertRaisesMessage(LookupError, '访问控制条目不存在'):
+            ops.delete_model_acl(conn, {}, 'm1', {'subject_type': 'role', 'subject_id': 'ops'})
+
+    def test_validates_subject_without_query(self):
+        conn = _Conn([])
+        with self.assertRaisesMessage(ValueError, 'subject_type 必须是 role、user 或 tenant'):
+            ops.delete_model_acl(conn, {}, 'm1', {'subject_type': 'group', 'subject_id': 'x'})
+        with self.assertRaisesMessage(ValueError, 'subject_id 不能为空'):
+            ops.delete_model_acl(conn, {}, 'm1', {'subject_type': 'role', 'subject_id': ' '})
+        self.assertEqual(conn.queries, [])
+
+
+class ModelAccessDeleteViewTests(SimpleTestCase):
+    def test_delete_commits_and_mirrors(self):
+        request = _request()
+        request.query_params = {'subject_type': 'role', 'subject_id': 'ops'}
+        payload = {'model_id': 'm1', 'subject_type': 'role', 'subject_id': 'ops',
+                   'removed': True, 'open_to_all': False}
+        manager = mock.MagicMock()
+        manager.__enter__.return_value = _Conn([])
+        manager.__exit__.return_value = False
+        with mock.patch.object(
+            AiModelAccessView, 'netops_user', return_value={'username': 'alice'},
+        ), mock.patch.object(
+            model_views, 'engine_connection', return_value=manager,
+        ), mock.patch.object(
+            ops, 'delete_model_acl', return_value=payload,
+        ) as delete_acl, mock.patch.object(
+            model_views, 'mirror_event',
+        ) as mirror:
+            view = AiModelAccessView()
+            view.request = request
+            response = view.delete(request, 'm1')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, payload)
+        self.assertEqual(delete_acl.call_args.args[2], 'm1')
+        self.assertEqual(delete_acl.call_args.args[3], request.query_params)
+        self.assertTrue(manager.__enter__.return_value.committed)
+        mirror.assert_called_once()

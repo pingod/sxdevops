@@ -90,6 +90,28 @@ class AiModelAccessView(NetopsAPIView):
         )
         return Response(payload)
 
+    def delete(self, request, model_id):
+        with engine_connection() as conn:
+            payload = _call(
+                model_catalog_ops.delete_model_acl,
+                conn, self.netops_user(), model_id, request.query_params,
+            )
+            conn.commit()
+        mirror_event(
+            request,
+            action='aiops.model.access.delete',
+            title=f'移除 AI 模型访问控制 {model_id}',
+            summary=f"{payload.get('subject_type')}:{payload.get('subject_id')}",
+            severity='info',
+            resource_type='aiops_model',
+            resource_id=str(payload.get('model_id') or model_id),
+            metadata={
+                'subject_type': payload.get('subject_type'),
+                'subject_id': payload.get('subject_id'),
+            },
+        )
+        return Response(payload)
+
 
 class AiModelPreferenceView(NetopsAPIView):
     netops_module = 'knowledge'

@@ -324,11 +324,7 @@ def _allow_value(value) -> bool:
     raise ValueError('allow_access 必须是布尔值。')
 
 
-def set_model_acl(conn, user, model_id, data) -> dict:
-    """在调用方租户内新增或更新一条模型访问控制条目。"""
-    key = _text(model_id, 'model_id', MAX_MODEL_ID)
-    if not key:
-        raise ValueError('model_id 不能为空。')
+def _acl_subject(data) -> tuple[str, str]:
     payload = data if hasattr(data, 'get') else {}
     subject_type = str(payload.get('subject_type') or '').strip().lower()
     if subject_type not in ACL_SUBJECT_TYPES:
@@ -336,6 +332,16 @@ def set_model_acl(conn, user, model_id, data) -> dict:
     subject_id = _text(payload.get('subject_id'), 'subject_id', MAX_SUBJECT_ID)
     if not subject_id:
         raise ValueError('subject_id 不能为空。')
+    return subject_type, subject_id
+
+
+def set_model_acl(conn, user, model_id, data) -> dict:
+    """在调用方租户内新增或更新一条模型访问控制条目。"""
+    key = _text(model_id, 'model_id', MAX_MODEL_ID)
+    if not key:
+        raise ValueError('model_id 不能为空。')
+    payload = data if hasattr(data, 'get') else {}
+    subject_type, subject_id = _acl_subject(payload)
     allow_access = _allow_value(payload.get('allow_access'))
     if not conn.execute('SELECT id FROM ai_model WHERE id = ?', (key,)).fetchone():
         raise LookupError('模型不存在。')
@@ -452,4 +458,38 @@ def set_model_preference(conn, user, data) -> dict:
         'model_code': str(info.get('model_code') or ''),
         'created': existing is None,
         'updated_at': now,
+    }
+
+
+def delete_model_acl(conn, user, model_id, params) -> dict:
+    """移除当前租户下的一条模型访问控制条目。"""
+    key = _text(model_id, 'model_id', MAX_MODEL_ID)
+    if not key:
+        raise ValueError('model_id 不能为空。')
+    subject_type, subject_id = _acl_subject(params)
+    if not conn.execute('SELECT id FROM ai_model WHERE id = ?', (key,)).fetchone():
+        raise LookupError('模型不存在。')
+    tenant_id, _ = _tenant_user(user)
+    existing = conn.execute(
+        'SELECT id FROM ai_model_acl WHERE model_id = ? AND tenant_id = ? '
+        'AND subject_type = ? AND subject_id = ?',
+        (key, tenant_id, subject_type, subject_id),
+    ).fetchone()
+    if not existing:
+        raise LookupError('访问控制条目不存在。')
+    row = _row_dict(existing, ('id',))
+    conn.execute(
+        'DELETE FROM ai_model_acl WHERE id = ?', (str(row.get('id') or ''),),
+    )
+    remaining = conn.execute(
+        'SELECT COUNT(*) AS total FROM ai_model_acl '
+        'WHERE model_id = ? AND tenant_id = ?',
+        (key, tenant_id),
+    ).fetchone()
+    return {
+        'model_id': key,
+        'subject_type': subject_type,
+        'subject_id': subject_id,
+        'removed': True,
+        'open_to_all': _count(remaining) == 0,
     }
