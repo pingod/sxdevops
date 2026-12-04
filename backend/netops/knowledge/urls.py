@@ -44,6 +44,7 @@ from .model_views import (
     AiModelUpdateView,
     AiSemanticEmbeddingStatusView,
 )
+from .provider_views import AiProviderListView
 from .prompt_views import PromptViewSet
 from .usage_overview_views import AIUsageSummaryView
 from .security_views import (
@@ -164,6 +165,7 @@ urlpatterns = [
         name='netops-ai-usage-summary',
     ),
     path('ai/metrics/', AiRuntimeMetricsView.as_view(), name='netops-ai-metrics'),
+    path('ai/providers/', AiProviderListView.as_view(), name='netops-ai-providers'),
     path('ai/models/', AiModelListView.as_view(), name='netops-ai-models'),
     path(
         'ai/models/export/',

@@ -201,7 +201,7 @@
     <div class="section-toolbar catalog-toolbar">
       <div class="toolbar-head">
         <span class="toolbar-title">模型目录</span>
-        <span class="toolbar-desc">只读浏览已配置模型的类型、能力、上下文与成本；按租户 ACL 过滤，不返回提供商地址、密钥或租户标识</span>
+        <span class="toolbar-desc">浏览与维护已配置模型的类型、能力、上下文与成本；按租户 ACL 过滤，不返回提供商地址、密钥或租户标识</span>
       </div>
       <div class="health-toolbar">
         <el-input
@@ -213,15 +213,28 @@
           @keyup.enter="applyCatalogFilters"
           @clear="applyCatalogFilters"
         />
-        <el-input
+        <el-select
           v-model="catalogProvider"
           size="small"
-          placeholder="提供商 ID"
+          placeholder="全部提供商"
           clearable
-          style="width: 130px"
-          @keyup.enter="applyCatalogFilters"
+          filterable
+          allow-create
+          default-first-option
+          style="width: 160px"
+          @change="applyCatalogFilters"
           @clear="applyCatalogFilters"
-        />
+        >
+          <el-option
+            v-for="item in providers"
+            :key="item.id"
+            :label="`${item.name} (${item.id})`"
+            :value="item.id"
+          >
+            <span>{{ item.name }}</span>
+            <span class="provider-option-sub">{{ item.id }}</span>
+          </el-option>
+        </el-select>
         <el-select
           v-model="catalogType"
           size="small"
@@ -471,7 +484,21 @@
           <el-row :gutter="12">
             <el-col v-if="!editModelId" :span="12">
               <el-form-item label="提供商标识">
-                <el-input v-model="editForm.provider_id" maxlength="128" placeholder="ai_provider.id" />
+                <el-select
+                  v-model="editForm.provider_id"
+                  filterable
+                  allow-create
+                  default-first-option
+                  placeholder="选择或填写提供商"
+                  style="width: 100%"
+                >
+                  <el-option
+                    v-for="item in providers"
+                    :key="item.id"
+                    :label="`${item.name} (${item.id})`"
+                    :value="item.id"
+                  />
+                </el-select>
               </el-form-item>
             </el-col>
             <el-col :span="12">
@@ -701,6 +728,7 @@ import {
   getAiModelHealthSummary,
   getAiModelPreference,
   getAiModels,
+  getAiProviders,
   getAiSemanticEmbeddingStatus,
   setAiModelAccess,
   setAiModelPreference,
@@ -744,6 +772,7 @@ const catalogSearch = ref('')
 const catalogProvider = ref('')
 const catalogType = ref('')
 const catalogEnabled = ref(null)
+const providers = ref([])
 
 const embeddingLoading = ref(false)
 const embedding = reactive({
@@ -1255,6 +1284,15 @@ async function saveEdit() {
   }
 }
 
+async function loadProviders() {
+  try {
+    const data = await getAiProviders({ page: 1, page_size: 100 })
+    providers.value = data?.items || []
+  } catch {
+    providers.value = []
+  }
+}
+
 async function loadCatalog() {
   catalogLoading.value = true
   try {
@@ -1282,6 +1320,7 @@ onMounted(() => {
   load()
   loadEmbeddingStatus()
   loadPreference()
+  loadProviders()
   loadCatalog()
 })
 
@@ -1390,6 +1429,13 @@ defineExpose({ reload: load, reloadCatalog: loadCatalog, reloadEmbedding: loadEm
 .edit-switch-gap {
   display: inline-block;
   width: 16px;
+}
+
+.provider-option-sub {
+  float: right;
+  margin-left: 12px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
 }
 
 .delete-preview {

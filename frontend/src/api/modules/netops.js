@@ -1332,6 +1332,7 @@ export const deleteAiModelRoute = (scene) => request.delete(`/netops/ai/model-ro
 
 // ── AI 模型健康巡检（ai_model_health_check） ──
 export const getAiModelHealthSummary = (params = {}) => request.get('/netops/ai/model-health/summary/', { params })
+export const getAiProviders = (params = {}) => request.get('/netops/ai/providers/', { params })
 export const getAiModels = (params = {}) => request.get('/netops/ai/models/', { params })
 export const createAiModel = (data) => request.post('/netops/ai/models/', data)
 export const updateAiModel = (id, data) => request.put(`/netops/ai/models/${encodeURIComponent(id)}/`, data)
