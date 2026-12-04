@@ -9,6 +9,7 @@ from .asset_views import (
     ServerAssetDetailView,
     ServerAssetListView,
     ServerAssetOptionsView,
+    ServerAssetRotationStatusView,
     ServerAssetVerifyView,
 )
 from .diagnostic_views import (
@@ -64,6 +65,11 @@ urlpatterns = [
         'assets/servers/<str:asset_id>/verify/',
         ServerAssetVerifyView.as_view(),
         name='netops-server-asset-verify',
+    ),
+    path(
+        'assets/servers/<str:asset_id>/rotation-status/',
+        ServerAssetRotationStatusView.as_view(),
+        name='netops-server-asset-rotation-status',
     ),
     path(
         'assets/servers/<str:asset_id>/web-profiles/',

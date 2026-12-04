@@ -1307,6 +1307,7 @@ export const listServerAssets = (params = {}) => request.get('/netops/assets/ser
 export const getServerAsset = (id) => request.get(`/netops/assets/servers/${id}/`)
 export const getServerAssetOptions = () => request.get('/netops/assets/servers/options/')
 export const verifyServerAsset = (id) => request.post(`/netops/assets/servers/${id}/verify/`)
+export const getServerAssetRotationStatus = (id) => request.get(`/netops/assets/servers/${id}/rotation-status/`)
 export const listServerWebProfiles = (assetId) => request.get(`/netops/assets/servers/${assetId}/web-profiles/`)
 export const createServerWebProfile = (assetId, data) => request.post(`/netops/assets/servers/${assetId}/web-profiles/`, data)
 export const updateServerWebProfile = (assetId, profileId, data) => request.put(`/netops/assets/servers/${assetId}/web-profiles/${profileId}/`, data)

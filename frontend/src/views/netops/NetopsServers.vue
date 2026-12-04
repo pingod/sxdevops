@@ -267,6 +267,43 @@
           <div v-else class="server-detail-muted">该资产尚未关联到网络设备记录。</div>
         </div>
 
+        <div v-loading="rotationLoading" class="server-detail-section">
+          <div class="server-detail-section-head">
+            <div>
+              <div class="server-detail-section-title">密码轮换</div>
+              <div class="server-detail-muted">按资产关联设备展示最近一次密码轮换状态，不展示口令或密文。</div>
+            </div>
+            <el-button size="small" :loading="rotationLoading" @click="loadRotationStatus(detail.id)">刷新</el-button>
+          </div>
+          <el-alert
+            v-if="rotationError"
+            type="warning"
+            :closable="false"
+            show-icon
+            :title="rotationError"
+          />
+          <template v-else-if="rotationStatus">
+            <div class="server-detail-head" style="margin-bottom: 8px">
+              <el-tag :type="rotationTagType(rotationStatus.rotation_status)">
+                {{ rotationLabel(rotationStatus.rotation_status) }}
+              </el-tag>
+            </div>
+            <el-descriptions :column="2" border size="small">
+              <el-descriptions-item label="最近轮换">{{ formatTime(rotationStatus.password_last_rotated) }}</el-descriptions-item>
+              <el-descriptions-item label="生命周期">{{ rotationStatus.lifecycle_status || '-' }}</el-descriptions-item>
+            </el-descriptions>
+            <el-alert
+              v-if="rotationStatus.takeover_error"
+              type="error"
+              :closable="false"
+              show-icon
+              style="margin-top: 8px"
+              :title="rotationStatus.takeover_error"
+            />
+          </template>
+          <div v-else class="server-detail-muted">尚未获取轮换状态。</div>
+        </div>
+
         <div class="server-detail-section">
           <div class="server-detail-section-head">
             <div>
@@ -426,6 +463,7 @@ import {
   getAssetTree,
   getServerAsset,
   getServerAssetOptions,
+  getServerAssetRotationStatus,
   listServerAssets,
   listServerWebProfiles,
   updateServerWebProfile,
@@ -455,6 +493,24 @@ const detailVisible = ref(false)
 const detail = ref(null)
 const verifyLoading = ref(false)
 const verifyResult = ref(null)
+const rotationStatus = ref(null)
+const rotationLoading = ref(false)
+const rotationError = ref('')
+const ROTATION_STATUS_LABELS = {
+  none: '未关联设备',
+  pending: '待轮换',
+  rotating: '轮换中',
+  succeeded: '已轮换',
+  failed: '轮换失败',
+  skipped: '已跳过',
+  disabled: '已停用',
+}
+const ROTATION_STATUS_TYPES = {
+  succeeded: 'success',
+  failed: 'danger',
+  pending: 'warning',
+  rotating: 'warning',
+}
 
 const profiles = ref([])
 const profileLoading = ref(false)
@@ -512,6 +568,14 @@ function lifecycleTag(value) {
     retired: 'info',
     decommissioned: 'info',
   }[value] || 'info'
+}
+
+function rotationLabel(value) {
+  return ROTATION_STATUS_LABELS[value] || value || '-'
+}
+
+function rotationTagType(value) {
+  return ROTATION_STATUS_TYPES[value] || 'info'
 }
 
 function rackText(row) {
@@ -784,13 +848,28 @@ async function openDetail(row) {
   detailVisible.value = true
   verifyResult.value = null
   profiles.value = []
+  rotationStatus.value = null
+  rotationError.value = ''
   try {
     const data = await getServerAsset(row.id)
     if (data) detail.value = data
   } catch (error) {
     ElMessage.error(errorText(error, '加载资产详情失败'))
   }
-  await loadProfiles(row.id)
+  await Promise.all([loadProfiles(row.id), loadRotationStatus(row.id)])
+}
+
+async function loadRotationStatus(assetId) {
+  rotationLoading.value = true
+  rotationError.value = ''
+  try {
+    rotationStatus.value = await getServerAssetRotationStatus(assetId)
+  } catch (error) {
+    rotationStatus.value = null
+    rotationError.value = errorText(error, '加载密码轮换状态失败')
+  } finally {
+    rotationLoading.value = false
+  }
 }
 
 onMounted(() => {

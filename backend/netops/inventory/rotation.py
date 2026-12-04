@@ -50,6 +50,45 @@ def _job_row(row):
     return row if isinstance(row, dict) else dict(row)
 
 
+def get_asset_rotation_status(conn, asset_id):
+    """按物理资产返回其关联设备的密码轮换状态（只读）。
+
+    对齐上游 ``GET /assets/{asset_id}/rotation-status``：资产不存在时抛
+    ``LookupError``（404）；资产未关联设备时返回 ``rotation_status='none'``；
+    其余字段按白名单投影，``takeover_error`` 截断到 500 字符。
+    """
+    key = str(asset_id or '').strip()
+    asset = conn.execute(
+        'SELECT id FROM physical_assets WHERE id = ?', (key,),
+    ).fetchone()
+    if not asset:
+        raise LookupError('资产不存在。')
+    row = conn.execute(
+        """SELECT rotation_status, lifecycle_status, password_last_rotated,
+                  takeover_error
+             FROM devices
+            WHERE asset_id = ?
+            ORDER BY id
+            LIMIT 1""",
+        (key,),
+    ).fetchone()
+    if not row:
+        return {
+            'asset_id': key,
+            'rotation_status': 'none',
+            'lifecycle_status': '',
+            'password_last_rotated': '',
+            'takeover_error': '',
+        }
+    return {
+        'asset_id': key,
+        'rotation_status': str(row['rotation_status'] or '').strip(),
+        'lifecycle_status': str(row['lifecycle_status'] or 'staging').strip(),
+        'password_last_rotated': str(row['password_last_rotated'] or '').strip(),
+        'takeover_error': str(row['takeover_error'] or '').strip()[:500],
+    }
+
+
 def list_rotation_jobs(conn, credential_id, *, page=1, page_size=ROTATION_PAGE_SIZE):
     page = max(int(page or 1), 1)
     page_size = min(max(int(page_size or ROTATION_PAGE_SIZE), 1), ROTATION_MAX_PAGE_SIZE)

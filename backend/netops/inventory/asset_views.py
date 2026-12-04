@@ -14,7 +14,7 @@ from netops.core.audit import mirror_event, mirror_failure
 from netops.core.db import engine_connection
 from netops.core.views import NetopsAPIView, translate_engine_exception
 
-from . import asset_ops, asset_summary, asset_tree, asset_verify_ops, inventory_summary
+from . import asset_ops, asset_summary, asset_tree, asset_verify_ops, inventory_summary, rotation
 
 PERMISSION = 'netops.device.view'
 
@@ -66,6 +66,23 @@ class ServerAssetDetailView(NetopsAPIView):
         if not item:
             raise NotFound('服务器资产不存在。')
         return Response(item)
+
+
+class ServerAssetRotationStatusView(NetopsAPIView):
+    """按资产返回关联设备的密码轮换状态（只读，不含口令或密文）。"""
+
+    netops_module = 'inventory'
+    required_permissions = (PERMISSION,)
+
+    def get(self, request, asset_id):
+        try:
+            with engine_connection() as conn:
+                payload = rotation.get_asset_rotation_status(conn, asset_id)
+        except LookupError as exc:
+            raise NotFound(str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+            raise translate_engine_exception(exc) from exc
+        return Response(payload)
 
 
 class ServerAssetVerifyView(NetopsAPIView):
