@@ -41,6 +41,7 @@ from .model_views import (
     AiModelExportView,
     AiModelListView,
     AiModelPreferenceView,
+    AiModelUpdateView,
     AiSemanticEmbeddingStatusView,
 )
 from .prompt_views import PromptViewSet
@@ -188,6 +189,11 @@ urlpatterns = [
         'ai/models/<str:model_id>/access/',
         AiModelAccessView.as_view(),
         name='netops-ai-model-access',
+    ),
+    path(
+        'ai/models/<str:model_id>/',
+        AiModelUpdateView.as_view(),
+        name='netops-ai-model-detail',
     ),
     path('ai/audit/', AIAuditView.as_view(), name='netops-ai-audit'),
     path('ai/status/', AIStatusView.as_view(), name='netops-ai-status'),

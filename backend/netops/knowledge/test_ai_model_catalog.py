@@ -1,4 +1,4 @@
-"""AI 模型目录只读接口的单元测试（不访问真实数据库）。"""
+"""AI 模型目录与访问控制接口的单元测试（不访问真实数据库）。"""
 import os
 from types import SimpleNamespace
 from unittest import mock
@@ -11,12 +11,14 @@ os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops.knowledge import model_catalog_ops as ops
 from netops.knowledge import model_views
+from netops.core.views import NetopsConflict
 from netops.knowledge.model_views import (
     AiModelAccessView,
     AiModelDeletePreviewView,
     AiModelExportView,
     AiModelListView,
     AiModelPreferenceView,
+    AiModelUpdateView,
 )
 
 
@@ -47,7 +49,8 @@ class _Conn:
 
 def _row(**overrides):
     values = {
-        'id': 'm1', 'provider_id': 'p1', 'name': 'GPT-4o', 'model_code': 'gpt-4o',
+        'id': 'm1', 'provider_id': 'p1', 'name': 'GPT-4o', 'display_name': 'GPT-4o',
+        'model_code': 'gpt-4o',
         'model_type': 'chat', 'thinking_supported': 0, 'tool_call_supported': 1,
         'json_supported': 1, 'stream_supported': 1, 'context_length': 131072,
         'max_output_tokens': 16384, 'default_temperature': 0.7,
@@ -790,3 +793,177 @@ class ModelExportViewTests(SimpleTestCase):
         self.assertIn('m1,GPT-4o', bytes(response.content).decode('utf-8-sig'))
         self.assertEqual(export_models.call_args.args[2], request.query_params)
         mirror.assert_called_once()
+
+
+class ModelUpdateTests(SimpleTestCase):
+    def test_route_reverses(self):
+        self.assertEqual(
+            reverse('netops-ai-model-detail', kwargs={'model_id': 'm1'}),
+            '/api/netops/ai/models/m1/',
+        )
+
+    def test_requires_config_manage(self):
+        self.assertEqual(
+            AiModelUpdateView.required_permissions, ('aiops.config.manage',),
+        )
+
+    def test_updates_enabled_and_returns_projection(self):
+        conn = _Conn([
+            _Cursor(one=('m1', 'p1')),
+            _Cursor(),
+            _Cursor(one=_row(enabled=0)),
+        ])
+        payload = ops.update_model(conn, {}, 'm1', {'enabled': False})
+        self.assertFalse(payload['enabled'])
+        self.assertEqual(payload['updated_fields'], ['enabled'])
+        sql, args = conn.queries[1]
+        self.assertTrue(sql.startswith(
+            'UPDATE ai_model SET enabled = ?, updated_at = ? WHERE id = ?',
+        ))
+        self.assertEqual(args[0], 0)
+        self.assertEqual(args[-1], 'm1')
+        self.assertIn('SELECT id, provider_id FROM ai_model', conn.queries[0][0])
+
+    def test_empty_payload_is_rejected(self):
+        conn = _Conn([])
+        with self.assertRaisesMessage(ValueError, '至少需要提供一个可修改字段'):
+            ops.update_model(conn, {}, 'm1', {})
+        self.assertEqual(conn.queries, [])
+
+    def test_unknown_fields_do_not_write(self):
+        conn = _Conn([])
+        with self.assertRaisesMessage(ValueError, '至少需要提供一个可修改字段'):
+            ops.update_model(conn, {}, 'm1', {'provider_id': 'p2', 'id': 'x'})
+        self.assertEqual(conn.queries, [])
+
+    def test_missing_model_is_not_found(self):
+        conn = _Conn([_Cursor(one=None)])
+        with self.assertRaisesMessage(LookupError, '模型不存在'):
+            ops.update_model(conn, {}, 'missing', {'enabled': True})
+        self.assertEqual(len(conn.queries), 1)
+
+    def test_duplicate_model_code_is_conflict(self):
+        conn = _Conn([_Cursor(one=('m1', 'p1')), _Cursor(one=('m9',))])
+        with self.assertRaisesMessage(FileExistsError, '模型编码'):
+            ops.update_model(conn, {}, 'm1', {'model_code': 'gpt-4o'})
+        self.assertEqual(len(conn.queries), 2)
+        self.assertNotIn('UPDATE ai_model SET model_code', conn.queries[1][0])
+
+    def test_default_flag_clears_other_models(self):
+        conn = _Conn([
+            _Cursor(one=('m1', 'p1')),
+            _Cursor(),
+            _Cursor(),
+            _Cursor(one=_row(is_default=1)),
+        ])
+        payload = ops.update_model(conn, {}, 'm1', {'is_default': True})
+        self.assertTrue(payload['is_default'])
+        self.assertEqual(
+            conn.queries[1],
+            ('UPDATE ai_model SET is_default = 0 WHERE id <> ?', ('m1',)),
+        )
+
+    def test_invalid_values_are_rejected_before_write(self):
+        cases = [
+            ({'priority': 0}, 'priority 不能小于 1'),
+            ({'context_length': 8}, 'context_length 不能小于 1024'),
+            ({'model_type': 'image'}, 'model_type 仅支持'),
+            ({'enabled': 'maybe'}, 'enabled 必须是布尔值'),
+            ({'enabled': None}, '至少需要提供一个可修改字段'),
+            ({'default_temperature': 2.5}, 'default_temperature 必须在 0.0–2.0 之间'),
+            ({'cost_input_per_1k': -1}, 'cost_input_per_1k 不能小于 0.0'),
+            ({'name': '   '}, 'name 不能为空'),
+            ({'model_code': 'x' * 257}, 'model_code 不能超过 256'),
+        ]
+        for data, message in cases:
+            conn = _Conn([])
+            with self.assertRaisesMessage(ValueError, message):
+                ops.update_model(conn, {}, 'm1', data)
+            self.assertEqual(conn.queries, [])
+
+
+class ModelUpdateViewTests(SimpleTestCase):
+    def _manager(self, conn):
+        manager = mock.MagicMock()
+        manager.__enter__.return_value = conn
+        manager.__exit__.return_value = False
+        return manager
+
+    def test_put_commits_and_mirrors_field_names(self):
+        request = _request()
+        request.method = 'PUT'
+        request.data = {'enabled': False}
+        conn = _Conn([])
+        payload = {'id': 'm1', 'enabled': False, 'updated_fields': ['enabled']}
+        with mock.patch.object(
+            AiModelUpdateView, 'netops_user', return_value={'username': 'alice'},
+        ), mock.patch.object(
+            model_views, 'engine_connection', return_value=self._manager(conn),
+        ), mock.patch.object(
+            ops, 'update_model', return_value=payload,
+        ) as update_model, mock.patch.object(
+            model_views, 'mirror_event',
+        ) as mirror:
+            view = AiModelUpdateView()
+            view.request = request
+            response = view.put(request, 'm1')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, payload)
+        self.assertTrue(conn.committed)
+        self.assertEqual(update_model.call_args.args[2], 'm1')
+        mirror.assert_called_once()
+        self.assertEqual(
+            mirror.call_args.kwargs['action'], 'aiops.model.update',
+        )
+        self.assertEqual(
+            mirror.call_args.kwargs['metadata'], {'updated_fields': ['enabled']},
+        )
+
+    def test_maps_missing_model_to_404(self):
+        request = _request()
+        request.method = 'PUT'
+        request.data = {'enabled': True}
+        with mock.patch.object(
+            AiModelUpdateView, 'netops_user', return_value={'username': 'alice'},
+        ), mock.patch.object(
+            model_views, 'engine_connection', return_value=self._manager(_Conn([])),
+        ), mock.patch.object(
+            ops, 'update_model', side_effect=LookupError('模型不存在。'),
+        ):
+            view = AiModelUpdateView()
+            view.request = request
+            with self.assertRaisesMessage(NotFound, '模型不存在'):
+                view.put(request, 'missing')
+
+    def test_maps_duplicate_code_to_conflict(self):
+        request = _request()
+        request.method = 'PUT'
+        request.data = {'model_code': 'gpt-4o'}
+        with mock.patch.object(
+            AiModelUpdateView, 'netops_user', return_value={'username': 'alice'},
+        ), mock.patch.object(
+            model_views, 'engine_connection', return_value=self._manager(_Conn([])),
+        ), mock.patch.object(
+            ops, 'update_model',
+            side_effect=FileExistsError('该提供商下已存在相同的模型编码。'),
+        ):
+            view = AiModelUpdateView()
+            view.request = request
+            with self.assertRaises(NetopsConflict):
+                view.put(request, 'm1')
+
+    def test_maps_invalid_payload_to_400(self):
+        request = _request()
+        request.method = 'PUT'
+        request.data = {'enabled': 'maybe'}
+        with mock.patch.object(
+            AiModelUpdateView, 'netops_user', return_value={'username': 'alice'},
+        ), mock.patch.object(
+            model_views, 'engine_connection', return_value=self._manager(_Conn([])),
+        ), mock.patch.object(
+            ops, 'update_model', side_effect=ValueError('enabled 必须是布尔值。'),
+        ):
+            view = AiModelUpdateView()
+            view.request = request
+            with self.assertRaisesMessage(ValidationError, 'enabled 必须是布尔值'):
+                view.put(request, 'm1')

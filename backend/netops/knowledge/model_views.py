@@ -166,6 +166,31 @@ class AiModelPreferenceView(NetopsAPIView):
         return Response(payload)
 
 
+class AiModelUpdateView(NetopsAPIView):
+    netops_module = 'knowledge'
+    required_permissions = ('aiops.config.manage',)
+
+    def put(self, request, model_id):
+        with engine_connection() as conn:
+            payload = _call(
+                model_catalog_ops.update_model,
+                conn, self.netops_user(), model_id, request.data or {},
+            )
+            conn.commit()
+        fields = payload.get('updated_fields') or []
+        mirror_event(
+            request,
+            action='aiops.model.update',
+            title=f"更新 AI 模型 {payload.get('id') or model_id}",
+            summary=','.join(fields),
+            severity='info',
+            resource_type='aiops_model',
+            resource_id=str(payload.get('id') or model_id),
+            metadata={'updated_fields': fields},
+        )
+        return Response(payload)
+
+
 class AiModelExportView(NetopsAPIView):
     netops_module = 'knowledge'
     required_permissions = ('aiops.config.view',)

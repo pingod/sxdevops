@@ -335,10 +335,19 @@
       <el-table-column
         v-if="canManage || canSetDefault"
         label="操作"
-        width="200"
+        width="250"
         fixed="right"
       >
         <template #default="{ row }">
+          <el-button
+            v-if="canManage"
+            size="small"
+            link
+            type="primary"
+            @click="openEdit(row)"
+          >
+            编辑
+          </el-button>
           <el-button
             v-if="canSetDefault"
             size="small"
@@ -376,7 +385,7 @@
 
     <div class="catalog-footer">
       <span class="health-summary">
-        共 {{ catalogTotal }} 个模型；目录为只读视图，停用模型仍会显示。我的默认模型：{{ preference.model_name || preference.model_id || '未设置' }}
+        共 {{ catalogTotal }} 个模型；目录按当前筛选展示，停用模型仍会显示。我的默认模型：{{ preference.model_name || preference.model_id || '未设置' }}
       </span>
       <el-pagination
         v-if="catalogTotal > catalogPageSize"
@@ -432,6 +441,144 @@
       </div>
       <template #footer>
         <el-button size="small" @click="deletePreviewVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="editVisible" title="编辑模型" width="640px">
+      <div v-loading="editSaving" class="delete-preview">
+        <el-form label-width="110px" size="small">
+          <el-row :gutter="12">
+            <el-col :span="12">
+              <el-form-item label="名称">
+                <el-input v-model="editForm.name" maxlength="128" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="12">
+              <el-form-item label="模型编码">
+                <el-input v-model="editForm.model_code" maxlength="256" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="12">
+              <el-form-item label="显示名称">
+                <el-input v-model="editForm.display_name" maxlength="128" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="12">
+              <el-form-item label="类型">
+                <el-select v-model="editForm.model_type" style="width: 100%">
+                  <el-option
+                    v-for="item in MODEL_TYPES"
+                    :key="item"
+                    :label="item"
+                    :value="item"
+                  />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :span="12">
+              <el-form-item label="上下文">
+                <el-input-number
+                  v-model="editForm.context_length"
+                  :min="1024"
+                  :step="1024"
+                  controls-position="right"
+                  style="width: 100%"
+                />
+              </el-form-item>
+            </el-col>
+            <el-col :span="12">
+              <el-form-item label="最大输出">
+                <el-input-number
+                  v-model="editForm.max_output_tokens"
+                  :min="128"
+                  :step="128"
+                  controls-position="right"
+                  style="width: 100%"
+                />
+              </el-form-item>
+            </el-col>
+            <el-col :span="12">
+              <el-form-item label="默认最大 Tokens">
+                <el-input-number
+                  v-model="editForm.default_max_tokens"
+                  :min="1"
+                  :step="256"
+                  controls-position="right"
+                  style="width: 100%"
+                />
+              </el-form-item>
+            </el-col>
+            <el-col :span="12">
+              <el-form-item label="默认温度">
+                <el-input-number
+                  v-model="editForm.default_temperature"
+                  :min="0"
+                  :max="2"
+                  :step="0.1"
+                  :precision="2"
+                  controls-position="right"
+                  style="width: 100%"
+                />
+              </el-form-item>
+            </el-col>
+            <el-col :span="12">
+              <el-form-item label="优先级">
+                <el-input-number
+                  v-model="editForm.priority"
+                  :min="1"
+                  :step="1"
+                  controls-position="right"
+                  style="width: 100%"
+                />
+              </el-form-item>
+            </el-col>
+            <el-col :span="12">
+              <el-form-item label="输入成本/1K">
+                <el-input-number
+                  v-model="editForm.cost_input_per_1k"
+                  :min="0"
+                  :step="0.001"
+                  :precision="4"
+                  controls-position="right"
+                  style="width: 100%"
+                />
+              </el-form-item>
+            </el-col>
+            <el-col :span="12">
+              <el-form-item label="输出成本/1K">
+                <el-input-number
+                  v-model="editForm.cost_output_per_1k"
+                  :min="0"
+                  :step="0.001"
+                  :precision="4"
+                  controls-position="right"
+                  style="width: 100%"
+                />
+              </el-form-item>
+            </el-col>
+          </el-row>
+          <el-form-item label="状态">
+            <el-switch v-model="editForm.enabled" active-text="启用" inactive-text="停用" />
+            <span class="edit-switch-gap" />
+            <el-switch v-model="editForm.is_default" active-text="全局默认" inactive-text="非默认" />
+          </el-form-item>
+          <el-form-item label="能力">
+            <el-checkbox v-model="editForm.thinking_supported">推理</el-checkbox>
+            <el-checkbox v-model="editForm.tool_call_supported">工具调用</el-checkbox>
+            <el-checkbox v-model="editForm.json_supported">JSON</el-checkbox>
+            <el-checkbox v-model="editForm.stream_supported">流式</el-checkbox>
+          </el-form-item>
+        </el-form>
+        <div class="health-hint">
+          <el-icon><InfoFilled /></el-icon>
+          <span>设为全局默认会清除其他模型的默认位；停用后对话与场景路由不会再选用该模型。</span>
+        </div>
+      </div>
+      <template #footer>
+        <el-button size="small" @click="editVisible = false">取消</el-button>
+        <el-button size="small" type="primary" :loading="editSaving" @click="saveEdit">
+          保存
+        </el-button>
       </template>
     </el-dialog>
 
@@ -529,6 +676,7 @@ import {
   getAiSemanticEmbeddingStatus,
   setAiModelAccess,
   setAiModelPreference,
+  updateAiModel,
   runAiModelHealthCheck,
   runAiModelHealthCheckAll,
 } from '@/api/modules/netops'
@@ -630,6 +778,30 @@ const deletePreview = reactive({
   routes: [],
   message_count: 0,
   can_delete: true,
+})
+
+const MODEL_TYPES = ['chat', 'reasoning', 'embedding', 'rerank']
+const editVisible = ref(false)
+const editSaving = ref(false)
+const editModelId = ref('')
+const editForm = reactive({
+  name: '',
+  display_name: '',
+  model_code: '',
+  model_type: 'chat',
+  context_length: 131072,
+  max_output_tokens: 16384,
+  default_max_tokens: 4096,
+  default_temperature: 0.7,
+  priority: 10,
+  cost_input_per_1k: 0,
+  cost_output_per_1k: 0,
+  enabled: true,
+  is_default: false,
+  thinking_supported: false,
+  tool_call_supported: true,
+  json_supported: true,
+  stream_supported: true,
 })
 
 const CAPABILITY_LABELS = [
@@ -920,6 +1092,71 @@ async function openDeletePreview(row) {
   }
 }
 
+function openEdit(row) {
+  editModelId.value = row.id
+  Object.assign(editForm, {
+    name: row.name || '',
+    display_name: row.display_name || '',
+    model_code: row.model_code || '',
+    model_type: row.model_type || 'chat',
+    context_length: Number(row.context_length) || 1024,
+    max_output_tokens: Number(row.max_output_tokens) || 128,
+    default_max_tokens: Number(row.default_max_tokens) || 1,
+    default_temperature: Number(row.default_temperature) || 0,
+    priority: Number(row.priority) || 1,
+    cost_input_per_1k: Number(row.cost_input_per_1k) || 0,
+    cost_output_per_1k: Number(row.cost_output_per_1k) || 0,
+    enabled: Boolean(row.enabled),
+    is_default: Boolean(row.is_default),
+    thinking_supported: Boolean(row.thinking_supported),
+    tool_call_supported: Boolean(row.tool_call_supported),
+    json_supported: Boolean(row.json_supported),
+    stream_supported: Boolean(row.stream_supported),
+  })
+  editVisible.value = true
+}
+
+async function saveEdit() {
+  if (!editForm.name.trim()) {
+    ElMessage.warning('名称不能为空')
+    return
+  }
+  if (!editForm.model_code.trim()) {
+    ElMessage.warning('模型编码不能为空')
+    return
+  }
+  editSaving.value = true
+  try {
+    await updateAiModel(editModelId.value, {
+      name: editForm.name.trim(),
+      display_name: editForm.display_name.trim(),
+      model_code: editForm.model_code.trim(),
+      model_type: editForm.model_type,
+      context_length: editForm.context_length,
+      max_output_tokens: editForm.max_output_tokens,
+      default_max_tokens: editForm.default_max_tokens,
+      default_temperature: editForm.default_temperature,
+      priority: editForm.priority,
+      cost_input_per_1k: editForm.cost_input_per_1k,
+      cost_output_per_1k: editForm.cost_output_per_1k,
+      enabled: editForm.enabled,
+      is_default: editForm.is_default,
+      thinking_supported: editForm.thinking_supported,
+      tool_call_supported: editForm.tool_call_supported,
+      json_supported: editForm.json_supported,
+      stream_supported: editForm.stream_supported,
+    })
+    ElMessage.success('模型已更新')
+    editVisible.value = false
+    await loadCatalog()
+    if (preference.model_id === editModelId.value) await loadPreference()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '更新模型失败'))
+  } finally {
+    editSaving.value = false
+  }
+}
+
 async function loadCatalog() {
   catalogLoading.value = true
   try {
@@ -1050,6 +1287,11 @@ defineExpose({ reload: load, reloadCatalog: loadCatalog, reloadEmbedding: loadEm
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.edit-switch-gap {
+  display: inline-block;
+  width: 16px;
 }
 
 .delete-preview {

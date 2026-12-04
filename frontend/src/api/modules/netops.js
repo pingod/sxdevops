@@ -1333,6 +1333,7 @@ export const deleteAiModelRoute = (scene) => request.delete(`/netops/ai/model-ro
 // ── AI 模型健康巡检（ai_model_health_check） ──
 export const getAiModelHealthSummary = (params = {}) => request.get('/netops/ai/model-health/summary/', { params })
 export const getAiModels = (params = {}) => request.get('/netops/ai/models/', { params })
+export const updateAiModel = (id, data) => request.put(`/netops/ai/models/${encodeURIComponent(id)}/`, data)
 export const getAiModelDeletePreview = (id) => request.get(`/netops/ai/models/${encodeURIComponent(id)}/delete-preview/`)
 export const getAiSemanticEmbeddingStatus = () => request.get('/netops/ai/models/semantic-embedding/status/')
 export const getAiModelAccess = (id) => request.get(`/netops/ai/models/${encodeURIComponent(id)}/access/`)

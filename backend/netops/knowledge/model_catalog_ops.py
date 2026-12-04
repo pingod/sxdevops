@@ -1,9 +1,10 @@
 """AI 模型目录（适配层）。
 
-只读浏览引擎 ``ai_model`` 中已配置的模型，并复刻上游的 ACL 可见性：
+浏览与维护引擎 ``ai_model`` 中已配置的模型，并复刻上游的 ACL 可见性：
 - 调用者租户下没有任何 ACL 记录时模型对全部账号可见；
 - 存在 ACL 记录时，只有显式允许且匹配角色、用户或租户的模型可见；
-- 只投影模型能力、成本与健康摘要，不返回提供商地址、密钥或租户标识。
+- 目录与导出只投影模型能力、成本与健康摘要，更新只写白名单字段；
+- 响应不返回提供商地址、密钥或租户标识。
 """
 from __future__ import annotations
 
@@ -37,7 +38,7 @@ CAPABILITY_LABELS = (
     ('stream_supported', 'stream'),
 )
 MODEL_COLUMNS = (
-    'id', 'provider_id', 'name', 'model_code', 'model_type',
+    'id', 'provider_id', 'name', 'display_name', 'model_code', 'model_type',
     'thinking_supported', 'tool_call_supported', 'json_supported',
     'stream_supported', 'context_length', 'max_output_tokens',
     'default_temperature', 'default_max_tokens', 'enabled', 'is_default',
@@ -50,6 +51,26 @@ BOOL_FIELDS = (
     'stream_supported', 'enabled', 'is_default',
 )
 FLOAT_FIELDS = ('default_temperature', 'cost_input_per_1k', 'cost_output_per_1k')
+MODEL_TYPES = ('chat', 'reasoning', 'embedding', 'rerank')
+UPDATE_TEXT_FIELDS = {'name': 128, 'display_name': 128, 'model_code': 256}
+UPDATE_INT_FIELDS = {
+    'context_length': 1024,
+    'max_output_tokens': 128,
+    'default_max_tokens': 1,
+    'priority': 1,
+}
+UPDATE_FLOAT_FIELDS = {
+    'default_temperature': (0.0, 2.0),
+    'cost_input_per_1k': (0.0, None),
+    'cost_output_per_1k': (0.0, None),
+}
+UPDATE_FIELDS = (
+    'name', 'display_name', 'model_code', 'model_type',
+    'thinking_supported', 'tool_call_supported', 'json_supported',
+    'stream_supported', 'context_length', 'max_output_tokens',
+    'default_max_tokens', 'default_temperature', 'priority',
+    'enabled', 'is_default', 'cost_input_per_1k', 'cost_output_per_1k',
+)
 
 
 def _text(value, field: str, limit: int) -> str:
@@ -131,6 +152,7 @@ def _project(row) -> dict:
         'id': str(item.get('id') or ''),
         'provider_id': str(item.get('provider_id') or ''),
         'name': str(item.get('name') or ''),
+        'display_name': str(item.get('display_name') or ''),
         'model_code': str(item.get('model_code') or ''),
         'model_type': str(item.get('model_type') or 'chat'),
         'context_length': int(item.get('context_length') or 0),
@@ -281,6 +303,103 @@ def delete_preview(conn, model_id) -> dict:
         'message_count': message_count,
         'can_delete': not routes and not message_count,
     }
+
+
+def _int_value(value, field: str, minimum: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise ValueError(f'{field} 必须是整数。') from None
+    if number < minimum:
+        raise ValueError(f'{field} 不能小于 {minimum}。')
+    return number
+
+
+def _float_value(value, field: str, minimum: float, maximum) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f'{field} 必须是数字。') from None
+    if number < minimum or (maximum is not None and number > maximum):
+        if maximum is None:
+            raise ValueError(f'{field} 不能小于 {minimum}。')
+        raise ValueError(f'{field} 必须在 {minimum}–{maximum} 之间。')
+    return number
+
+
+def _update_value(field: str, value):
+    if field in UPDATE_TEXT_FIELDS:
+        text = _text(value, field, UPDATE_TEXT_FIELDS[field])
+        if field in ('name', 'model_code') and not text:
+            raise ValueError(f'{field} 不能为空。')
+        return text
+    if field == 'model_type':
+        model_type = _text(value, field, MAX_MODEL_TYPE).lower()
+        if model_type not in MODEL_TYPES:
+            raise ValueError(f"model_type 仅支持 {', '.join(MODEL_TYPES)}。")
+        return model_type
+    if field in BOOL_FIELDS:
+        parsed = _bool(value, field)
+        if parsed is None:
+            raise ValueError(f'{field} 必须是布尔值。')
+        return parsed
+    if field in UPDATE_INT_FIELDS:
+        return _int_value(value, field, UPDATE_INT_FIELDS[field])
+    minimum, maximum = UPDATE_FLOAT_FIELDS[field]
+    return _float_value(value, field, minimum, maximum)
+
+
+def update_model(conn, user, model_id, data) -> dict:
+    """按白名单更新单个模型参数并返回目录结构的最新条目。"""
+    del user  # 更新范围由权限码收敛，不按租户裁剪
+    key = _text(model_id, 'model_id', MAX_MODEL_ID)
+    if not key:
+        raise ValueError('model_id 不能为空。')
+    payload = data if hasattr(data, 'get') else {}
+    changes = {}
+    for field in UPDATE_FIELDS:
+        if field in payload:
+            value = payload.get(field)
+            if value is None:
+                continue
+            changes[field] = _update_value(field, value)
+    if not changes:
+        raise ValueError('至少需要提供一个可修改字段。')
+    current = conn.execute(
+        'SELECT id, provider_id FROM ai_model WHERE id = ?', (key,),
+    ).fetchone()
+    if not current:
+        raise LookupError('模型不存在。')
+    provider_id = str(
+        _row_dict(current, ('id', 'provider_id')).get('provider_id') or '',
+    )
+    if 'model_code' in changes:
+        duplicate = conn.execute(
+            'SELECT id FROM ai_model WHERE provider_id = ? '
+            'AND model_code = ? AND id <> ?',
+            (provider_id, changes['model_code'], key),
+        ).fetchone()
+        if duplicate:
+            raise FileExistsError('该提供商下已存在相同的模型编码。')
+    if changes.get('is_default'):
+        conn.execute('UPDATE ai_model SET is_default = 0 WHERE id <> ?', (key,))
+    values = tuple(
+        int(value) if field in BOOL_FIELDS else value
+        for field, value in changes.items()
+    )
+    assignments = ', '.join(f'{field} = ?' for field in changes)
+    conn.execute(
+        f'UPDATE ai_model SET {assignments}, updated_at = ? WHERE id = ?',
+        values + (datetime.now(timezone.utc).isoformat(), key),
+    )
+    row = conn.execute(
+        f"SELECT {', '.join(MODEL_COLUMNS)} FROM ai_model WHERE id = ?", (key,),
+    ).fetchone()
+    if not row:
+        raise LookupError('模型不存在。')
+    result = _project(row)
+    result['updated_fields'] = list(changes)
+    return result
 
 
 def _tenant_user(user) -> tuple[str, str]:
