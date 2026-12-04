@@ -53,6 +53,25 @@ def _require_manage(request):
         raise PermissionDenied('没有管理网络监控配置的权限。')
 
 
+def _collector_endpoint_payload(payload):
+    """端点校验只透出固定白名单字段，丢弃引擎可能追加的其他键。"""
+    data = payload if isinstance(payload, dict) else {}
+    raw_port = data.get('grpc_port')
+    try:
+        port = int(raw_port) if raw_port is not None else None
+    except (TypeError, ValueError):
+        port = None
+    return {
+        'collector_id': str(data.get('collector_id') or ''),
+        'valid': bool(data.get('valid')),
+        'target_address': str(data.get('target_address') or ''),
+        'grpc_port': port,
+        'endpoint_configured': bool(data.get('endpoint_configured')),
+        'error_code': str(data.get('error_code') or ''),
+        'message': str(data.get('message') or ''),
+    }
+
+
 def _page(request, default_size=20):
     try:
         page = max(1, int(request.query_params.get('page') or 1))
@@ -75,6 +94,7 @@ class TelemetryViewSet(NetopsServiceViewSet):
     rbac_permissions = {
         'destroy': 'netops.monitoring.manage',
         'simulate': 'netops.monitoring.manage',
+        'collector_endpoint_validate': 'netops.monitoring.manage',
     }
 
     def _service(self):
@@ -392,6 +412,19 @@ class TelemetryViewSet(NetopsServiceViewSet):
             self._service().collector_capacity, collector_id, self.netops_user(),
         )
         return Response(payload)
+
+    @action(
+        detail=False, methods=['post'],
+        url_path=r'collectors/(?P<collector_id>[^/.]+)/endpoint/validate',
+    )
+    def collector_endpoint_validate(self, request, collector_id=None):
+        """只读校验采集器的设备侧目标端点，不修改环境变量。"""
+        _require_manage(request)
+        payload = _run(
+            self._service().validate_collector_endpoint,
+            collector_id, self.netops_user(),
+        )
+        return Response(_collector_endpoint_payload(payload))
 
     # ----- SNMP 采集器 -----
 

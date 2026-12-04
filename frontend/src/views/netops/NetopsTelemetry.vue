@@ -195,9 +195,10 @@
                 <el-button link type="primary" size="small" @click.stop="openCapacity(row)">查看</el-button>
               </template>
             </el-table-column>
-            <el-table-column v-if="canManage" label="操作" width="190" fixed="right">
+            <el-table-column v-if="canManage" label="操作" width="240" fixed="right">
               <template #default="{ row }">
                 <el-button link type="primary" size="small" @click.stop="publishCollector(row)">发布</el-button>
+                <el-button link type="primary" size="small" @click.stop="openEndpoint(row)">校验端点</el-button>
                 <el-button link type="primary" size="small" @click.stop="openCollectorDialog(row)">编辑</el-button>
                 <el-button
                   link
@@ -268,6 +269,31 @@
         <el-descriptions-item label="消息字节">{{ capacity.message_bytes ?? '-' }}</el-descriptions-item>
         <el-descriptions-item label="队列字节">{{ capacity.queue_bytes ?? '-' }}</el-descriptions-item>
       </el-descriptions>
+    </el-dialog>
+
+    <el-dialog v-model="endpointVisible" title="采集器端点校验" width="560px">
+      <template v-if="endpoint">
+        <el-alert
+          v-if="!endpoint.valid"
+          type="warning"
+          :closable="false"
+          show-icon
+          :title="endpoint.message || '设备侧端点尚未配置'"
+          style="margin-bottom: 12px"
+        />
+        <el-descriptions :column="1" border size="small">
+          <el-descriptions-item label="采集器">{{ endpoint.collector_id || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="可用性">
+            <el-tag size="small" :type="endpoint.valid ? 'success' : 'warning'">
+              {{ endpoint.valid ? '可用' : '不可用' }}
+            </el-tag>
+          </el-descriptions-item>
+          <el-descriptions-item label="目标地址">{{ endpoint.target_address || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="gRPC 端口">{{ endpoint.grpc_port ?? '-' }}</el-descriptions-item>
+          <el-descriptions-item label="端点已配置">{{ endpoint.endpoint_configured ? '是' : '否' }}</el-descriptions-item>
+          <el-descriptions-item label="错误码">{{ endpoint.error_code || '-' }}</el-descriptions-item>
+        </el-descriptions>
+      </template>
     </el-dialog>
 
     <el-dialog v-model="simulateVisible" title="模拟推送结果" width="720px">
@@ -505,6 +531,7 @@ import {
   simulateTelemetrySubscription,
   updateTelemetryCollector,
   updateTelemetryTemplate,
+  validateTelemetryCollectorEndpoint,
 } from '@/api/modules/netops'
 import { useAuthStore } from '@/stores/auth'
 
@@ -533,6 +560,9 @@ const runtime = ref({})
 
 const capacityVisible = ref(false)
 const capacity = ref(null)
+
+const endpointVisible = ref(false)
+const endpoint = ref(null)
 
 const simulateVisible = ref(false)
 const simulatingId = ref('')
@@ -658,6 +688,18 @@ async function openSubscription(row) {
     runtime.value = data?.runtime || row.runtime || {}
   } finally {
     detailLoading.value = false
+  }
+}
+
+async function openEndpoint(row) {
+  endpoint.value = null
+  endpointVisible.value = true
+  try {
+    const data = await validateTelemetryCollectorEndpoint(row.id)
+    endpoint.value = data || {}
+  } catch (error) {
+    ElMessage.error(errorText(error, '校验采集器端点失败'))
+    endpointVisible.value = false
   }
 }
 
