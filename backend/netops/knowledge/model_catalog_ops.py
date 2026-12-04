@@ -493,3 +493,21 @@ def delete_model_acl(conn, user, model_id, params) -> dict:
         'removed': True,
         'open_to_all': _count(remaining) == 0,
     }
+
+
+def clear_model_preference(conn, user) -> dict:
+    """清除当前账号的个人默认模型，回到系统路由。"""
+    tenant_id, _, opaque = _preference_key(user)
+    row = conn.execute(
+        'SELECT id, model_id FROM ai_user_model_preference '
+        'WHERE tenant_id = ? AND user_id_opaque = ?',
+        (tenant_id, opaque),
+    ).fetchone()
+    if not row:
+        return {'model_id': '', 'cleared': False}
+    item = _row_dict(row, ('id', 'model_id'))
+    conn.execute(
+        'DELETE FROM ai_user_model_preference WHERE id = ?',
+        (str(item.get('id') or ''),),
+    )
+    return {'model_id': str(item.get('model_id') or ''), 'cleared': True}

@@ -144,3 +144,22 @@ class AiModelPreferenceView(NetopsAPIView):
             metadata={'model_id': payload.get('model_id')},
         )
         return Response(payload)
+
+    def delete(self, request):
+        with engine_connection() as conn:
+            payload = _call(
+                model_catalog_ops.clear_model_preference,
+                conn, self.netops_user(),
+            )
+            conn.commit()
+        mirror_event(
+            request,
+            action='aiops.model.preference.clear',
+            title='清除个人默认模型',
+            summary=str(payload.get('model_id') or ''),
+            severity='info',
+            resource_type='aiops_model_preference',
+            resource_id=str(payload.get('model_id') or ''),
+            metadata={'model_id': payload.get('model_id')},
+        )
+        return Response(payload)

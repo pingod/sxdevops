@@ -246,6 +246,14 @@
           <el-option label="已停用" :value="false" />
         </el-select>
         <el-button size="small" :loading="catalogLoading" @click="loadCatalog">查询</el-button>
+        <el-button
+          v-if="preference.model_id && canSetDefault"
+          size="small"
+          :loading="clearingPreference"
+          @click="clearPreference"
+        >
+          清除默认
+        </el-button>
       </div>
     </div>
 
@@ -509,6 +517,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
+  clearAiModelPreference,
   deleteAiModelAccess,
   getAiModelAccess,
   getAiModelDeletePreview,
@@ -589,6 +598,7 @@ function embeddingStatusType(value) {
 }
 
 const preferenceId = ref('')
+const clearingPreference = ref(false)
 const preference = reactive({ model_id: '', model_name: '', model_code: '' })
 
 const accessVisible = ref(false)
@@ -733,6 +743,28 @@ async function loadPreference() {
     })
   } catch (error) {
     ElMessage.error(errorMessage(error, '加载默认模型失败'))
+  }
+}
+
+async function clearPreference() {
+  try {
+    await ElMessageBox.confirm(
+      '清除后对话将回到系统场景路由，确定清除我的默认模型？',
+      '清除默认模型',
+      { type: 'warning', confirmButtonText: '清除', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  clearingPreference.value = true
+  try {
+    await clearAiModelPreference()
+    ElMessage.success('已清除个人默认模型')
+    await loadPreference()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '清除默认模型失败'))
+  } finally {
+    clearingPreference.value = false
   }
 }
 

@@ -664,3 +664,56 @@ class ModelAccessDeleteViewTests(SimpleTestCase):
         self.assertEqual(delete_acl.call_args.args[3], request.query_params)
         self.assertTrue(manager.__enter__.return_value.committed)
         mirror.assert_called_once()
+
+
+class ClearModelPreferenceTests(SimpleTestCase):
+    def test_clears_existing_preference(self):
+        conn = _Conn([
+            _Cursor(one={'id': 'pref1', 'model_id': 'm1'}),
+            _Cursor(),
+        ])
+        payload = ops.clear_model_preference(
+            conn, {'tenant_id': 'tenant-a', 'username': 'alice'},
+        )
+        self.assertTrue(payload['cleared'])
+        self.assertEqual(payload['model_id'], 'm1')
+        sql, args = conn.queries[1]
+        self.assertIn('DELETE FROM ai_user_model_preference', sql)
+        self.assertEqual(args, ('pref1',))
+
+    def test_no_preference_is_noop(self):
+        conn = _Conn([_Cursor(one=None)])
+        payload = ops.clear_model_preference(conn, {'username': 'alice'})
+        self.assertFalse(payload['cleared'])
+        self.assertEqual(payload['model_id'], '')
+        self.assertEqual(len(conn.queries), 1)
+
+    def test_missing_user_rejected(self):
+        with self.assertRaisesMessage(ValueError, '缺少用户标识'):
+            ops.clear_model_preference(_Conn([]), {})
+
+
+class ClearModelPreferenceViewTests(SimpleTestCase):
+    def test_delete_commits_and_mirrors(self):
+        request = _request()
+        payload = {'model_id': 'm1', 'cleared': True}
+        manager = mock.MagicMock()
+        manager.__enter__.return_value = _Conn([])
+        manager.__exit__.return_value = False
+        with mock.patch.object(
+            AiModelPreferenceView, 'netops_user', return_value={'username': 'alice'},
+        ), mock.patch.object(
+            model_views, 'engine_connection', return_value=manager,
+        ), mock.patch.object(
+            ops, 'clear_model_preference', return_value=payload,
+        ) as clear_pref, mock.patch.object(
+            model_views, 'mirror_event',
+        ) as mirror:
+            view = AiModelPreferenceView()
+            view.request = request
+            response = view.delete(request)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, payload)
+        self.assertEqual(clear_pref.call_count, 1)
+        self.assertTrue(manager.__enter__.return_value.committed)
+        mirror.assert_called_once()
