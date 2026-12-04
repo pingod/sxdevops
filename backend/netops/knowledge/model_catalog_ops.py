@@ -402,6 +402,45 @@ def update_model(conn, user, model_id, data) -> dict:
     return result
 
 
+def delete_model(conn, model_id) -> dict:
+    """物理删除无引用的模型；路由或历史消息存在时拒绝并提示改为停用。"""
+    key = _text(model_id, 'model_id', MAX_MODEL_ID)
+    if not key:
+        raise ValueError('model_id 不能为空。')
+    model = conn.execute(
+        'SELECT id, name, model_code FROM ai_model WHERE id = ?', (key,),
+    ).fetchone()
+    if not model:
+        raise LookupError('模型不存在。')
+    info = _row_dict(model, ('id', 'name', 'model_code'))
+    route_count = _count(conn.execute(
+        'SELECT COUNT(*) AS total FROM ai_model_route '
+        'WHERE model_id = ? OR fallback_model_id = ?',
+        (key, key),
+    ).fetchone())
+    if route_count:
+        raise FileExistsError(
+            '该模型仍被业务场景路由使用，暂时不能删除。'
+            '请先修改或移除这些路由；如果只是暂时不用，可以直接禁用模型。'
+        )
+    message_count = _count(conn.execute(
+        'SELECT COUNT(*) AS total FROM ai_messages '
+        'WHERE requested_model_id = ? OR actual_model_id = ?',
+        (key, key),
+    ).fetchone())
+    if message_count:
+        raise FileExistsError(
+            '该模型已被历史对话引用，不能物理删除。'
+            '为保留历史溯源，请直接禁用模型。'
+        )
+    conn.execute('DELETE FROM ai_model WHERE id = ?', (key,))
+    return {
+        'model_id': str(info.get('id') or key),
+        'model_code': str(info.get('model_code') or ''),
+        'deleted': True,
+    }
+
+
 def _tenant_user(user) -> tuple[str, str]:
     actor = user if isinstance(user, dict) else {}
     tenant_id = str(actor.get('tenant_id') or DEFAULT_TENANT)

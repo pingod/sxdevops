@@ -967,3 +967,122 @@ class ModelUpdateViewTests(SimpleTestCase):
             view.request = request
             with self.assertRaisesMessage(ValidationError, 'enabled 必须是布尔值'):
                 view.put(request, 'm1')
+
+
+class DeleteModelTests(SimpleTestCase):
+    def test_deletes_model_without_references(self):
+        conn = _Conn([
+            _Cursor(one=('m1', 'GPT-4o', 'gpt-4o')),
+            _Cursor(one={'total': 0}),
+            _Cursor(one={'total': 0}),
+            _Cursor(),
+        ])
+        payload = ops.delete_model(conn, 'm1')
+        self.assertEqual(
+            payload,
+            {'model_id': 'm1', 'model_code': 'gpt-4o', 'deleted': True},
+        )
+        self.assertEqual(
+            conn.queries[-1], ('DELETE FROM ai_model WHERE id = ?', ('m1',)),
+        )
+
+    def test_route_references_block_delete(self):
+        conn = _Conn([
+            _Cursor(one=('m1', 'GPT-4o', 'gpt-4o')),
+            _Cursor(one={'total': 2}),
+        ])
+        with self.assertRaisesMessage(FileExistsError, '场景路由'):
+            ops.delete_model(conn, 'm1')
+        self.assertEqual(len(conn.queries), 2)
+        self.assertNotIn('DELETE FROM ai_model', conn.queries[-1][0])
+
+    def test_message_references_block_delete(self):
+        conn = _Conn([
+            _Cursor(one=('m1', 'GPT-4o', 'gpt-4o')),
+            _Cursor(one={'total': 0}),
+            _Cursor(one={'total': 3}),
+        ])
+        with self.assertRaisesMessage(FileExistsError, '历史对话'):
+            ops.delete_model(conn, 'm1')
+        self.assertEqual(len(conn.queries), 3)
+        self.assertNotIn('DELETE FROM ai_model', conn.queries[-1][0])
+
+    def test_missing_model_is_not_found(self):
+        conn = _Conn([_Cursor(one=None)])
+        with self.assertRaisesMessage(LookupError, '模型不存在'):
+            ops.delete_model(conn, 'missing')
+        self.assertEqual(len(conn.queries), 1)
+
+    def test_empty_id_is_rejected(self):
+        conn = _Conn([])
+        with self.assertRaisesMessage(ValueError, 'model_id 不能为空'):
+            ops.delete_model(conn, '   ')
+        self.assertEqual(conn.queries, [])
+
+
+class DeleteModelViewTests(SimpleTestCase):
+    def _manager(self, conn):
+        manager = mock.MagicMock()
+        manager.__enter__.return_value = conn
+        manager.__exit__.return_value = False
+        return manager
+
+    def test_delete_commits_and_mirrors(self):
+        request = _request()
+        request.method = 'DELETE'
+        conn = _Conn([])
+        payload = {'model_id': 'm1', 'model_code': 'gpt-4o', 'deleted': True}
+        with mock.patch.object(
+            AiModelUpdateView, 'netops_user', return_value={'username': 'alice'},
+        ), mock.patch.object(
+            model_views, 'engine_connection', return_value=self._manager(conn),
+        ), mock.patch.object(
+            ops, 'delete_model', return_value=payload,
+        ) as delete_model, mock.patch.object(
+            model_views, 'mirror_event',
+        ) as mirror:
+            view = AiModelUpdateView()
+            view.request = request
+            response = view.delete(request, 'm1')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, payload)
+        self.assertTrue(conn.committed)
+        self.assertEqual(delete_model.call_args.args[1], 'm1')
+        mirror.assert_called_once()
+        self.assertEqual(
+            mirror.call_args.kwargs['action'], 'aiops.model.delete',
+        )
+        self.assertEqual(
+            mirror.call_args.kwargs['metadata'], {'model_code': 'gpt-4o'},
+        )
+
+    def test_route_references_map_to_conflict(self):
+        request = _request()
+        request.method = 'DELETE'
+        with mock.patch.object(
+            AiModelUpdateView, 'netops_user', return_value={'username': 'alice'},
+        ), mock.patch.object(
+            model_views, 'engine_connection', return_value=self._manager(_Conn([])),
+        ), mock.patch.object(
+            ops, 'delete_model',
+            side_effect=FileExistsError('该模型仍被业务场景路由使用。'),
+        ):
+            view = AiModelUpdateView()
+            view.request = request
+            with self.assertRaises(NetopsConflict):
+                view.delete(request, 'm1')
+
+    def test_missing_model_maps_to_404(self):
+        request = _request()
+        request.method = 'DELETE'
+        with mock.patch.object(
+            AiModelUpdateView, 'netops_user', return_value={'username': 'alice'},
+        ), mock.patch.object(
+            model_views, 'engine_connection', return_value=self._manager(_Conn([])),
+        ), mock.patch.object(
+            ops, 'delete_model', side_effect=LookupError('模型不存在。'),
+        ):
+            view = AiModelUpdateView()
+            view.request = request
+            with self.assertRaisesMessage(NotFound, '模型不存在'):
+                view.delete(request, 'missing')

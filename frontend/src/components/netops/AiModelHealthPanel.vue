@@ -436,11 +436,20 @@
 
         <div class="health-hint">
           <el-icon><InfoFilled /></el-icon>
-          <span>预检只读取依赖信息，不会删除模型；存在路由或历史消息引用时应改为停用，以保留溯源。</span>
+          <span>预检只读取依赖信息；无路由与历史消息引用时可删除，存在引用时应改为停用以保留溯源。</span>
         </div>
       </div>
       <template #footer>
         <el-button size="small" @click="deletePreviewVisible = false">关闭</el-button>
+        <el-button
+          size="small"
+          type="danger"
+          :disabled="!deletePreview.can_delete"
+          :loading="deletePreviewDeleting"
+          @click="confirmDeleteModel"
+        >
+          删除模型
+        </el-button>
       </template>
     </el-dialog>
 
@@ -666,6 +675,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   clearAiModelPreference,
+  deleteAiModel,
   deleteAiModelAccess,
   exportAiModels,
   getAiModelAccess,
@@ -769,6 +779,7 @@ function subjectTypeLabel(value) {
 
 const deletePreviewVisible = ref(false)
 const deletePreviewLoading = ref(false)
+const deletePreviewDeleting = ref(false)
 const deletePreviewId = ref('')
 const deletePreview = reactive({
   model_id: '',
@@ -1089,6 +1100,32 @@ async function openDeletePreview(row) {
   } finally {
     deletePreviewLoading.value = false
     deletePreviewId.value = ''
+  }
+}
+
+async function confirmDeleteModel() {
+  if (!deletePreview.can_delete || !deletePreview.model_id) return
+  const label = deletePreview.model_name || deletePreview.model_code || deletePreview.model_id
+  try {
+    await ElMessageBox.confirm(
+      `确认物理删除模型「${label}」？该操作不可恢复，历史引用与场景路由需已清空。`,
+      '删除模型',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  deletePreviewDeleting.value = true
+  try {
+    await deleteAiModel(deletePreview.model_id)
+    ElMessage.success('模型已删除')
+    deletePreviewVisible.value = false
+    await loadCatalog()
+    await loadPreference()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '删除模型失败'))
+  } finally {
+    deletePreviewDeleting.value = false
   }
 }
 

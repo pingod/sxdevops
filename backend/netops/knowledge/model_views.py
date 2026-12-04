@@ -190,6 +190,24 @@ class AiModelUpdateView(NetopsAPIView):
         )
         return Response(payload)
 
+    def delete(self, request, model_id):
+        with engine_connection() as conn:
+            payload = _call(
+                model_catalog_ops.delete_model, conn, model_id,
+            )
+            conn.commit()
+        mirror_event(
+            request,
+            action='aiops.model.delete',
+            title=f"删除 AI 模型 {payload.get('model_id') or model_id}",
+            summary=str(payload.get('model_code') or ''),
+            severity='warning',
+            resource_type='aiops_model',
+            resource_id=str(payload.get('model_id') or model_id),
+            metadata={'model_code': payload.get('model_code') or ''},
+        )
+        return Response(payload)
+
 
 class AiModelExportView(NetopsAPIView):
     netops_module = 'knowledge'
