@@ -566,6 +566,10 @@ except (TypeError, ValueError):
 NETOPS_INCIDENT_SYNC_CRON = os.getenv(
     'NETOPS_INCIDENT_SYNC_CRON', '* * * * *'
 )
+# Grafana 告警 Webhook 的共享令牌；为空时接入接口返回 503，不开放匿名写入。
+NETOPS_GRAFANA_WEBHOOK_TOKEN = os.getenv(
+    'NETOPS_GRAFANA_WEBHOOK_TOKEN', ''
+).strip()
 NETOPS_TACACS_ACCOUNTING_FILE = os.getenv(
     'NETOPS_TACACS_ACCOUNTING_FILE', ''
 ).strip()

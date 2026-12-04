@@ -23,6 +23,7 @@ from .network_device_views import (
 )
 from .outbound_views import OutboundEgressEventsView, OutboundProbeViewSet
 from .telemetry_views import TelemetryViewSet
+from .webhook_views import GrafanaAlertWebhookView
 from .views import (
     AlertViewSet,
     CapacityViewSet,
@@ -237,6 +238,11 @@ urlpatterns = [
         'knowledge-graph/path/',
         KnowledgeGraphPathView.as_view(),
         name='netops-knowledge-graph-path',
+    ),
+    path(
+        'alerts/webhook/grafana/',
+        GrafanaAlertWebhookView.as_view(),
+        name='netops-alert-grafana-webhook',
     ),
     *router.urls,
 ]

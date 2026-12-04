@@ -308,6 +308,45 @@
           </el-table>
         </el-tab-pane>
 
+        <el-tab-pane label="Webhook 接入" name="webhook">
+          <el-alert
+            type="info"
+            :closable="false"
+            show-icon
+            title="Grafana 统一告警可通过 Webhook 写入平台告警中心；接口只记录告警生命周期，不投递通知，也不返回任何凭据。"
+            style="margin-bottom: 12px"
+          />
+          <div class="webhook-grid">
+            <div class="webhook-card">
+              <div class="webhook-card-title">接入地址</div>
+              <div class="webhook-value-row">
+                <code>{{ webhookEndpoint }}</code>
+                <el-button link type="primary" size="small" @click="copyWebhookText(webhookEndpoint)">复制</el-button>
+              </div>
+              <div class="webhook-card-title">鉴权请求头</div>
+              <div class="webhook-value-row">
+                <code>X-Netops-Webhook-Token: &lt;平台令牌&gt;</code>
+              </div>
+              <div class="webhook-hint netops-muted">
+                令牌由服务端环境变量 NETOPS_GRAFANA_WEBHOOK_TOKEN 配置；未配置时接口返回 503，令牌不会在页面回显。
+              </div>
+            </div>
+            <div class="webhook-card">
+              <div class="webhook-card-title">请求示例</div>
+              <pre class="webhook-payload">{{ webhookPayloadExample }}</pre>
+              <el-button size="small" @click="copyWebhookText(webhookPayloadExample)">复制示例</el-button>
+            </div>
+          </div>
+          <el-descriptions :column="2" border size="small" class="webhook-fields">
+            <el-descriptions-item label="alerts">Grafana 统一告警数组，最多 500 条；也支持单条 title / ruleName 载荷。</el-descriptions-item>
+            <el-descriptions-item label="labels.severity">critical / warning 映射平台级别，其余归为 major。</el-descriptions-item>
+            <el-descriptions-item label="labels.hostname / device_id / ip">按设备 ID、主机名或 IP 关联 CMDB 设备。</el-descriptions-item>
+            <el-descriptions-item label="status">firing 新增或刷新告警，resolved / ok 关闭告警。</el-descriptions-item>
+            <el-descriptions-item label="fingerprint">去重键；缺失时按告警名 + 对象 + IP 生成。</el-descriptions-item>
+            <el-descriptions-item label="startsAt">首次发生时间，缺省使用接收时间。</el-descriptions-item>
+          </el-descriptions>
+        </el-tab-pane>
+
         <el-tab-pane label="规则洞察" name="insights">
           <div v-loading="insights.loading">
             <div class="audit-grid insights-stats">
@@ -755,6 +794,35 @@ const canManageChannels = computed(() => authStore.hasPermission('netops.monitor
 const loading = ref(false)
 const errorMessage = ref('')
 const activeTab = ref('rules')
+
+const webhookEndpoint = 'POST /api/netops/alerts/webhook/grafana/'
+const webhookPayloadExample = `{
+  "alerts": [
+    {
+      "status": "firing",
+      "fingerprint": "demo-fingerprint",
+      "startsAt": "2026-01-01T00:00:00Z",
+      "labels": {
+        "alertname": "HighCPU",
+        "severity": "critical",
+        "hostname": "<设备主机名>"
+      },
+      "annotations": {
+        "summary": "CPU 使用率过高",
+        "description": "5 分钟平均 CPU 使用率超过 90%"
+      }
+    }
+  ]
+}`
+
+async function copyWebhookText(text) {
+  try {
+    await navigator.clipboard.writeText(String(text || ''))
+    ElMessage.success('已复制')
+  } catch {
+    ElMessage.warning('浏览器不支持自动复制，请手动选择文本')
+  }
+}
 const rules = ref({ items: [], total: 0, supported_metric_types: [] })
 const rulePage = ref(1)
 const silences = ref([])
@@ -1666,5 +1734,59 @@ onMounted(loadAll)
   color: var(--el-text-color-secondary);
   font-size: 12px;
   margin-top: 8px;
+}
+
+.webhook-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.webhook-card {
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  padding: 14px;
+  background: var(--el-fill-color-blank);
+}
+
+.webhook-card-title {
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.webhook-value-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.webhook-value-row code {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--el-fill-color-light);
+  word-break: break-all;
+}
+
+.webhook-hint {
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.webhook-payload {
+  margin: 0 0 10px;
+  padding: 10px;
+  border-radius: 6px;
+  background: var(--el-fill-color-light);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow: auto;
+  max-height: 220px;
+}
+
+.webhook-fields {
+  margin-top: 4px;
 }
 </style>
