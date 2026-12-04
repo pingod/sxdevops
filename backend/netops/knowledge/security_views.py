@@ -1,6 +1,7 @@
 """AI 安全网关审计接口：部署状态、安全事件与安全事件工单。"""
 from __future__ import annotations
 
+from django.http import HttpResponse
 from rest_framework.response import Response
 
 from netops.core.audit import mirror_event
@@ -52,6 +53,33 @@ class AiSecurityEventView(NetopsAPIView):
             security_ops.list_events, self.netops_user(), request.query_params,
         )
         return Response(payload)
+
+
+class AiSecurityEventExportView(NetopsAPIView):
+    netops_module = 'knowledge'
+    required_permissions = ('aiops.audit.view',)
+
+    def get(self, request):
+        content = _call(security_ops.export_events, self.netops_user())
+        row_count = max(len(content.strip().splitlines()) - 1, 0)
+        response = HttpResponse(
+            ('\ufeff' + content).encode('utf-8'),
+            content_type='text/csv; charset=utf-8',
+        )
+        response['Content-Disposition'] = 'attachment; filename="ai-security-events.csv"'
+        response['X-Export-Limit'] = str(security_ops.EXPORT_LIMIT)
+        response['X-Export-Rows'] = str(row_count)
+        mirror_event(
+            request,
+            action='aiops.security.events.export',
+            title='导出 AI 安全事件',
+            summary=f'共 {row_count} 条',
+            severity='info',
+            resource_type='aiops_security_event',
+            resource_id='export',
+            metadata={'row_count': row_count},
+        )
+        return response
 
 
 class AiSecurityIncidentView(NetopsAPIView):

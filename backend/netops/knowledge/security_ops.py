@@ -31,6 +31,7 @@ MAX_DRY_RUN_SCOPE_TEXT = 128
 MAX_DRY_RUN_CATEGORIES = 20
 DRY_RUN_DEFAULT_PROVIDER = 'deepseek'
 DRY_RUN_DEFAULT_TASK = 'dry-run'
+EXPORT_LIMIT = 500
 
 
 def _text(value, field: str, limit: int) -> str:
@@ -424,6 +425,16 @@ def test_payload(user, data) -> dict:
     except SecurityBlocked as error:
         return _blocked_payload(error)
     return _test_payload_response(result)
+
+
+def export_events(user) -> str:
+    """导出当前租户最近 500 条安全事件的脱敏 CSV。"""
+    from netops.engine.ai.security.security_service import export_security_events
+
+    content = export_security_events(tenant_id=_tenant_id(user))
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError('没有可导出的 AI 安全事件。')
+    return content
 
 
 def list_events(user, params) -> dict:

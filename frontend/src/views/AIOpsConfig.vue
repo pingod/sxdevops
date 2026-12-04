@@ -347,6 +347,7 @@
             <span class="toolbar-title">AI 安全网关</span>
             <span class="toolbar-desc">查看出站安全事件的策略判定与脱敏结果，并关闭安全事件工单</span>
           </div>
+          <el-button size="small" :loading="securityExporting" @click="exportSecurityEvents">导出安全事件</el-button>
           <el-button size="small" @click="openSecurityTest">策略试运行</el-button>
           <el-button size="small" @click="loadSecurity">刷新</el-button>
         </div>
@@ -1089,6 +1090,7 @@ import {
   updateAIOpsSkill,
 } from '@/api/modules/aiops'
 import {
+  exportAISecurityEvents,
   getAISecurityEvents,
   getAISecurityIncidents,
   getAISecurityPolicy,
@@ -1138,6 +1140,7 @@ const reviewPagination = reactive({
 
 const securityStatus = ref(null)
 const securityPolicy = ref(null)
+const securityExporting = ref(false)
 const securityTestVisible = ref(false)
 const securityTestLoading = ref(false)
 const securityTestResult = ref(null)
@@ -2251,6 +2254,26 @@ function loadSecurity() {
   loadSecurityPolicy()
   loadSecurityEvents()
   loadSecurityIncidents()
+}
+
+async function exportSecurityEvents() {
+  if (!canViewSecurity.value) return
+  securityExporting.value = true
+  try {
+    const blob = await exportAISecurityEvents()
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '')
+    const url = window.URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `ai-security-events-${stamp}.csv`
+    link.click()
+    window.URL.revokeObjectURL(url)
+    ElMessage.success('AI 安全事件已导出')
+  } catch (error) {
+    ElMessage.error(securityError(error, '导出 AI 安全事件失败'))
+  } finally {
+    securityExporting.value = false
+  }
 }
 
 function openSecurityTest() {

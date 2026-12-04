@@ -38,6 +38,7 @@ from .memory_views import (
 from .prompt_views import PromptViewSet
 from .usage_overview_views import AIUsageSummaryView
 from .security_views import (
+    AiSecurityEventExportView,
     AiSecurityEventView,
     AiSecurityIncidentResolveView,
     AiSecurityIncidentView,
@@ -225,6 +226,11 @@ urlpatterns = [
         name='netops-ai-security-test-payload',
     ),
     path('ai/security/events/', AiSecurityEventView.as_view(), name='netops-ai-security-events'),
+    path(
+        'ai/security/events/export/',
+        AiSecurityEventExportView.as_view(),
+        name='netops-ai-security-events-export',
+    ),
     path('ai/security/incidents/', AiSecurityIncidentView.as_view(), name='netops-ai-security-incidents'),
     path(
         'ai/security/incidents/<str:incident_id>/resolve/',

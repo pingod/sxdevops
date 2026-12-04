@@ -1,0 +1,152 @@
+"""AI 安全事件导出的单元测试（不访问 nexora 数据库）。"""
+import os
+from types import SimpleNamespace
+from unittest import mock
+
+from django.test import SimpleTestCase
+from django.urls import reverse
+from rest_framework.exceptions import NotFound, ValidationError
+
+os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
+
+from netops.engine.ai.security import security_service
+from netops.knowledge import security_ops, security_views
+from netops.knowledge.security_views import AiSecurityEventExportView
+
+CSV_HEADER = (
+    'id,request_id,policy_version,classification,data_region,decision,'
+    'disposition,provider_id,model_id,finding_categories,payload_bytes,'
+    'error_code,created_at\r\n'
+)
+CSV_ROW = (
+    'evt_1,req_1,sec-v2.0,CONFIDENTIAL,cn,MINIMIZE,prepared,p1,m1,'
+    '"[""secret""]",128,,2026-12-03T10:00:00+00:00\r\n'
+)
+
+
+def _request():
+    return SimpleNamespace(
+        method='GET',
+        query_params={},
+        data={},
+        user=SimpleNamespace(username='auditor', get_username=lambda: 'auditor'),
+    )
+
+
+class RouteAndPermissionTests(SimpleTestCase):
+    def test_route_reverses(self):
+        self.assertEqual(
+            reverse('netops-ai-security-events-export'),
+            '/api/netops/ai/security/events/export/',
+        )
+
+    def test_requires_audit_view(self):
+        self.assertEqual(
+            AiSecurityEventExportView.required_permissions, ('aiops.audit.view',),
+        )
+
+
+class ExportOpsTests(SimpleTestCase):
+    def test_export_uses_actor_tenant(self):
+        content = CSV_HEADER + CSV_ROW
+        with mock.patch.object(
+            security_service, 'export_security_events', return_value=content,
+        ) as export:
+            result = security_ops.export_events({'tenant_id': 'tenant-a'})
+        export.assert_called_once_with(tenant_id='tenant-a')
+        self.assertEqual(result, content)
+
+    def test_export_defaults_to_default_tenant(self):
+        with mock.patch.object(
+            security_service, 'export_security_events',
+            return_value=CSV_HEADER,
+        ) as export:
+            security_ops.export_events({})
+        export.assert_called_once_with(tenant_id=security_ops.DEFAULT_TENANT)
+
+    def test_export_rejects_empty_or_non_string(self):
+        with mock.patch.object(
+            security_service, 'export_security_events', return_value='  ',
+        ):
+            with self.assertRaisesMessage(ValueError, '没有可导出的 AI 安全事件'):
+                security_ops.export_events({})
+        with mock.patch.object(
+            security_service, 'export_security_events', return_value=123,
+        ):
+            with self.assertRaisesMessage(ValueError, '没有可导出的 AI 安全事件'):
+                security_ops.export_events({})
+
+
+class ExportViewTests(SimpleTestCase):
+    def _view(self, request):
+        view = AiSecurityEventExportView()
+        view.request = request
+        return view
+
+    def test_export_returns_csv_with_bom_and_headers(self):
+        request = _request()
+        content = CSV_HEADER + CSV_ROW
+        with mock.patch.object(
+            AiSecurityEventExportView, 'netops_user', return_value={'tenant_id': 'tenant-a'},
+        ):
+            with mock.patch.object(
+                security_ops, 'export_events', return_value=content,
+            ) as export:
+                with mock.patch.object(security_views, 'mirror_event') as mirror:
+                    response = self._view(request).get(request)
+        export.assert_called_once_with({'tenant_id': 'tenant-a'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response['Content-Type'], 'text/csv; charset=utf-8',
+        )
+        self.assertEqual(
+            response['Content-Disposition'],
+            'attachment; filename="ai-security-events.csv"',
+        )
+        self.assertEqual(response['X-Export-Limit'], str(security_ops.EXPORT_LIMIT))
+        self.assertEqual(response['X-Export-Rows'], '1')
+        self.assertTrue(response.content.startswith(b'\xef\xbb\xbf'))
+        self.assertEqual(
+            response.content.decode('utf-8-sig'), content,
+        )
+        mirror.assert_called_once()
+        kwargs = mirror.call_args.kwargs
+        self.assertEqual(kwargs['action'], 'aiops.security.events.export')
+        self.assertEqual(kwargs['severity'], 'info')
+        self.assertEqual(kwargs['metadata'], {'row_count': 1})
+
+    def test_header_only_export_reports_zero_rows(self):
+        request = _request()
+        with mock.patch.object(
+            AiSecurityEventExportView, 'netops_user', return_value={},
+        ):
+            with mock.patch.object(
+                security_ops, 'export_events', return_value=CSV_HEADER,
+            ):
+                with mock.patch.object(security_views, 'mirror_event') as mirror:
+                    response = self._view(request).get(request)
+        self.assertEqual(response['X-Export-Rows'], '0')
+        self.assertEqual(mirror.call_args.kwargs['metadata'], {'row_count': 0})
+
+    def test_export_view_maps_engine_error(self):
+        request = _request()
+        with mock.patch.object(
+            AiSecurityEventExportView, 'netops_user', return_value={},
+        ):
+            with mock.patch.object(
+                security_ops, 'export_events', side_effect=LookupError('not found'),
+            ):
+                with self.assertRaisesMessage(NotFound, 'not found'):
+                    self._view(request).get(request)
+
+    def test_export_view_maps_validation_error(self):
+        request = _request()
+        with mock.patch.object(
+            AiSecurityEventExportView, 'netops_user', return_value={},
+        ):
+            with mock.patch.object(
+                security_ops, 'export_events',
+                side_effect=ValueError('没有可导出的 AI 安全事件。'),
+            ):
+                with self.assertRaisesMessage(ValidationError, '没有可导出的 AI 安全事件'):
+                    self._view(request).get(request)
