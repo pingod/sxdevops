@@ -1,12 +1,14 @@
 """AI 模型目录接口。
 
-只读浏览引擎 ``ai_model`` 中已配置的模型；不写库、不触达模型或提供商，
+浏览引擎 ``ai_model`` 中已配置的模型与访问控制：目录、删除预检与语义嵌入
+状态只读，访问控制条目的写入限定当前账号租户。不触达模型或提供商，
 响应不含提供商地址、密钥或租户标识。
 """
 from __future__ import annotations
 
 from rest_framework.response import Response
 
+from netops.core.audit import mirror_event
 from netops.core.db import engine_connection
 from netops.core.views import NetopsAPIView, translate_engine_exception
 
@@ -50,4 +52,40 @@ class AiSemanticEmbeddingStatusView(NetopsAPIView):
     def get(self, request):
         with engine_connection() as conn:
             payload = _call(semantic_embedding_ops.embedding_status, conn)
+        return Response(payload)
+
+
+class AiModelAccessView(NetopsAPIView):
+    netops_module = 'knowledge'
+    required_permissions = ('aiops.config.manage',)
+
+    def get(self, request, model_id):
+        with engine_connection() as conn:
+            payload = _call(
+                model_catalog_ops.list_model_acl,
+                conn, self.netops_user(), model_id,
+            )
+        return Response(payload)
+
+    def post(self, request, model_id):
+        with engine_connection() as conn:
+            payload = _call(
+                model_catalog_ops.set_model_acl,
+                conn, self.netops_user(), model_id, request.data or {},
+            )
+            conn.commit()
+        mirror_event(
+            request,
+            action='aiops.model.access.update',
+            title=f'设置 AI 模型访问控制 {model_id}',
+            summary=f"{payload.get('subject_type')}:{payload.get('subject_id')}",
+            severity='info',
+            resource_type='aiops_model',
+            resource_id=str(payload.get('model_id') or model_id),
+            metadata={
+                'subject_type': payload.get('subject_type'),
+                'subject_id': payload.get('subject_id'),
+                'allow_access': payload.get('allow_access'),
+            },
+        )
         return Response(payload)

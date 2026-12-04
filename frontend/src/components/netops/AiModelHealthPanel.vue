@@ -314,8 +314,17 @@
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column v-if="canManage" label="操作" width="96" fixed="right">
+      <el-table-column v-if="canManage" label="操作" width="148" fixed="right">
         <template #default="{ row }">
+          <el-button
+            size="small"
+            link
+            type="primary"
+            :loading="accessLoading"
+            @click="openAccessControl(row)"
+          >
+            访问控制
+          </el-button>
           <el-button
             size="small"
             link
@@ -387,6 +396,70 @@
         <el-button size="small" @click="deletePreviewVisible = false">关闭</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="accessVisible" title="模型访问控制" width="620px">
+      <div v-loading="accessLoading" class="delete-preview">
+        <div class="health-hint">
+          <el-icon><InfoFilled /></el-icon>
+          <span v-if="accessOpenToAll">
+            当前租户未配置访问控制，模型对所有账号可见；新增条目后将按角色、用户或租户放行。
+          </span>
+          <span v-else>
+            当前租户已配置访问控制，仅显式允许且主体匹配的账号可见。
+          </span>
+        </div>
+
+        <el-table
+          v-if="accessEntries.length"
+          :data="accessEntries"
+          size="small"
+          class="console-table"
+        >
+          <el-table-column label="主体类型" width="110">
+            <template #default="{ row }">
+              <el-tag size="small" effect="plain">{{ subjectTypeLabel(row.subject_type) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="subject_id" label="主体" min-width="140" />
+          <el-table-column label="允许" width="90">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.allow_access ? 'success' : 'danger'" effect="plain">
+                {{ row.allow_access ? '允许' : '拒绝' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="created_by" label="操作人" width="110" />
+          <el-table-column prop="created_at" label="更新时间" min-width="180" />
+        </el-table>
+
+        <el-divider content-position="left">新增或更新条目</el-divider>
+        <div class="access-form">
+          <el-select v-model="accessForm.subject_type" size="small" style="width: 100px">
+            <el-option label="角色" value="role" />
+            <el-option label="用户" value="user" />
+            <el-option label="租户" value="tenant" />
+          </el-select>
+          <el-input
+            v-model="accessForm.subject_id"
+            size="small"
+            placeholder="角色编码 / 用户名 / 租户标识"
+            style="flex: 1; min-width: 180px"
+          />
+          <el-switch
+            v-model="accessForm.allow_access"
+            size="small"
+            active-text="允许"
+            inactive-text="拒绝"
+          />
+          <el-button size="small" type="primary" :loading="accessSaving" @click="saveAccess">
+            保存
+          </el-button>
+        </div>
+      </div>
+      <template #footer>
+        <el-button size="small" @click="accessVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -394,10 +467,12 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
+  getAiModelAccess,
   getAiModelDeletePreview,
   getAiModelHealthSummary,
   getAiModels,
   getAiSemanticEmbeddingStatus,
+  setAiModelAccess,
   runAiModelHealthCheck,
   runAiModelHealthCheckAll,
 } from '@/api/modules/netops'
@@ -461,6 +536,20 @@ function embeddingStatusType(value) {
   if (value === 'ready') return 'success'
   if (value === 'misconfigured' || value === 'degraded') return 'warning'
   return 'info'
+}
+
+const accessVisible = ref(false)
+const accessLoading = ref(false)
+const accessSaving = ref(false)
+const accessModel = ref(null)
+const accessOpenToAll = ref(true)
+const accessEntries = ref([])
+const accessForm = reactive({ subject_type: 'role', subject_id: '', allow_access: true })
+
+const SUBJECT_TYPE_LABELS = { role: '角色', user: '用户', tenant: '租户' }
+
+function subjectTypeLabel(value) {
+  return SUBJECT_TYPE_LABELS[value] || value || '-'
 }
 
 const deletePreviewVisible = ref(false)
@@ -577,6 +666,51 @@ async function checkOne(row) {
 function applyCatalogFilters() {
   catalogPage.value = 1
   loadCatalog()
+}
+
+async function loadAccess() {
+  if (!accessModel.value) return
+  accessLoading.value = true
+  try {
+    const data = await getAiModelAccess(accessModel.value.id)
+    accessEntries.value = data?.entries || []
+    accessOpenToAll.value = Boolean(data?.open_to_all)
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载访问控制失败'))
+  } finally {
+    accessLoading.value = false
+  }
+}
+
+async function openAccessControl(row) {
+  accessModel.value = row
+  accessForm.subject_id = ''
+  accessVisible.value = true
+  await loadAccess()
+}
+
+async function saveAccess() {
+  const subjectId = accessForm.subject_id.trim()
+  if (!subjectId) {
+    ElMessage.warning('请填写主体标识')
+    return
+  }
+  accessSaving.value = true
+  try {
+    await setAiModelAccess(accessModel.value.id, {
+      subject_type: accessForm.subject_type,
+      subject_id: subjectId,
+      allow_access: accessForm.allow_access,
+    })
+    ElMessage.success('访问控制已保存')
+    accessForm.subject_id = ''
+    await loadAccess()
+    await loadCatalog()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '保存访问控制失败'))
+  } finally {
+    accessSaving.value = false
+  }
 }
 
 async function loadEmbeddingStatus() {
@@ -756,5 +890,12 @@ defineExpose({ reload: load, reloadCatalog: loadCatalog, reloadEmbedding: loadEm
 
 .delete-preview-routes {
   margin-top: 4px;
+}
+
+.access-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 </style>

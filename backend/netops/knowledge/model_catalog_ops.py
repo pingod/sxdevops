@@ -7,6 +7,9 @@
 """
 from __future__ import annotations
 
+import uuid
+from datetime import datetime, timezone
+
 DEFAULT_TENANT = 'tenant-default'
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 200
@@ -14,6 +17,8 @@ MAX_SEARCH = 128
 MAX_PROVIDER_ID = 128
 MAX_MODEL_TYPE = 32
 MAX_MODEL_ID = 128
+MAX_SUBJECT_ID = 128
+ACL_SUBJECT_TYPES = ('role', 'user', 'tenant')
 MODEL_COLUMNS = (
     'id', 'provider_id', 'name', 'model_code', 'model_type',
     'thinking_supported', 'tool_call_supported', 'json_supported',
@@ -258,4 +263,108 @@ def delete_preview(conn, model_id) -> dict:
         'routes': routes,
         'message_count': message_count,
         'can_delete': not routes and not message_count,
+    }
+
+
+def _tenant_user(user) -> tuple[str, str]:
+    actor = user if isinstance(user, dict) else {}
+    tenant_id = str(actor.get('tenant_id') or DEFAULT_TENANT)
+    user_id = str(actor.get('username') or actor.get('id') or '')
+    return tenant_id, user_id
+
+
+def list_model_acl(conn, user, model_id) -> dict:
+    """列出当前租户下该模型的访问控制条目。"""
+    key = _text(model_id, 'model_id', MAX_MODEL_ID)
+    if not key:
+        raise ValueError('model_id 不能为空。')
+    if not conn.execute(
+        'SELECT id FROM ai_model WHERE id = ?', (key,),
+    ).fetchone():
+        raise LookupError('模型不存在。')
+    tenant_id, _ = _tenant_user(user)
+    rows = conn.execute(
+        'SELECT subject_type, subject_id, allow_access, created_by, created_at '
+        'FROM ai_model_acl WHERE model_id = ? AND tenant_id = ? '
+        'ORDER BY subject_type, subject_id',
+        (key, tenant_id),
+    ).fetchall()
+    entries = []
+    for row in rows or []:
+        item = _row_dict(
+            row,
+            ('subject_type', 'subject_id', 'allow_access', 'created_by', 'created_at'),
+        )
+        entries.append({
+            'subject_type': str(item.get('subject_type') or ''),
+            'subject_id': str(item.get('subject_id') or ''),
+            'allow_access': _bool_value(item.get('allow_access')),
+            'created_by': str(item.get('created_by') or ''),
+            'created_at': str(item.get('created_at') or ''),
+        })
+    return {
+        'model_id': key,
+        'entries': entries,
+        'open_to_all': not entries,
+    }
+
+
+def _allow_value(value) -> bool:
+    if value in (None, ''):
+        return True
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in ('true', '1', 'yes', 'on'):
+        return True
+    if text in ('false', '0', 'no', 'off'):
+        return False
+    raise ValueError('allow_access 必须是布尔值。')
+
+
+def set_model_acl(conn, user, model_id, data) -> dict:
+    """在调用方租户内新增或更新一条模型访问控制条目。"""
+    key = _text(model_id, 'model_id', MAX_MODEL_ID)
+    if not key:
+        raise ValueError('model_id 不能为空。')
+    payload = data if hasattr(data, 'get') else {}
+    subject_type = str(payload.get('subject_type') or '').strip().lower()
+    if subject_type not in ACL_SUBJECT_TYPES:
+        raise ValueError('subject_type 必须是 role、user 或 tenant。')
+    subject_id = _text(payload.get('subject_id'), 'subject_id', MAX_SUBJECT_ID)
+    if not subject_id:
+        raise ValueError('subject_id 不能为空。')
+    allow_access = _allow_value(payload.get('allow_access'))
+    if not conn.execute('SELECT id FROM ai_model WHERE id = ?', (key,)).fetchone():
+        raise LookupError('模型不存在。')
+    tenant_id, user_id = _tenant_user(user)
+    existing = conn.execute(
+        'SELECT id FROM ai_model_acl WHERE model_id = ? AND tenant_id = ? '
+        'AND subject_type = ? AND subject_id = ?',
+        (key, tenant_id, subject_type, subject_id),
+    ).fetchone()
+    now = datetime.now(timezone.utc).isoformat()
+    if existing:
+        row = _row_dict(existing, ('id',))
+        conn.execute(
+            'UPDATE ai_model_acl SET allow_access = ?, created_by = ?, created_at = ? '
+            'WHERE id = ?',
+            (1 if allow_access else 0, user_id, now, str(row.get('id') or '')),
+        )
+    else:
+        conn.execute(
+            'INSERT INTO ai_model_acl '
+            '(id, model_id, tenant_id, subject_type, subject_id, allow_access, '
+            'created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            (
+                f"acl_{uuid.uuid4().hex[:12]}", key, tenant_id, subject_type,
+                subject_id, 1 if allow_access else 0, user_id, now,
+            ),
+        )
+    return {
+        'model_id': key,
+        'subject_type': subject_type,
+        'subject_id': subject_id,
+        'allow_access': allow_access,
+        'created': existing is None,
     }

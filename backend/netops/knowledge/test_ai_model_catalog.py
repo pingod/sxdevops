@@ -11,7 +11,11 @@ os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops.knowledge import model_catalog_ops as ops
 from netops.knowledge import model_views
-from netops.knowledge.model_views import AiModelDeletePreviewView, AiModelListView
+from netops.knowledge.model_views import (
+    AiModelAccessView,
+    AiModelDeletePreviewView,
+    AiModelListView,
+)
 
 
 class _Cursor:
@@ -34,6 +38,9 @@ class _Conn:
     def execute(self, sql, args=()):
         self.queries.append((' '.join(sql.split()), tuple(args)))
         return self.results.pop(0)
+
+    def commit(self):
+        self.committed = True
 
 
 def _row(**overrides):
@@ -293,3 +300,155 @@ class DeletePreviewViewTests(SimpleTestCase):
             view.request = request
             with self.assertRaisesMessage(NotFound, '模型不存在'):
                 view.get(request, 'missing')
+
+
+class ModelAccessListTests(SimpleTestCase):
+    def test_route_reverses(self):
+        self.assertEqual(
+            reverse('netops-ai-model-access', args=['m1']),
+            '/api/netops/ai/models/m1/access/',
+        )
+
+    def test_requires_config_manage(self):
+        self.assertEqual(
+            AiModelAccessView.required_permissions, ('aiops.config.manage',),
+        )
+
+    def test_lists_entries_in_tenant(self):
+        conn = _Conn([
+            _Cursor(one={'id': 'm1'}),
+            _Cursor(many=[
+                {'subject_type': 'role', 'subject_id': 'ops', 'allow_access': 1,
+                 'created_by': 'alice', 'created_at': '2026-12-04T00:00:00+00:00'},
+                {'subject_type': 'user', 'subject_id': 'bob', 'allow_access': 0,
+                 'created_by': 'alice', 'created_at': '2026-12-04T00:01:00+00:00'},
+            ]),
+        ])
+        payload = ops.list_model_acl(conn, {'tenant_id': 'tenant-a'}, 'm1')
+        self.assertEqual(payload['model_id'], 'm1')
+        self.assertFalse(payload['open_to_all'])
+        self.assertEqual([e['subject_id'] for e in payload['entries']], ['ops', 'bob'])
+        self.assertTrue(payload['entries'][0]['allow_access'])
+        self.assertFalse(payload['entries'][1]['allow_access'])
+        self.assertEqual(conn.queries[1][1], ('m1', 'tenant-a'))
+        self.assertNotIn('tenant-a', str(payload))
+
+    def test_empty_acl_means_open_to_all(self):
+        conn = _Conn([_Cursor(one={'id': 'm1'}), _Cursor(many=[])])
+        payload = ops.list_model_acl(conn, {}, 'm1')
+        self.assertTrue(payload['open_to_all'])
+        self.assertEqual(payload['entries'], [])
+
+    def test_missing_model_raises_lookup(self):
+        conn = _Conn([_Cursor(one=None)])
+        with self.assertRaisesMessage(LookupError, '模型不存在'):
+            ops.list_model_acl(conn, {}, 'missing')
+
+    def test_blank_id_rejected_without_query(self):
+        conn = _Conn([])
+        with self.assertRaisesMessage(ValueError, 'model_id 不能为空'):
+            ops.list_model_acl(conn, {}, ' ')
+        self.assertEqual(conn.queries, [])
+
+
+class ModelAccessSetTests(SimpleTestCase):
+    def _existing(self, acl_id=None):
+        return _Cursor(one={'id': acl_id} if acl_id else None)
+
+    def test_inserts_new_entry_for_actor_tenant(self):
+        conn = _Conn([_Cursor(one={'id': 'm1'}), self._existing(), _Cursor()])
+        payload = ops.set_model_acl(
+            conn, {'tenant_id': 'tenant-a', 'username': 'alice'}, 'm1',
+            {'subject_type': 'Role', 'subject_id': ' ops ', 'allow_access': 'false',
+             'tenant_id': 'tenant-evil'},
+        )
+        self.assertTrue(payload['created'])
+        self.assertFalse(payload['allow_access'])
+        self.assertEqual(payload['subject_type'], 'role')
+        self.assertEqual(payload['subject_id'], 'ops')
+        sql, args = conn.queries[-1]
+        self.assertIn('INSERT INTO ai_model_acl', sql)
+        self.assertEqual(args[2], 'tenant-a')
+        self.assertEqual(args[4], 'ops')
+        self.assertEqual(args[5], 0)
+        self.assertEqual(args[6], 'alice')
+        self.assertTrue(args[0].startswith('acl_'))
+
+    def test_updates_existing_entry(self):
+        conn = _Conn([_Cursor(one={'id': 'm1'}), self._existing('acl1'), _Cursor()])
+        payload = ops.set_model_acl(
+            conn, {'tenant_id': 'tenant-a', 'username': 'alice'}, 'm1',
+            {'subject_type': 'tenant', 'subject_id': 'tenant-a'},
+        )
+        self.assertFalse(payload['created'])
+        self.assertTrue(payload['allow_access'])
+        sql, args = conn.queries[-1]
+        self.assertIn('UPDATE ai_model_acl', sql)
+        self.assertEqual(args, (1, 'alice', args[2], 'acl1'))
+
+    def test_rejects_invalid_subject_type_without_query(self):
+        conn = _Conn([])
+        with self.assertRaisesMessage(ValueError, 'subject_type 必须是 role、user 或 tenant'):
+            ops.set_model_acl(conn, {}, 'm1', {'subject_type': 'group', 'subject_id': 'x'})
+        self.assertEqual(conn.queries, [])
+
+    def test_rejects_blank_subject_and_invalid_allow(self):
+        with self.assertRaisesMessage(ValueError, 'subject_id 不能为空'):
+            ops.set_model_acl(_Conn([]), {}, 'm1', {'subject_type': 'role', 'subject_id': ' '})
+        with self.assertRaisesMessage(ValueError, 'allow_access 必须是布尔值'):
+            ops.set_model_acl(
+                _Conn([]), {}, 'm1',
+                {'subject_type': 'role', 'subject_id': 'ops', 'allow_access': 'maybe'},
+            )
+
+    def test_missing_model_raises_lookup(self):
+        conn = _Conn([_Cursor(one=None)])
+        with self.assertRaisesMessage(LookupError, '模型不存在'):
+            ops.set_model_acl(conn, {}, 'missing', {'subject_type': 'role', 'subject_id': 'ops'})
+
+
+class ModelAccessViewTests(SimpleTestCase):
+    def _manager(self):
+        manager = mock.MagicMock()
+        manager.__enter__.return_value = _Conn([])
+        manager.__exit__.return_value = False
+        return manager
+
+    def test_post_commits_and_mirrors(self):
+        request = _request()
+        payload = {'model_id': 'm1', 'subject_type': 'role', 'subject_id': 'ops',
+                   'allow_access': True}
+        manager = self._manager()
+        with mock.patch.object(
+            AiModelAccessView, 'netops_user', return_value={'username': 'alice'},
+        ), mock.patch.object(
+            model_views, 'engine_connection', return_value=manager,
+        ), mock.patch.object(
+            ops, 'set_model_acl', return_value=payload,
+        ) as set_acl, mock.patch.object(
+            model_views, 'mirror_event',
+        ) as mirror:
+            view = AiModelAccessView()
+            view.request = request
+            response = view.post(request, 'm1')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, payload)
+        self.assertEqual(set_acl.call_args.args[2], 'm1')
+        self.assertTrue(manager.__enter__.return_value.committed)
+        mirror.assert_called_once()
+
+    def test_get_returns_entries(self):
+        request = _request()
+        payload = {'model_id': 'm1', 'entries': [], 'open_to_all': True}
+        with mock.patch.object(
+            AiModelAccessView, 'netops_user', return_value={},
+        ), mock.patch.object(
+            model_views, 'engine_connection', return_value=self._manager(),
+        ), mock.patch.object(
+            ops, 'list_model_acl', return_value=payload,
+        ):
+            view = AiModelAccessView()
+            view.request = request
+            response = view.get(request, 'm1')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, payload)

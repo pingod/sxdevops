@@ -36,6 +36,7 @@ from .memory_views import (
     AiMemoryReinforceView,
 )
 from .model_views import (
+    AiModelAccessView,
     AiModelDeletePreviewView,
     AiModelListView,
     AiSemanticEmbeddingStatusView,
@@ -170,6 +171,11 @@ urlpatterns = [
         'ai/models/<str:model_id>/delete-preview/',
         AiModelDeletePreviewView.as_view(),
         name='netops-ai-model-delete-preview',
+    ),
+    path(
+        'ai/models/<str:model_id>/access/',
+        AiModelAccessView.as_view(),
+        name='netops-ai-model-access',
     ),
     path('ai/audit/', AIAuditView.as_view(), name='netops-ai-audit'),
     path('ai/status/', AIStatusView.as_view(), name='netops-ai-status'),
