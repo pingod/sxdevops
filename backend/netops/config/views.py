@@ -9,11 +9,11 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.response import Response
 
-from netops.core.audit import mirror_event
+from netops.core.audit import mirror_event, mirror_failure
 from netops.core.db import engine_connection
 from netops.core.views import NetopsAPIView, NetopsServiceViewSet, translate_engine_exception
 
-from . import backup_stats, coverage, retention_ops, schedule_ops, service
+from . import backup_stats, coverage, global_vars, retention_ops, schedule_ops, service
 from .runner import cancel_backup_run, enqueue_backup_run, new_run_id
 
 POLICY_FIELDS = (
@@ -26,6 +26,20 @@ POLICY_FIELDS = (
 
 def _policy_payload(data):
     return {key: data[key] for key in POLICY_FIELDS if key in data}
+
+
+def _run(function, *args, **kwargs):
+    try:
+        return function(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+        raise translate_engine_exception(exc) from exc
+
+
+def _require_config_manage(request):
+    from rbac.services import user_has_permissions
+
+    if not user_has_permissions(request.user, ['netops.config.manage']):
+        raise PermissionDenied('没有管理全局变量的权限。')
 
 
 def _policy_service():
@@ -495,3 +509,111 @@ class ConfigRunNowView(NetopsAPIView):
             {'status': 'queued', 'run_id': run_id, 'policy_id': policy_id or ''},
             status=status.HTTP_202_ACCEPTED,
         )
+
+class GlobalVarViewSet(NetopsServiceViewSet):
+    """配置模板全局变量库：列表、详情与增删改。"""
+
+    netops_module = 'config'
+    rbac_permissions = {
+        'list': 'netops.config.view',
+        'retrieve': 'netops.config.view',
+        'create': 'netops.config.manage',
+        'update': 'netops.config.manage',
+        'partial_update': 'netops.config.manage',
+        'destroy': 'netops.config.manage',
+    }
+
+    def list(self, request):
+        keyword = (
+            request.query_params.get('keyword')
+            or request.query_params.get('q')
+            or ''
+        )
+        with engine_connection() as conn:
+            payload = _run(global_vars.list_vars, conn, keyword)
+        return Response(payload)
+
+    def retrieve(self, request, pk=None):
+        with engine_connection() as conn:
+            payload = _run(global_vars.get_var, conn, pk)
+        return Response(payload)
+
+    def create(self, request):
+        _require_config_manage(request)
+        data = request.data if isinstance(request.data, dict) else {}
+        try:
+            with engine_connection() as conn:
+                payload = _run(global_vars.create_var, conn, data)
+        except Exception:
+            mirror_failure(
+                request,
+                action='netops.config.global_var.create',
+                title='新增配置模板全局变量',
+                error='全局变量保存失败，请检查变量名与变量值。',
+                resource_type='netops.config.global_var',
+                resource_id=str(data.get('id') or ''),
+            )
+            raise
+        mirror_event(
+            request,
+            action='netops.config.global_var.create',
+            title=f"新增全局变量 {payload.get('key') or ''}",
+            resource_type='netops.config.global_var',
+            resource_id=payload.get('id'),
+            resource_name=str(payload.get('key') or ''),
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    def update(self, request, pk=None):
+        _require_config_manage(request)
+        data = request.data if isinstance(request.data, dict) else {}
+        try:
+            with engine_connection() as conn:
+                payload = _run(global_vars.update_var, conn, pk, data)
+        except Exception:
+            mirror_failure(
+                request,
+                action='netops.config.global_var.update',
+                title='更新配置模板全局变量',
+                error='全局变量更新失败，请检查变量名与变量值。',
+                resource_type='netops.config.global_var',
+                resource_id=str(pk or ''),
+            )
+            raise
+        mirror_event(
+            request,
+            action='netops.config.global_var.update',
+            title=f"更新全局变量 {payload.get('key') or ''}",
+            resource_type='netops.config.global_var',
+            resource_id=payload.get('id'),
+            resource_name=str(payload.get('key') or ''),
+        )
+        return Response(payload)
+
+    def partial_update(self, request, pk=None):
+        return self.update(request, pk=pk)
+
+    def destroy(self, request, pk=None):
+        _require_config_manage(request)
+        try:
+            with engine_connection() as conn:
+                payload = _run(global_vars.delete_var, conn, pk)
+        except Exception:
+            mirror_failure(
+                request,
+                action='netops.config.global_var.delete',
+                title='删除配置模板全局变量',
+                error='全局变量删除失败。',
+                resource_type='netops.config.global_var',
+                resource_id=str(pk or ''),
+            )
+            raise
+        mirror_event(
+            request,
+            action='netops.config.global_var.delete',
+            title=f"删除全局变量 {payload.get('key') or pk}",
+            resource_type='netops.config.global_var',
+            resource_id=str(pk or ''),
+            resource_name=str(payload.get('key') or ''),
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)

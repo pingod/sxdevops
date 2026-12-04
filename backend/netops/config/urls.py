@@ -13,6 +13,7 @@ from .views import (
     ConfigSchedulePreviewView,
     ConfigScheduleView,
     ConfigSnapshotViewSet,
+    GlobalVarViewSet,
 )
 from .wave2_views import (
     ConfigDiffViewSet,
@@ -37,6 +38,7 @@ router.register('config-templates', ConfigTemplateViewSet, basename='netops-conf
 router.register('config-search', ConfigSearchViewSet, basename='netops-config-search')
 router.register('textfsm-templates', TextfsmTemplateViewSet, basename='netops-textfsm-template')
 router.register('compliance', ComplianceViewSet, basename='netops-compliance')
+router.register('global-vars', GlobalVarViewSet, basename='netops-global-var')
 
 urlpatterns = [
     path('schedule/', ConfigScheduleView.as_view(), name='netops-config-schedule'),

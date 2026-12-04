@@ -72,6 +72,7 @@
             <el-icon><Tickets /></el-icon>
             跨模板对比
           </el-button>
+          <el-button @click="openVarsDialog">全局变量</el-button>
         </div>
       </div>
 
@@ -1048,6 +1049,57 @@
         <el-button type="primary" :loading="draftPushSaving" :disabled="Boolean(draftPushResult)" @click="submitDraftPush">确认下发</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="varsVisible" title="全局变量" width="760px" destroy-on-close>
+      <div class="workbench-toolbar-left" style="margin-bottom: 10px">
+        <el-input
+          v-model="varKeyword"
+          clearable
+          placeholder="搜索变量名"
+          style="width: 220px"
+          @keyup.enter="loadVars"
+          @clear="loadVars"
+        />
+        <el-button @click="loadVars">查询</el-button>
+        <span class="netops-muted">共 {{ varsTotal }} 个变量</span>
+      </div>
+      <el-form v-if="canManage" inline label-width="72px" style="margin-bottom: 6px">
+        <el-form-item label="变量名">
+          <el-input v-model="varForm.key" placeholder="如 SITE_CODE" style="width: 180px" />
+        </el-form-item>
+        <el-form-item label="变量值">
+          <el-input v-model="varForm.value" placeholder="变量值" style="width: 240px" />
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" :loading="varsSaving" @click="saveVar">
+            {{ varForm.id ? '更新' : '新增' }}
+          </el-button>
+          <el-button v-if="varForm.id" @click="resetVarForm">取消</el-button>
+        </el-form-item>
+      </el-form>
+      <el-table v-loading="varsLoading" :data="vars" size="small" stripe max-height="420">
+        <el-table-column prop="key" label="变量名" min-width="160" show-overflow-tooltip />
+        <el-table-column prop="value" label="变量值" min-width="220" show-overflow-tooltip />
+        <el-table-column label="更新时间" width="170">
+          <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
+        </el-table-column>
+        <el-table-column v-if="canManage" label="操作" width="140" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="editVar(row)">编辑</el-button>
+            <el-button link type="danger" @click="removeVar(row)">删除</el-button>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <span class="netops-muted">暂无全局变量</span>
+        </template>
+      </el-table>
+      <div class="netops-form-hint">
+        变量名只能以字母或下划线开头，且只包含字母、数字和下划线；变量值按原样保存与返回，请勿存放凭据。
+      </div>
+      <template #footer>
+        <el-button @click="varsVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -1058,8 +1110,10 @@ import { ArrowDown, Plus, RefreshRight, Star, StarFilled, Tickets, Upload } from
 import {
   compareConfigTemplates,
   copyConfigTemplate,
+  createConfigGlobalVar,
   createConfigTemplate,
   createConfigTemplateVersion,
+  deleteConfigGlobalVar,
   deleteConfigTemplate,
   diffConfigTemplateVersions,
   exportConfigTemplateParameterProfile,
@@ -1079,6 +1133,7 @@ import {
   listConfigTemplates,
   listConfigTemplateTests,
   runConfigTemplateTest,
+  listConfigGlobalVars,
   listConfigTemplateParameterProfiles,
   listConfigTemplatePushRuns,
   listConfigTemplateRenderHistory,
@@ -1092,6 +1147,7 @@ import {
   saveConfigTemplateParameterProfile,
   reviewConfigTemplate,
   submitConfigTemplate,
+  updateConfigGlobalVar,
   updateConfigTemplate,
   validateConfigTemplate,
 } from '@/api/modules/netops'
@@ -1101,6 +1157,14 @@ const authStore = useAuthStore()
 const canManage = computed(() => authStore.hasPermission('netops.config.manage'))
 const canCreateTask = computed(() => authStore.hasPermission('netops.job.manage'))
 const canViewDrafts = computed(() => authStore.hasPermission('netops.job.view'))
+
+const varsVisible = ref(false)
+const varsLoading = ref(false)
+const varsSaving = ref(false)
+const vars = ref([])
+const varsTotal = ref(0)
+const varKeyword = ref('')
+const varForm = ref({ id: '', key: '', value: '' })
 
 const loading = ref(false)
 const saving = ref(false)
@@ -1397,6 +1461,80 @@ async function load() {
 function reload() {
   page.value = 1
   load()
+}
+
+function resetVarForm() {
+  varForm.value = { id: '', key: '', value: '' }
+}
+
+async function openVarsDialog() {
+  varsVisible.value = true
+  resetVarForm()
+  await loadVars()
+}
+
+async function loadVars() {
+  varsLoading.value = true
+  try {
+    const data = await listConfigGlobalVars({ keyword: varKeyword.value })
+    vars.value = data?.items || []
+    varsTotal.value = data?.total || 0
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '全局变量加载失败')
+  } finally {
+    varsLoading.value = false
+  }
+}
+
+function editVar(row) {
+  varForm.value = { id: row.id, key: row.key, value: row.value || '' }
+}
+
+async function saveVar() {
+  const key = (varForm.value.key || '').trim()
+  if (!key) {
+    ElMessage.warning('请输入变量名')
+    return
+  }
+  if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(key)) {
+    ElMessage.warning('变量名只能以字母或下划线开头，且只包含字母、数字和下划线')
+    return
+  }
+  varsSaving.value = true
+  try {
+    const payload = { key, value: varForm.value.value ?? '' }
+    if (varForm.value.id) {
+      await updateConfigGlobalVar(varForm.value.id, payload)
+      ElMessage.success('全局变量已更新')
+    } else {
+      await createConfigGlobalVar(payload)
+      ElMessage.success('全局变量已新增')
+    }
+    resetVarForm()
+    await loadVars()
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '全局变量保存失败')
+  } finally {
+    varsSaving.value = false
+  }
+}
+
+async function removeVar(row) {
+  try {
+    await ElMessageBox.confirm(`确认删除全局变量 ${row.key}？`, '删除全局变量', {
+      type: 'warning',
+    })
+  } catch {
+    return
+  }
+  try {
+    await deleteConfigGlobalVar(row.id)
+    ElMessage.success('全局变量已删除')
+    if (varForm.value.id === row.id) resetVarForm()
+    await loadVars()
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '全局变量删除失败')
+  }
 }
 
 async function openEditor(row = null) {
