@@ -32,6 +32,17 @@ class AiSecurityPolicyView(NetopsAPIView):
         return Response(_call(security_ops.policy))
 
 
+class AiSecurityTestPayloadView(NetopsAPIView):
+    netops_module = 'knowledge'
+    required_permissions = ('aiops.audit.view',)
+
+    def post(self, request):
+        payload = _call(
+            security_ops.test_payload, self.netops_user(), request.data,
+        )
+        return Response(payload)
+
+
 class AiSecurityEventView(NetopsAPIView):
     netops_module = 'knowledge'
     required_permissions = ('aiops.audit.view',)

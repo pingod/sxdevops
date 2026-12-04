@@ -19,6 +19,18 @@ MAX_POLICY_TEXT = 64
 MAX_POLICY_ITEMS = 50
 MAX_POLICY_KEYS = 100
 PASSTHROUGH_TEXT_FIELDS = ('expires_at', 'environment', 'mode')
+MAX_DRY_RUN_MESSAGES = 1000
+MAX_DRY_RUN_TOOLS = 100
+MAX_DRY_RUN_SCOPE_KEYS = 64
+MAX_MESSAGE_ROLE = 32
+MAX_MESSAGE_CONTENT = 200000
+MAX_DRY_RUN_PROVIDER = 64
+MAX_DRY_RUN_CLASSIFICATION = 32
+MAX_DRY_RUN_REGION = 64
+MAX_DRY_RUN_SCOPE_TEXT = 128
+MAX_DRY_RUN_CATEGORIES = 20
+DRY_RUN_DEFAULT_PROVIDER = 'deepseek'
+DRY_RUN_DEFAULT_TASK = 'dry-run'
 
 
 def _text(value, field: str, limit: int) -> str:
@@ -261,6 +273,157 @@ def policy() -> dict:
             'kill_switch': bool(getattr(effective, 'kill_switch', False)),
         },
     }
+
+
+def _required_text(value, field: str, limit: int) -> str:
+    text = _text(value, field, limit)
+    if not text:
+        raise ValueError(f'{field} 不能为空。')
+    return text
+
+
+def _optional_text(value, field: str, limit: int) -> str:
+    if value in (None, ''):
+        return ''
+    return _text(value, field, limit)
+
+
+def normalize_test_payload(data) -> dict:
+    """校验试运行请求；租户不接受客户端传入，由调用方补齐。"""
+    payload = data if isinstance(data, dict) else {}
+    messages = payload.get('messages')
+    if not isinstance(messages, list) or not messages:
+        raise ValueError('messages 至少需要 1 条消息。')
+    if len(messages) > MAX_DRY_RUN_MESSAGES:
+        raise ValueError(f'messages 不能超过 {MAX_DRY_RUN_MESSAGES} 条。')
+    projected = []
+    for index, item in enumerate(messages, 1):
+        if not isinstance(item, dict):
+            raise ValueError(f'messages[{index}] 必须是对象。')
+        projected.append({
+            'role': _required_text(
+                item.get('role'), f'messages[{index}].role', MAX_MESSAGE_ROLE,
+            ),
+            'content': _required_text(
+                item.get('content'), f'messages[{index}].content',
+                MAX_MESSAGE_CONTENT,
+            ),
+        })
+
+    tools = payload.get('tools')
+    if tools is not None:
+        if not isinstance(tools, list):
+            raise ValueError('tools 必须是数组。')
+        if len(tools) > MAX_DRY_RUN_TOOLS:
+            raise ValueError(f'tools 不能超过 {MAX_DRY_RUN_TOOLS} 项。')
+        if any(not isinstance(item, dict) for item in tools):
+            raise ValueError('tools 的每一项都必须是对象。')
+
+    document_scope = payload.get('document_scope')
+    if document_scope is not None:
+        if not isinstance(document_scope, dict):
+            raise ValueError('document_scope 必须是对象。')
+        if len(document_scope) > MAX_DRY_RUN_SCOPE_KEYS:
+            raise ValueError(
+                f'document_scope 不能超过 {MAX_DRY_RUN_SCOPE_KEYS} 个键。'
+            )
+
+    return {
+        'messages': projected,
+        'task_id': _optional_text(
+            payload.get('task_id'), 'task_id', MAX_ID,
+        ) or DRY_RUN_DEFAULT_TASK,
+        'tools': tools,
+        'provider_type': _optional_text(
+            payload.get('provider_type'), 'provider_type', MAX_DRY_RUN_PROVIDER,
+        ) or DRY_RUN_DEFAULT_PROVIDER,
+        'data_classification': _optional_text(
+            payload.get('data_classification'), 'data_classification',
+            MAX_DRY_RUN_CLASSIFICATION,
+        ) or None,
+        'data_region': _optional_text(
+            payload.get('data_region'), 'data_region', MAX_DRY_RUN_REGION,
+        ) or None,
+        'workspace_id': _optional_text(
+            payload.get('workspace_id'), 'workspace_id', MAX_DRY_RUN_SCOPE_TEXT,
+        ) or None,
+        'site_id': _optional_text(
+            payload.get('site_id'), 'site_id', MAX_DRY_RUN_SCOPE_TEXT,
+        ) or None,
+        'document_scope': document_scope,
+    }
+
+
+def _blocked_payload(error) -> dict:
+    findings = list(getattr(error, 'findings', None) or [])
+    levels = []
+    categories = set()
+    for item in findings:
+        try:
+            levels.append(int(getattr(item, 'level')))
+        except (TypeError, ValueError):
+            pass
+        category = str(getattr(item, 'category', '') or '').strip()
+        if category:
+            categories.add(category[:MAX_POLICY_TEXT])
+    user_message = str(getattr(error, 'user_message', '') or '')
+    return {
+        'decision': 'BLOCK',
+        'max_data_level': f'L{max(levels)}' if levels else 'unknown',
+        'finding_categories': sorted(categories)[:MAX_DRY_RUN_CATEGORIES],
+        'reason': user_message,
+        'reason_code': str(getattr(error, 'reason_code', '') or ''),
+        'user_message': user_message,
+        'external_call_made': False,
+    }
+
+
+def _test_payload_response(result) -> dict:
+    metadata = getattr(result, 'metadata', None) or {}
+    action = getattr(result, 'action', '')
+    categories = metadata.get('finding_categories')
+    if not isinstance(categories, (list, tuple, set, frozenset)):
+        categories = []
+    unique = []
+    for value in categories:
+        text = str(value or '').strip()[:MAX_POLICY_TEXT]
+        if text and text not in unique:
+            unique.append(text)
+    serialized = result.as_provider_json()
+    return {
+        'decision': str(getattr(action, 'value', action) or ''),
+        'max_data_level': f'L{int(result.level)}',
+        'finding_categories': unique[:MAX_DRY_RUN_CATEGORIES],
+        'payload_bytes': len(serialized.encode('utf-8')),
+        'external_call_made': False,
+        'policy_version': str(metadata.get('policy_version') or ''),
+        'classification': str(metadata.get('classification') or ''),
+        'security_mode': str(metadata.get('security_mode') or ''),
+    }
+
+
+def test_payload(user, data) -> dict:
+    """执行安全管线试运行：只做分类/最小化/令牌化/DLP，不调用外部模型。"""
+    request = normalize_test_payload(data)
+    from netops.engine.ai.security.gateway import SecurityBlocked, ai_security_gateway
+
+    try:
+        result = ai_security_gateway.protect(
+            request['messages'],
+            tenant_id=_tenant_id(user),
+            task_id=request['task_id'],
+            user_id=_user_id(user),
+            tools=request['tools'],
+            provider_type=request['provider_type'],
+            data_classification=request['data_classification'],
+            data_region=request['data_region'],
+            workspace_id=request['workspace_id'],
+            site_id=request['site_id'],
+            document_scope=request['document_scope'],
+        )
+    except SecurityBlocked as error:
+        return _blocked_payload(error)
+    return _test_payload_response(result)
 
 
 def list_events(user, params) -> dict:

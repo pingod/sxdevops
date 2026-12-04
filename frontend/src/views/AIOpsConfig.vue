@@ -347,6 +347,7 @@
             <span class="toolbar-title">AI 安全网关</span>
             <span class="toolbar-desc">查看出站安全事件的策略判定与脱敏结果，并关闭安全事件工单</span>
           </div>
+          <el-button size="small" @click="openSecurityTest">策略试运行</el-button>
           <el-button size="small" @click="loadSecurity">刷新</el-button>
         </div>
         <div class="action-summary-row">
@@ -516,6 +517,46 @@
           @current-change="loadSecurityIncidents()"
           @size-change="loadSecurityIncidents(true)"
         />
+
+        <el-dialog v-model="securityTestVisible" title="AI 安全策略试运行" width="600px">
+          <div class="security-test-hint">仅执行分类、最小化、令牌化与 DLP 检查，不会写入数据库，也不会调用任何外部模型。</div>
+          <el-form label-width="96px" size="small">
+            <el-form-item label="检测内容">
+              <el-input v-model="securityTestForm.content" type="textarea" :rows="6" maxlength="20000" show-word-limit placeholder="输入需要检测的提示词或上下文内容" />
+            </el-form-item>
+            <el-form-item label="提供商类型">
+              <el-input v-model="securityTestForm.provider_type" placeholder="如 deepseek / anthropic / openai" />
+            </el-form-item>
+            <el-form-item label="数据分级">
+              <el-select v-model="securityTestForm.data_classification" clearable placeholder="留空时由内容自动判定" style="width: 100%">
+                <el-option label="公开" value="PUBLIC" />
+                <el-option label="内部" value="INTERNAL" />
+                <el-option label="机密" value="CONFIDENTIAL" />
+                <el-option label="绝密" value="SECRET" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="数据区域">
+              <el-input v-model="securityTestForm.data_region" placeholder="如 cn / global，留空按 unknown 校验" />
+            </el-form-item>
+          </el-form>
+          <el-alert
+            v-if="securityTestResult"
+            :type="securityTestResult.decision === 'BLOCK' ? 'error' : 'success'"
+            :closable="false"
+            show-icon
+          >
+            <template #title>判定：{{ securityTestResult.decision }} · 最高数据级别 {{ securityTestResult.max_data_level }}</template>
+            <div class="security-test-result-line">命中类别：{{ (securityTestResult.finding_categories || []).join('、') || '无' }}</div>
+            <div v-if="securityTestResult.reason_code" class="security-test-result-line">原因码：{{ securityTestResult.reason_code }}（{{ securityTestResult.user_message }}）</div>
+            <div v-if="securityTestResult.policy_version" class="security-test-result-line">策略版本：{{ securityTestResult.policy_version }} · 安全模式：{{ securityTestResult.security_mode }}</div>
+            <div v-if="securityTestResult.payload_bytes" class="security-test-result-line">序列化载荷：{{ securityTestResult.payload_bytes }} 字节</div>
+            <div class="security-test-result-line">外部模型调用：{{ securityTestResult.external_call_made ? '是' : '否' }}</div>
+          </el-alert>
+          <template #footer>
+            <el-button size="small" @click="securityTestVisible = false">关闭</el-button>
+            <el-button size="small" type="primary" :loading="securityTestLoading" :disabled="!securityTestForm.content.trim()" @click="submitSecurityTest">运行检测</el-button>
+          </template>
+        </el-dialog>
       </template>
 
       <template v-else-if="activeTab === 'mcp'">
@@ -1053,6 +1094,7 @@ import {
   getAISecurityPolicy,
   getAISecurityStatus,
   resolveAISecurityIncident,
+  testAISecurityPayload,
 } from '@/api/modules/netops'
 
 const configTabs = ['strategy', 'actions', 'skills', 'mcp', 'orchestration', 'providers', 'agents', 'memories', 'governance', 'routes', 'health', 'metrics', 'usage', 'security']
@@ -1096,6 +1138,12 @@ const reviewPagination = reactive({
 
 const securityStatus = ref(null)
 const securityPolicy = ref(null)
+const securityTestVisible = ref(false)
+const securityTestLoading = ref(false)
+const securityTestResult = ref(null)
+const securityTestForm = reactive({
+  content: '', provider_type: 'deepseek', data_classification: '', data_region: '',
+})
 const securityEvents = reactive({ items: [], total: 0 })
 const securityIncidents = reactive({ items: [], total: 0 })
 const securityLoading = reactive({ events: false, incidents: false })
@@ -2205,6 +2253,30 @@ function loadSecurity() {
   loadSecurityIncidents()
 }
 
+function openSecurityTest() {
+  securityTestResult.value = null
+  securityTestVisible.value = true
+}
+
+async function submitSecurityTest() {
+  const content = securityTestForm.content.trim()
+  if (!content) return
+  securityTestLoading.value = true
+  try {
+    const payload = {
+      messages: [{ role: 'user', content }],
+      provider_type: securityTestForm.provider_type.trim() || 'deepseek',
+    }
+    if (securityTestForm.data_classification) payload.data_classification = securityTestForm.data_classification
+    if (securityTestForm.data_region.trim()) payload.data_region = securityTestForm.data_region.trim()
+    securityTestResult.value = await testAISecurityPayload(payload)
+  } catch (error) {
+    ElMessage.error(securityError(error, '运行 AI 安全策略试运行失败'))
+  } finally {
+    securityTestLoading.value = false
+  }
+}
+
 async function handleResolveSecurityIncident(row) {
   try {
     await ElMessageBox.confirm(`确认关闭安全事件工单 ${row.id}？`, '关闭工单', {
@@ -2875,6 +2947,19 @@ onMounted(async () => {
 
 .security-policy-desc {
   margin-bottom: 8px;
+}
+
+.security-test-hint {
+  margin-bottom: 12px;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.security-test-result-line {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .action-summary-row {

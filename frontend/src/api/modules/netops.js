@@ -1351,6 +1351,7 @@ export const getAiAgentTrace = (runId) => request.get(`/netops/ai/agents/runs/${
 export const cancelAiAgentRun = (runId) => request.post(`/netops/ai/agents/runs/${runId}/cancel/`)
 export const getAISecurityStatus = () => request.get('/netops/ai/security/status/')
 export const getAISecurityPolicy = () => request.get('/netops/ai/security/policy/')
+export const testAISecurityPayload = (data) => request.post('/netops/ai/security/test-payload/', data)
 export const getAISecurityEvents = (params = {}) => request.get('/netops/ai/security/events/', { params })
 export const getAISecurityIncidents = (params = {}) => request.get('/netops/ai/security/incidents/', { params })
 export const resolveAISecurityIncident = (id) => request.post(`/netops/ai/security/incidents/${id}/resolve/`)

@@ -43,6 +43,7 @@ from .security_views import (
     AiSecurityIncidentView,
     AiSecurityPolicyView,
     AiSecurityStatusView,
+    AiSecurityTestPayloadView,
 )
 from .views import (
     KnowledgeAssistantViewSet,
@@ -218,6 +219,11 @@ urlpatterns = [
     ),
     path('ai/security/status/', AiSecurityStatusView.as_view(), name='netops-ai-security-status'),
     path('ai/security/policy/', AiSecurityPolicyView.as_view(), name='netops-ai-security-policy'),
+    path(
+        'ai/security/test-payload/',
+        AiSecurityTestPayloadView.as_view(),
+        name='netops-ai-security-test-payload',
+    ),
     path('ai/security/events/', AiSecurityEventView.as_view(), name='netops-ai-security-events'),
     path('ai/security/incidents/', AiSecurityIncidentView.as_view(), name='netops-ai-security-incidents'),
     path(
