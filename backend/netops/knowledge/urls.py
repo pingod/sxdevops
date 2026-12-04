@@ -19,6 +19,11 @@ from .agent_views import (
     AiAgentTraceView,
 )
 from .governance_views import AiConfigDraftView, AiConfigGenerateView
+from .model_health_views import (
+    AiModelHealthCheckAllView,
+    AiModelHealthCheckView,
+    AiModelHealthSummaryView,
+)
 from .model_route_views import (
     AiModelRouteDetailView,
     AiModelRouteListView,
@@ -162,6 +167,21 @@ urlpatterns = [
         'ai/model-routes/<str:scene>/',
         AiModelRouteDetailView.as_view(),
         name='netops-ai-model-route-detail',
+    ),
+    path(
+        'ai/model-health/summary/',
+        AiModelHealthSummaryView.as_view(),
+        name='netops-ai-model-health-summary',
+    ),
+    path(
+        'ai/model-health/check-all/',
+        AiModelHealthCheckAllView.as_view(),
+        name='netops-ai-model-health-check-all',
+    ),
+    path(
+        'ai/model-health/<str:model_id>/check/',
+        AiModelHealthCheckView.as_view(),
+        name='netops-ai-model-health-check',
     ),
     path('ai/memories/', AiMemoryListView.as_view(), name='netops-ai-memory-list'),
     path(
