@@ -431,6 +431,29 @@
           </el-descriptions>
         </template>
 
+        <el-divider content-position="left">适配器边界审计</el-divider>
+        <div class="workbench-toolbar-left security-filter-row">
+          <el-button size="small" :loading="securityAdapterAuditing" @click="runAdapterAudit">运行审计</el-button>
+          <span class="toolbar-desc">只读扫描 AI 适配器目录，仅返回相对路径与计数，不读取源码内容</span>
+        </div>
+        <el-descriptions v-if="securityAdapterAudit" :column="3" border size="small" class="security-policy-desc">
+          <el-descriptions-item label="审计版本">{{ securityAdapterAudit.audit_version || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="检查范围">{{ securityAdapterAudit.checked_root || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="结论">
+            <el-tag size="small" :type="securityAdapterAudit.decision === 'PASS' ? 'success' : 'warning'">
+              {{ securityAdapterAudit.decision === 'PASS' ? '通过' : '需复核' }}
+            </el-tag>
+          </el-descriptions-item>
+          <el-descriptions-item label="边界文件">{{ (securityAdapterAudit.gateway_boundaries || []).length }}</el-descriptions-item>
+          <el-descriptions-item label="直接外呼文件">{{ securityAdapterAudit.bypass_count ?? 0 }}</el-descriptions-item>
+          <el-descriptions-item label="生成时间">{{ (securityAdapterAudit.generated_at || '').slice(0, 19).replace('T', ' ') || '-' }}</el-descriptions-item>
+          <el-descriptions-item v-if="(securityAdapterAudit.bypass_paths || []).length" label="命中路径" :span="3">
+            <div class="policy-tag-row">
+              <el-tag v-for="path in securityAdapterAudit.bypass_paths" :key="path" size="small" type="warning">{{ path }}</el-tag>
+            </div>
+          </el-descriptions-item>
+        </el-descriptions>
+
         <el-divider content-position="left">出站安全事件</el-divider>
         <div class="workbench-toolbar-left security-filter-row">
           <el-input v-model="securityEventFilters.search" clearable placeholder="搜索请求 / 提供商 / 模型" style="width: 220px" @keyup.enter="loadSecurityEvents(true)" />
@@ -1154,6 +1177,7 @@ import {
   checkAISecurityAttachment,
   createAISecurityIncident,
   exportAISecurityEvents,
+  getAISecurityAdapterAudit,
   getAISecurityEvents,
   getAISecurityIncidents,
   getAISecurityPolicy,
@@ -1203,6 +1227,8 @@ const reviewPagination = reactive({
 
 const securityStatus = ref(null)
 const securityPolicy = ref(null)
+const securityAdapterAudit = ref(null)
+const securityAdapterAuditing = ref(false)
 const securityExporting = ref(false)
 const securityTestVisible = ref(false)
 const securityTestLoading = ref(false)
@@ -2341,6 +2367,20 @@ function loadSecurity() {
   loadSecurityPolicy()
   loadSecurityEvents()
   loadSecurityIncidents()
+}
+
+async function runAdapterAudit() {
+  if (!canViewSecurity.value) return
+  securityAdapterAuditing.value = true
+  try {
+    securityAdapterAudit.value = await getAISecurityAdapterAudit()
+    const decision = securityAdapterAudit.value?.decision === 'PASS' ? '通过' : '需复核'
+    ElMessage.success(`适配器边界审计完成：${decision}`)
+  } catch (error) {
+    ElMessage.error(securityError(error, '适配器边界审计失败'))
+  } finally {
+    securityAdapterAuditing.value = false
+  }
 }
 
 async function exportSecurityEvents() {

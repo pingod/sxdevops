@@ -1353,6 +1353,7 @@ export const getAISecurityStatus = () => request.get('/netops/ai/security/status
 export const getAISecurityPolicy = () => request.get('/netops/ai/security/policy/')
 export const testAISecurityPayload = (data) => request.post('/netops/ai/security/test-payload/', data)
 export const checkAISecurityAttachment = (data) => request.post('/netops/ai/security/attachment-check/', data)
+export const getAISecurityAdapterAudit = () => request.get('/netops/ai/security/adapter-audit/')
 export const getAISecurityEvents = (params = {}) => request.get('/netops/ai/security/events/', { params })
 export const exportAISecurityEvents = (params = {}) => request.get('/netops/ai/security/events/export/', { params, responseType: 'blob' })
 export const getAISecurityIncidents = (params = {}) => request.get('/netops/ai/security/incidents/', { params })

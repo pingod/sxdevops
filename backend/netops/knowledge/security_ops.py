@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 MAX_ID = 128
 MAX_SEARCH = 256
 DEFAULT_TENANT = 'tenant-default'
@@ -44,6 +46,20 @@ EXPORT_LIMIT = 500
 MAX_ATTACHMENT_BYTES = 2_000_000
 MAX_ATTACHMENT_FORMAT = 32
 MAX_ATTACHMENT_REASONS = 20
+ADAPTER_AUDIT_VERSION = 'sec-adapter-audit.v1'
+ADAPTER_AUDIT_MARKERS = (
+    'httpx.AsyncClient', 'requests.request', 'requests.get(', 'requests.post(',
+)
+ADAPTER_AUDIT_MAX_PATHS = 100
+# 网关边界与已知的受控直连：模型健康巡检需要直接探测提供商端点。
+ADAPTER_AUDIT_BOUNDARIES = (
+    'gateway/llm_gateway.py',
+    'providers/embedding.py',
+    'providers/openai_compatible.py',
+    'security/security_service.py',
+    'services/model_health.py',
+)
+_ADAPTER_AUDIT_ROOT = Path(__file__).resolve().parents[1] / 'engine' / 'ai'
 
 
 def _text(value, field: str, limit: int) -> str:
@@ -688,4 +704,41 @@ def resolve_incident(user, incident_id) -> dict:
         'id': str(item.get('id') or incident_id),
         'status': str(item.get('status') or 'resolved'),
         'resolved_at': str(item.get('resolved_at') or ''),
+    }
+
+
+def adapter_audit(root=None) -> dict:
+    """只读扫描 AI 适配器目录，报告绕开安全网关的直接外呼。
+
+    只返回相对路径与计数，不返回源码或文件内容；``root`` 仅用于测试注入。
+    """
+    from datetime import datetime, timezone
+
+    base = Path(root) if root is not None else _ADAPTER_AUDIT_ROOT
+    if not base.is_dir():
+        raise LookupError('AI 适配器目录不存在。')
+    allowed = {(base / item).resolve() for item in ADAPTER_AUDIT_BOUNDARIES}
+    bypass_paths = []
+    bypass_count = 0
+    for path in sorted(base.rglob('*.py')):
+        resolved = path.resolve()
+        if resolved in allowed or 'tests' in path.parts:
+            continue
+        try:
+            text = path.read_text(encoding='utf-8', errors='ignore')
+        except OSError:
+            continue
+        if not any(marker in text for marker in ADAPTER_AUDIT_MARKERS):
+            continue
+        bypass_count += 1
+        if len(bypass_paths) < ADAPTER_AUDIT_MAX_PATHS:
+            bypass_paths.append(path.relative_to(base).as_posix())
+    return {
+        'audit_version': ADAPTER_AUDIT_VERSION,
+        'checked_root': 'engine/ai',
+        'bypass_count': bypass_count,
+        'bypass_paths': bypass_paths,
+        'gateway_boundaries': list(ADAPTER_AUDIT_BOUNDARIES),
+        'decision': 'PASS' if not bypass_count else 'REVIEW',
+        'generated_at': datetime.now(timezone.utc).isoformat(),
     }
