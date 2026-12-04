@@ -24,6 +24,14 @@ class AiSecurityStatusView(NetopsAPIView):
         return Response(_call(security_ops.deployment_status))
 
 
+class AiSecurityPolicyView(NetopsAPIView):
+    netops_module = 'knowledge'
+    required_permissions = ('aiops.audit.view',)
+
+    def get(self, request):
+        return Response(_call(security_ops.policy))
+
+
 class AiSecurityEventView(NetopsAPIView):
     netops_module = 'knowledge'
     required_permissions = ('aiops.audit.view',)

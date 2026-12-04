@@ -15,6 +15,10 @@ DECISIONS = ('ALLOW', 'MINIMIZE', 'TOKENIZE', 'BLOCK')
 CLASSIFICATIONS = ('PUBLIC', 'INTERNAL', 'CONFIDENTIAL', 'SECRET')
 INCIDENT_STATUSES = ('open', 'investigating', 'resolved')
 INCIDENT_SEVERITIES = ('low', 'medium', 'high', 'critical')
+MAX_POLICY_TEXT = 64
+MAX_POLICY_ITEMS = 50
+MAX_POLICY_KEYS = 100
+PASSTHROUGH_TEXT_FIELDS = ('expires_at', 'environment', 'mode')
 
 
 def _text(value, field: str, limit: int) -> str:
@@ -147,6 +151,115 @@ def deployment_status() -> dict:
         'production_credentials_allowed': bool(
             status.get('production_credentials_allowed')
         ),
+    }
+
+
+def _policy_text(value) -> str:
+    return str(value or '').strip()[:MAX_POLICY_TEXT]
+
+
+def _policy_list(values) -> list:
+    """把策略里的枚举集合投影成有界字符串列表。"""
+    if isinstance(values, str) or not isinstance(values, (list, tuple, set, frozenset)):
+        return []
+    items = []
+    for value in values:
+        text = _policy_text(value)
+        if text and text not in items:
+            items.append(text)
+        if len(items) >= MAX_POLICY_ITEMS:
+            break
+    return items
+
+
+def _policy_switch_map(values) -> dict:
+    """提供商/租户熔断开关：只保留有界布尔映射。"""
+    if not isinstance(values, dict):
+        return {}
+    switches = {}
+    for key, enabled in values.items():
+        text = _policy_text(key)
+        if not text or text in switches:
+            continue
+        switches[text] = bool(enabled)
+        if len(switches) >= MAX_POLICY_KEYS:
+            break
+    return switches
+
+
+def _policy_scope_rules(values) -> dict:
+    """数据范围规则：键与允许值都做长度与条目上限裁剪。"""
+    if not isinstance(values, dict):
+        return {}
+    rules = {}
+    for key, allowed in values.items():
+        name = _policy_text(key)
+        if not name or name in rules:
+            continue
+        if isinstance(allowed, str):
+            allowed = [allowed]
+        rules[name] = _policy_list(allowed)
+        if len(rules) >= MAX_POLICY_KEYS:
+            break
+    return rules
+
+
+def _dev_passthrough(status) -> dict:
+    item = status if isinstance(status, dict) else {}
+    payload = {
+        'supported': bool(item.get('supported')),
+        'configured': bool(item.get('configured')),
+        'enabled': bool(item.get('enabled')),
+        'remaining_seconds': max(int(item.get('remaining_seconds') or 0), 0),
+        'max_minutes': max(int(item.get('max_minutes') or 0), 0),
+    }
+    for field in PASSTHROUGH_TEXT_FIELDS:
+        payload[field] = _policy_text(item.get(field))
+    return payload
+
+
+def policy() -> dict:
+    """只读投影当前 AI 安全策略；不写库、不修改网关状态、不触达模型。"""
+    from netops.engine.ai.security.dev_passthrough import dev_passthrough
+    from netops.engine.ai.security.gateway import ai_security_gateway
+
+    stored = ai_security_gateway.policy
+    effective = ai_security_gateway.effective_policy()
+    return {
+        'policy_version': _policy_text(getattr(stored, 'policy_version', '')),
+        'external_ai_enabled': bool(getattr(stored, 'external_ai_enabled', False)),
+        'kill_switch': bool(getattr(stored, 'kill_switch', False)),
+        'max_payload_bytes': max(int(getattr(stored, 'max_payload_bytes', 0) or 0), 0),
+        'identifiers_must_be_tokenized': bool(
+            getattr(stored, 'identifiers_must_be_tokenized', False)
+        ),
+        'allow_sensitive_minimization': bool(
+            getattr(stored, 'allow_sensitive_minimization', False)
+        ),
+        'allowed_provider_types': _policy_list(
+            getattr(stored, 'allowed_provider_types', ())
+        ),
+        'allowed_classifications': _policy_list(
+            getattr(stored, 'allowed_classifications', ())
+        ),
+        'allowed_data_regions': _policy_list(
+            getattr(stored, 'allowed_data_regions', ())
+        ),
+        'provider_kill_switches': _policy_switch_map(
+            getattr(stored, 'provider_kill_switches', {})
+        ),
+        'tenant_kill_switches': _policy_switch_map(
+            getattr(stored, 'tenant_kill_switches', {})
+        ),
+        'scope_rules': _policy_scope_rules(getattr(stored, 'scope_rules', {})),
+        'dev_passthrough': _dev_passthrough(dev_passthrough.status()),
+        'deployment': deployment_status(),
+        'effective': {
+            'external_ai_enabled': bool(
+                getattr(effective, 'external_ai_enabled', False)
+            ),
+            'kill_switch': bool(getattr(effective, 'kill_switch', False)),
+        },
     }
 
 

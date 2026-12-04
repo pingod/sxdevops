@@ -368,6 +368,66 @@
           </div>
         </div>
 
+        <template v-if="securityPolicy">
+          <el-divider content-position="left">当前安全策略</el-divider>
+          <el-descriptions :column="3" border size="small" class="security-policy-desc">
+            <el-descriptions-item label="策略版本">{{ securityPolicy.policy_version || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="载荷上限">{{ formatPolicyBytes(securityPolicy.max_payload_bytes) }}</el-descriptions-item>
+            <el-descriptions-item label="外部调用（存储 / 生效）">
+              {{ securityPolicy.external_ai_enabled ? '允许' : '禁止' }} / {{ securityPolicy.effective?.external_ai_enabled ? '允许' : '禁止' }}
+            </el-descriptions-item>
+            <el-descriptions-item label="紧急熔断（存储 / 生效）">
+              {{ securityPolicy.kill_switch ? '已开启' : '未开启' }} / {{ securityPolicy.effective?.kill_switch ? '已开启' : '未开启' }}
+            </el-descriptions-item>
+            <el-descriptions-item label="标识必须令牌化">{{ securityPolicy.identifiers_must_be_tokenized ? '是' : '否' }}</el-descriptions-item>
+            <el-descriptions-item label="允许敏感内容最小化">{{ securityPolicy.allow_sensitive_minimization ? '是' : '否' }}</el-descriptions-item>
+            <el-descriptions-item label="允许提供商类型" :span="3">
+              <div class="policy-tag-row">
+                <el-tag v-for="item in securityPolicy.allowed_provider_types || []" :key="item" size="small" type="info">{{ item }}</el-tag>
+                <span v-if="!(securityPolicy.allowed_provider_types || []).length" class="netops-device-sub">未限制</span>
+              </div>
+            </el-descriptions-item>
+            <el-descriptions-item label="允许数据分级">
+              <div class="policy-tag-row">
+                <el-tag v-for="item in securityPolicy.allowed_classifications || []" :key="item" size="small">{{ item }}</el-tag>
+                <span v-if="!(securityPolicy.allowed_classifications || []).length" class="netops-device-sub">未配置</span>
+              </div>
+            </el-descriptions-item>
+            <el-descriptions-item label="允许数据区域">
+              <div class="policy-tag-row">
+                <el-tag v-for="item in securityPolicy.allowed_data_regions || []" :key="item" size="small" type="success">{{ item }}</el-tag>
+                <span v-if="!(securityPolicy.allowed_data_regions || []).length" class="netops-device-sub">未配置</span>
+              </div>
+            </el-descriptions-item>
+            <el-descriptions-item label="提供商熔断">
+              <div class="policy-tag-row">
+                <el-tag v-for="(enabled, name) in (securityPolicy.provider_kill_switches || {})" :key="name" size="small" :type="enabled ? 'danger' : 'info'">{{ name }}：{{ enabled ? '熔断' : '正常' }}</el-tag>
+                <span v-if="!Object.keys(securityPolicy.provider_kill_switches || {}).length" class="netops-device-sub">无</span>
+              </div>
+            </el-descriptions-item>
+            <el-descriptions-item label="租户熔断">
+              <div class="policy-tag-row">
+                <el-tag v-for="(enabled, name) in (securityPolicy.tenant_kill_switches || {})" :key="name" size="small" :type="enabled ? 'danger' : 'info'">{{ name }}：{{ enabled ? '熔断' : '正常' }}</el-tag>
+                <span v-if="!Object.keys(securityPolicy.tenant_kill_switches || {}).length" class="netops-device-sub">无</span>
+              </div>
+            </el-descriptions-item>
+            <el-descriptions-item label="数据范围规则">
+              <div class="policy-tag-row">
+                <el-tag v-for="(allowed, name) in (securityPolicy.scope_rules || {})" :key="name" size="small" type="warning">{{ name }}：{{ (allowed || []).join(' / ') || '不限' }}</el-tag>
+                <span v-if="!Object.keys(securityPolicy.scope_rules || {}).length" class="netops-device-sub">未配置</span>
+              </div>
+            </el-descriptions-item>
+            <el-descriptions-item label="临时测试模式">
+              <span v-if="securityPolicy.dev_passthrough?.enabled">已启用，剩余 {{ securityPolicy.dev_passthrough.remaining_seconds }} 秒</span>
+              <span v-else-if="securityPolicy.dev_passthrough?.supported">未启用</span>
+              <span v-else class="netops-device-sub">当前部署不支持</span>
+            </el-descriptions-item>
+            <el-descriptions-item label="部署限制（外部 AI / 出站 / 熔断）">
+              {{ securityPolicy.deployment?.external_ai_enabled ? '允许' : '禁止' }} / {{ securityPolicy.deployment?.egress_allowed ? '允许' : '禁止' }} / {{ securityPolicy.deployment?.kill_switch ? '已开启' : '未开启' }}
+            </el-descriptions-item>
+          </el-descriptions>
+        </template>
+
         <el-divider content-position="left">出站安全事件</el-divider>
         <div class="workbench-toolbar-left security-filter-row">
           <el-input v-model="securityEventFilters.search" clearable placeholder="搜索请求 / 提供商 / 模型" style="width: 220px" @keyup.enter="loadSecurityEvents(true)" />
@@ -990,6 +1050,7 @@ import {
 import {
   getAISecurityEvents,
   getAISecurityIncidents,
+  getAISecurityPolicy,
   getAISecurityStatus,
   resolveAISecurityIncident,
 } from '@/api/modules/netops'
@@ -1034,6 +1095,7 @@ const reviewPagination = reactive({
 })
 
 const securityStatus = ref(null)
+const securityPolicy = ref(null)
 const securityEvents = reactive({ items: [], total: 0 })
 const securityIncidents = reactive({ items: [], total: 0 })
 const securityLoading = reactive({ events: false, incidents: false })
@@ -2081,6 +2143,23 @@ async function loadSecurityStatus() {
   }
 }
 
+async function loadSecurityPolicy() {
+  if (!canViewSecurity.value) return
+  try {
+    securityPolicy.value = await getAISecurityPolicy()
+  } catch (error) {
+    ElMessage.error(securityError(error, '加载 AI 安全策略失败'))
+  }
+}
+
+function formatPolicyBytes(value) {
+  const bytes = Number(value || 0)
+  if (!bytes) return '-'
+  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${bytes} B`
+}
+
 async function loadSecurityEvents(reset = false) {
   if (!canViewSecurity.value) return
   if (reset) securityEventFilters.page = 1
@@ -2121,6 +2200,7 @@ async function loadSecurityIncidents(reset = false) {
 
 function loadSecurity() {
   loadSecurityStatus()
+  loadSecurityPolicy()
   loadSecurityEvents()
   loadSecurityIncidents()
 }
@@ -2784,6 +2864,17 @@ onMounted(async () => {
   color: #0f172a;
   font-size: 16px;
   line-height: 1;
+}
+
+.policy-tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.security-policy-desc {
+  margin-bottom: 8px;
 }
 
 .action-summary-row {

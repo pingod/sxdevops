@@ -41,6 +41,7 @@ from .security_views import (
     AiSecurityEventView,
     AiSecurityIncidentResolveView,
     AiSecurityIncidentView,
+    AiSecurityPolicyView,
     AiSecurityStatusView,
 )
 from .views import (
@@ -216,6 +217,7 @@ urlpatterns = [
         name='netops-ai-agent-cancel',
     ),
     path('ai/security/status/', AiSecurityStatusView.as_view(), name='netops-ai-security-status'),
+    path('ai/security/policy/', AiSecurityPolicyView.as_view(), name='netops-ai-security-policy'),
     path('ai/security/events/', AiSecurityEventView.as_view(), name='netops-ai-security-events'),
     path('ai/security/incidents/', AiSecurityIncidentView.as_view(), name='netops-ai-security-incidents'),
     path(
