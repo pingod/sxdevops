@@ -71,6 +71,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `NETOPS_INSPECTION_MASTER_CRON` | `netops_scheduler` 检查巡检计划是否到期的 cron，默认 `* * * * *`（每分钟）；计划自身仍按各自 `cron_expr` 或一次性 `scheduled_at` 触发 |
 | `NETOPS_CAPACITY_SNAPSHOT_CRON` | `netops_scheduler` 生成容量规划快照的 cron，默认 `17 2 * * *`（每天 02:17）；同一日期只保留一条自动快照 |
 | `NETOPS_INCIDENT_SYNC_CRON` | `netops_scheduler` 按页面聚合规则同步故障事件的 cron，默认 `* * * * *`（每分钟）；同步同时按规则投递新开/恢复通知，自动通知总开关关闭时不投递 |
+| `NETOPS_GRAFANA_WEBHOOK_TOKEN` | Grafana 告警 Webhook 的共享令牌，请求头 `X-Netops-Webhook-Token` 需与之一致；留空时 `POST /api/netops/alerts/webhook/grafana/` 返回 503 且不接受写入。令牌只在服务端比较，不回显到页面或日志 |
 | `NETOPS_HEALTH_SAMPLE_SECONDS` | `netops_scheduler` 记录设备健康快照的间隔秒数，默认 `60`，收敛到 30–3600；快照写入 `device_health_samples` 并保留 30 天，供设备详情趋势与监控页采样覆盖使用 |
 | `NETOPS_TACACS_ACCOUNTING_FILE` | 可选的 tac_plus 记账日志路径，供 `netops_scheduler` 与页面「自动采集」增量读取；留空时采集任务静默跳过。文件需对后端进程可读，日志被截断时自动从头读取 |
 | `NETOPS_TACACS_COLLECT_CRON` | `netops_scheduler` 采集 TACACS 记账日志的 cron，默认 `*/5 * * * *`（每 5 分钟）；未配置 `NETOPS_TACACS_ACCOUNTING_FILE` 时任务不写任何记录 |
