@@ -89,3 +89,36 @@ class AiModelAccessView(NetopsAPIView):
             },
         )
         return Response(payload)
+
+
+class AiModelPreferenceView(NetopsAPIView):
+    netops_module = 'knowledge'
+    required_permissions = ('aiops.chat.view',)
+    required_write_permissions = ('aiops.chat.analyze',)
+
+    def get(self, request):
+        with engine_connection() as conn:
+            payload = _call(
+                model_catalog_ops.get_model_preference,
+                conn, self.netops_user(),
+            )
+        return Response(payload)
+
+    def post(self, request):
+        with engine_connection() as conn:
+            payload = _call(
+                model_catalog_ops.set_model_preference,
+                conn, self.netops_user(), request.data or {},
+            )
+            conn.commit()
+        mirror_event(
+            request,
+            action='aiops.model.preference.update',
+            title=f"设置个人默认模型 {payload.get('model_id') or ''}",
+            summary=str(payload.get('model_code') or ''),
+            severity='info',
+            resource_type='aiops_model_preference',
+            resource_id=str(payload.get('model_id') or ''),
+            metadata={'model_id': payload.get('model_id')},
+        )
+        return Response(payload)

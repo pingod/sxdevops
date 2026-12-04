@@ -10,6 +10,8 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
+from netops.engine.ai.security.tokenization import opaque_user_id
+
 DEFAULT_TENANT = 'tenant-default'
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 200
@@ -367,4 +369,87 @@ def set_model_acl(conn, user, model_id, data) -> dict:
         'subject_id': subject_id,
         'allow_access': allow_access,
         'created': existing is None,
+    }
+
+
+def _preference_key(user) -> tuple[str, str, str]:
+    tenant_id, user_id = _tenant_user(user)
+    if not user_id:
+        raise ValueError('缺少用户标识。')
+    opaque = opaque_user_id(user_id, tenant_id=tenant_id, task_id='model-preference')
+    return tenant_id, user_id, opaque
+
+
+def get_model_preference(conn, user) -> dict:
+    """读取当前账号的个人默认模型。"""
+    tenant_id, _, opaque = _preference_key(user)
+    row = conn.execute(
+        'SELECT p.model_id, m.name, m.model_code, p.enabled, '
+        'm.enabled AS model_enabled, p.updated_at '
+        'FROM ai_user_model_preference p JOIN ai_model m ON m.id = p.model_id '
+        'WHERE p.tenant_id = ? AND p.user_id_opaque = ? '
+        'ORDER BY p.updated_at DESC LIMIT 1',
+        (tenant_id, opaque),
+    ).fetchone()
+    item = _row_dict(
+        row,
+        ('model_id', 'name', 'model_code', 'enabled', 'model_enabled', 'updated_at'),
+    )
+    return {
+        'model_id': str(item.get('model_id') or ''),
+        'model_name': str(item.get('name') or ''),
+        'model_code': str(item.get('model_code') or ''),
+        'enabled': _bool_value(item.get('enabled')),
+        'model_enabled': _bool_value(item.get('model_enabled')),
+        'updated_at': str(item.get('updated_at') or ''),
+    }
+
+
+def set_model_preference(conn, user, data) -> dict:
+    """为当前账号设置个人默认模型；模型需启用且对当前账号可见。"""
+    key = _text(
+        (data if hasattr(data, 'get') else {}).get('model_id'),
+        'model_id', MAX_MODEL_ID,
+    )
+    if not key:
+        raise ValueError('model_id 不能为空。')
+    tenant_id, user_id, opaque = _preference_key(user)
+    model = conn.execute(
+        'SELECT m.id, m.name, m.model_code FROM ai_model m '
+        'JOIN ai_provider p ON p.id = m.provider_id '
+        'WHERE m.id = ? AND m.enabled = 1 AND p.enabled = 1',
+        (key,),
+    ).fetchone()
+    if not model:
+        raise LookupError('模型不存在或已停用。')
+    info = _row_dict(model, ('id', 'name', 'model_code'))
+    _, _, roles = _actor(user)
+    if not _visible(_acl_map(conn, tenant_id).get(key), tenant_id, user_id, roles):
+        raise PermissionError('该模型未授权给当前账号。')
+    existing = conn.execute(
+        'SELECT id FROM ai_user_model_preference '
+        'WHERE tenant_id = ? AND user_id_opaque = ?',
+        (tenant_id, opaque),
+    ).fetchone()
+    now = datetime.now(timezone.utc).isoformat()
+    if existing:
+        row = _row_dict(existing, ('id',))
+        conn.execute(
+            'UPDATE ai_user_model_preference SET model_id = ?, enabled = 1, '
+            'updated_at = ? WHERE id = ?',
+            (key, now, str(row.get('id') or '')),
+        )
+    else:
+        conn.execute(
+            'INSERT INTO ai_user_model_preference '
+            '(id, tenant_id, user_id_opaque, model_id, enabled, updated_at) '
+            'VALUES (?, ?, ?, ?, 1, ?)',
+            (f"pref_{uuid.uuid4().hex[:12]}", tenant_id, opaque, key, now),
+        )
+    return {
+        'model_id': key,
+        'model_name': str(info.get('name') or ''),
+        'model_code': str(info.get('model_code') or ''),
+        'created': existing is None,
+        'updated_at': now,
     }

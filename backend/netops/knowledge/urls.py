@@ -39,6 +39,7 @@ from .model_views import (
     AiModelAccessView,
     AiModelDeletePreviewView,
     AiModelListView,
+    AiModelPreferenceView,
     AiSemanticEmbeddingStatusView,
 )
 from .prompt_views import PromptViewSet
@@ -166,6 +167,11 @@ urlpatterns = [
         'ai/models/semantic-embedding/status/',
         AiSemanticEmbeddingStatusView.as_view(),
         name='netops-ai-semantic-embedding-status',
+    ),
+    path(
+        'ai/models/preferences/default/',
+        AiModelPreferenceView.as_view(),
+        name='netops-ai-model-preference',
     ),
     path(
         'ai/models/<str:model_id>/delete-preview/',

@@ -15,6 +15,7 @@ from netops.knowledge.model_views import (
     AiModelAccessView,
     AiModelDeletePreviewView,
     AiModelListView,
+    AiModelPreferenceView,
 )
 
 
@@ -452,3 +453,133 @@ class ModelAccessViewTests(SimpleTestCase):
             response = view.get(request, 'm1')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data, payload)
+
+
+class ModelPreferenceTests(SimpleTestCase):
+    def test_route_reverses(self):
+        self.assertEqual(
+            reverse('netops-ai-model-preference'),
+            '/api/netops/ai/models/preferences/default/',
+        )
+
+    def test_permissions(self):
+        self.assertEqual(
+            AiModelPreferenceView.required_permissions, ('aiops.chat.view',),
+        )
+        self.assertEqual(
+            AiModelPreferenceView.required_write_permissions, ('aiops.chat.analyze',),
+        )
+
+    def test_get_existing_preference(self):
+        conn = _Conn([_Cursor(one={
+            'model_id': 'm1', 'name': 'GPT-4o', 'model_code': 'gpt-4o',
+            'enabled': 1, 'model_enabled': 1, 'updated_at': '2026-12-04T00:00:00+00:00',
+        })])
+        payload = ops.get_model_preference(
+            conn, {'tenant_id': 'tenant-a', 'username': 'alice'},
+        )
+        self.assertEqual(payload['model_id'], 'm1')
+        self.assertEqual(payload['model_name'], 'GPT-4o')
+        self.assertTrue(payload['enabled'])
+        self.assertTrue(payload['model_enabled'])
+        tenant, opaque = conn.queries[0][1]
+        self.assertEqual(tenant, 'tenant-a')
+        self.assertTrue(opaque.startswith('nxa_user_'))
+
+    def test_get_without_preference_is_empty(self):
+        conn = _Conn([_Cursor(one=None)])
+        payload = ops.get_model_preference(conn, {'tenant_id': 'tenant-a', 'username': 'alice'})
+        self.assertEqual(payload['model_id'], '')
+        self.assertFalse(payload['enabled'])
+
+    def test_missing_user_rejected(self):
+        with self.assertRaisesMessage(ValueError, '缺少用户标识'):
+            ops.get_model_preference(_Conn([]), {'tenant_id': 'tenant-a'})
+
+    def test_set_creates_preference_for_visible_model(self):
+        conn = _Conn([
+            _Cursor(one={'id': 'm1', 'name': 'GPT-4o', 'model_code': 'gpt-4o'}),
+            _Cursor(many=[('m1', 'role', 'ops', 1)]),
+            _Cursor(one=None),
+            _Cursor(),
+        ])
+        payload = ops.set_model_preference(
+            conn, {'tenant_id': 'tenant-a', 'username': 'alice', 'role': 'ops'},
+            {'model_id': ' m1 '},
+        )
+        self.assertTrue(payload['created'])
+        self.assertEqual(payload['model_id'], 'm1')
+        self.assertEqual(conn.queries[0][1], ('m1',))
+        sql, args = conn.queries[-1]
+        self.assertIn('INSERT INTO ai_user_model_preference', sql)
+        self.assertTrue(args[0].startswith('pref_'))
+        self.assertEqual(args[1], 'tenant-a')
+        self.assertTrue(args[2].startswith('nxa_user_'))
+        self.assertEqual(args[3], 'm1')
+
+    def test_set_updates_existing_preference(self):
+        conn = _Conn([
+            _Cursor(one={'id': 'm1', 'name': 'GPT-4o', 'model_code': 'gpt-4o'}),
+            _Cursor(many=[]),
+            _Cursor(one={'id': 'pref1'}),
+            _Cursor(),
+        ])
+        payload = ops.set_model_preference(
+            conn, {'username': 'alice'}, {'model_id': 'm1'},
+        )
+        self.assertFalse(payload['created'])
+        sql, args = conn.queries[-1]
+        self.assertIn('UPDATE ai_user_model_preference', sql)
+        self.assertEqual(args[0], 'm1')
+        self.assertEqual(args[2], 'pref1')
+
+    def test_set_rejects_missing_or_disabled_model(self):
+        conn = _Conn([_Cursor(one=None)])
+        with self.assertRaisesMessage(LookupError, '模型不存在或已停用'):
+            ops.set_model_preference(conn, {'username': 'alice'}, {'model_id': 'm1'})
+
+    def test_set_rejects_model_not_granted_by_acl(self):
+        conn = _Conn([
+            _Cursor(one={'id': 'm1', 'name': 'GPT-4o', 'model_code': 'gpt-4o'}),
+            _Cursor(many=[('m1', 'role', 'admin', 1)]),
+        ])
+        with self.assertRaisesMessage(PermissionError, '未授权'):
+            ops.set_model_preference(
+                conn, {'username': 'alice', 'role': 'ops'}, {'model_id': 'm1'},
+            )
+
+    def test_set_requires_model_id_without_query(self):
+        conn = _Conn([])
+        with self.assertRaisesMessage(ValueError, 'model_id 不能为空'):
+            ops.set_model_preference(conn, {'username': 'alice'}, {})
+        self.assertEqual(conn.queries, [])
+
+
+class ModelPreferenceViewTests(SimpleTestCase):
+    def _manager(self):
+        manager = mock.MagicMock()
+        manager.__enter__.return_value = _Conn([])
+        manager.__exit__.return_value = False
+        return manager
+
+    def test_post_commits_and_mirrors(self):
+        request = _request()
+        payload = {'model_id': 'm1', 'model_name': 'GPT-4o', 'model_code': 'gpt-4o'}
+        manager = self._manager()
+        with mock.patch.object(
+            AiModelPreferenceView, 'netops_user', return_value={'username': 'alice'},
+        ), mock.patch.object(
+            model_views, 'engine_connection', return_value=manager,
+        ), mock.patch.object(
+            ops, 'set_model_preference', return_value=payload,
+        ) as set_pref, mock.patch.object(
+            model_views, 'mirror_event',
+        ) as mirror:
+            view = AiModelPreferenceView()
+            view.request = request
+            response = view.post(request)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, payload)
+        self.assertEqual(set_pref.call_args.args[2], {})
+        self.assertTrue(manager.__enter__.return_value.committed)
+        mirror.assert_called_once()

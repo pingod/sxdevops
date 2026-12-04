@@ -261,6 +261,15 @@
           <div class="netops-device-cell">
             <span class="netops-device-name">{{ row.name || row.model_code || row.id }}</span>
             <span class="netops-device-sub">{{ row.provider_id }} · {{ row.model_code || row.id }}</span>
+            <el-tag
+              v-if="preference.model_id === row.id"
+              size="small"
+              type="warning"
+              effect="plain"
+              class="catalog-cap"
+            >
+              我的默认
+            </el-tag>
           </div>
         </template>
       </el-table-column>
@@ -314,9 +323,26 @@
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column v-if="canManage" label="操作" width="148" fixed="right">
+      <el-table-column
+        v-if="canManage || canSetDefault"
+        label="操作"
+        width="200"
+        fixed="right"
+      >
         <template #default="{ row }">
           <el-button
+            v-if="canSetDefault"
+            size="small"
+            link
+            type="primary"
+            :loading="preferenceId === row.id"
+            :disabled="!row.enabled"
+            @click="setAsDefault(row)"
+          >
+            设为默认
+          </el-button>
+          <el-button
+            v-if="canManage"
             size="small"
             link
             type="primary"
@@ -326,6 +352,7 @@
             访问控制
           </el-button>
           <el-button
+            v-if="canManage"
             size="small"
             link
             type="primary"
@@ -339,7 +366,9 @@
     </el-table>
 
     <div class="catalog-footer">
-      <span class="health-summary">共 {{ catalogTotal }} 个模型；目录为只读视图，停用模型仍会显示。</span>
+      <span class="health-summary">
+        共 {{ catalogTotal }} 个模型；目录为只读视图，停用模型仍会显示。我的默认模型：{{ preference.model_name || preference.model_id || '未设置' }}
+      </span>
       <el-pagination
         v-if="catalogTotal > catalogPageSize"
         v-model:current-page="catalogPage"
@@ -470,16 +499,23 @@ import {
   getAiModelAccess,
   getAiModelDeletePreview,
   getAiModelHealthSummary,
+  getAiModelPreference,
   getAiModels,
   getAiSemanticEmbeddingStatus,
   setAiModelAccess,
+  setAiModelPreference,
   runAiModelHealthCheck,
   runAiModelHealthCheckAll,
 } from '@/api/modules/netops'
+import { useAuthStore } from '@/stores/auth'
 
 defineProps({
   canManage: { type: Boolean, default: false },
 })
+
+const authStore = useAuthStore()
+const canSetDefault = computed(() => authStore.hasPermission('aiops.chat.analyze'))
+const canUseChat = computed(() => authStore.hasPermission('aiops.chat.view'))
 
 const windowDays = ref(30)
 const loading = ref(false)
@@ -537,6 +573,9 @@ function embeddingStatusType(value) {
   if (value === 'misconfigured' || value === 'degraded') return 'warning'
   return 'info'
 }
+
+const preferenceId = ref('')
+const preference = reactive({ model_id: '', model_name: '', model_code: '' })
 
 const accessVisible = ref(false)
 const accessLoading = ref(false)
@@ -668,6 +707,33 @@ function applyCatalogFilters() {
   loadCatalog()
 }
 
+async function loadPreference() {
+  if (!canUseChat.value) return
+  try {
+    const data = await getAiModelPreference()
+    Object.assign(preference, {
+      model_id: data?.model_id || '',
+      model_name: data?.model_name || '',
+      model_code: data?.model_code || '',
+    })
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '加载默认模型失败'))
+  }
+}
+
+async function setAsDefault(row) {
+  preferenceId.value = row.id
+  try {
+    await setAiModelPreference({ model_id: row.id })
+    ElMessage.success(`已将 ${row.name || row.id} 设为我的默认模型`)
+    await loadPreference()
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '设置默认模型失败'))
+  } finally {
+    preferenceId.value = ''
+  }
+}
+
 async function loadAccess() {
   if (!accessModel.value) return
   accessLoading.value = true
@@ -777,6 +843,7 @@ async function loadCatalog() {
 onMounted(() => {
   load()
   loadEmbeddingStatus()
+  loadPreference()
   loadCatalog()
 })
 
