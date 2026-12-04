@@ -36,6 +36,7 @@ from .memory_views import (
     AiMemoryReinforceView,
 )
 from .prompt_views import PromptViewSet
+from .usage_overview_views import AIUsageSummaryView
 from .security_views import (
     AiSecurityEventView,
     AiSecurityIncidentResolveView,
@@ -142,6 +143,11 @@ urlpatterns = [
     path('ai/analysis/diff/', DiffAnalysisView.as_view(), name='netops-ai-analysis-diff'),
     path('ai/analysis/alarm/', AlarmAnalysisView.as_view(), name='netops-ai-analysis-alarm'),
     path('ai/usage/', AIUsageView.as_view(), name='netops-ai-usage'),
+    path(
+        'ai/usage/summary/',
+        AIUsageSummaryView.as_view(),
+        name='netops-ai-usage-summary',
+    ),
     path('ai/metrics/', AiRuntimeMetricsView.as_view(), name='netops-ai-metrics'),
     path('ai/audit/', AIAuditView.as_view(), name='netops-ai-audit'),
     path('ai/status/', AIStatusView.as_view(), name='netops-ai-status'),

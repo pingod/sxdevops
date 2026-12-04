@@ -1315,6 +1315,7 @@ export const analyzeConfig = (data) => request.post('/netops/ai/analysis/config/
 export const analyzeDiff = (data) => request.post('/netops/ai/analysis/diff/', data)
 export const analyzeAlarm = (data) => request.post('/netops/ai/analysis/alarm/', data)
 export const getAIUsage = (params = {}) => request.get('/netops/ai/usage/', { params })
+export const getAIUsageSummary = () => request.get('/netops/ai/usage/summary/')
 export const getAiRuntimeMetrics = () => request.get('/netops/ai/metrics/')
 export const getAIAudit = (params = {}) => request.get('/netops/ai/audit/', { params })
 export const getAIStatus = () => request.get('/netops/ai/status/')
