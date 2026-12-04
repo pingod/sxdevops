@@ -7,12 +7,32 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 
 DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100
 MAX_SEARCH = 128
 MAX_FILTER = 64
 MAX_PROVIDER_ID = 128
+MAX_PROVIDER_NAME = 128
+MAX_DATA_REGION = 64
+MAX_TAGS = 32
+MAX_TAG_LENGTH = 64
+MAX_TIMEOUT = 600
+MAX_RETRIES = 10
+MAX_RETENTION_DAYS = 3650
+DATA_CLASSIFICATIONS = ('PUBLIC', 'INTERNAL', 'CONFIDENTIAL')
+UPDATE_FIELDS = {
+    'name': 'name',
+    'enabled': 'enabled',
+    'timeout': 'timeout',
+    'max_retries': 'max_retries',
+    'data_region': 'data_region',
+    'allowed_data_classification': 'allowed_data_classification',
+    'no_training_confirmed': 'no_training_confirmed',
+    'retention_days': 'retention_days',
+    'tags': 'tags_json',
+}
 MAX_KEY_VERSIONS = 50
 MAX_KEY_AUDIT = 100
 KEY_VERSION_COLUMNS = (
@@ -113,6 +133,141 @@ def _int_or_none(value):
         return int(value) if value is not None else None
     except (TypeError, ValueError):
         return None
+
+
+def _required_bool(value, field: str) -> bool:
+    parsed = _bool(value, field)
+    if parsed is None:
+        raise ValueError(f'{field} 必须是布尔值。')
+    return parsed
+
+
+def _bounded_int(value, field: str, minimum: int, maximum: int) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f'{field} 必须是整数。')
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        raise ValueError(f'{field} 必须是整数。') from None
+    if parsed < minimum or parsed > maximum:
+        raise ValueError(f'{field} 必须在 {minimum}–{maximum} 之间。')
+    return parsed
+
+
+def _update_tags(value) -> list[str]:
+    if isinstance(value, (list, tuple)):
+        raw = list(value)
+    elif isinstance(value, str):
+        raw = value.replace('，', ',').split(',')
+    else:
+        raise ValueError('tags 必须是字符串数组。')
+    tags = []
+    for item in raw:
+        if not isinstance(item, str):
+            raise ValueError('tags 必须是字符串数组。')
+        text = item.strip()
+        if not text:
+            continue
+        if len(text) > MAX_TAG_LENGTH:
+            raise ValueError(f'单个标签不能超过 {MAX_TAG_LENGTH} 个字符。')
+        if text not in tags:
+            tags.append(text)
+    if len(tags) > MAX_TAGS:
+        raise ValueError(f'tags 不能超过 {MAX_TAGS} 个。')
+    return tags
+
+
+def _update_values(data) -> dict:
+    payload = data if hasattr(data, 'get') else {}
+    if not payload:
+        raise ValueError('没有可更新的字段。')
+    unknown = sorted(set(payload) - set(UPDATE_FIELDS))
+    if unknown:
+        raise ValueError(f"不支持更新字段：{', '.join(unknown)}。")
+    updates = {}
+    if 'name' in payload:
+        name = _text(payload.get('name'), 'name', MAX_PROVIDER_NAME)
+        if not name:
+            raise ValueError('name 不能为空。')
+        updates['name'] = name
+    if 'enabled' in payload:
+        updates['enabled'] = 1 if _required_bool(payload.get('enabled'), 'enabled') else 0
+    if 'timeout' in payload:
+        updates['timeout'] = _bounded_int(
+            payload.get('timeout'), 'timeout', 1, MAX_TIMEOUT,
+        )
+    if 'max_retries' in payload:
+        updates['max_retries'] = _bounded_int(
+            payload.get('max_retries'), 'max_retries', 0, MAX_RETRIES,
+        )
+    if 'data_region' in payload:
+        updates['data_region'] = (
+            _text(payload.get('data_region'), 'data_region', MAX_DATA_REGION)
+            or 'unknown'
+        )
+    if 'allowed_data_classification' in payload:
+        classification = str(
+            payload.get('allowed_data_classification') or '',
+        ).strip().upper()
+        if classification not in DATA_CLASSIFICATIONS:
+            raise ValueError(
+                'allowed_data_classification 只能是 PUBLIC、INTERNAL 或 CONFIDENTIAL。'
+            )
+        updates['allowed_data_classification'] = classification
+    if 'no_training_confirmed' in payload:
+        updates['no_training_confirmed'] = (
+            1 if _required_bool(
+                payload.get('no_training_confirmed'), 'no_training_confirmed',
+            ) else 0
+        )
+    if 'retention_days' in payload:
+        value = payload.get('retention_days')
+        updates['retention_days'] = (
+            None if value in (None, '')
+            else _bounded_int(
+                value, 'retention_days', 0, MAX_RETENTION_DAYS,
+            )
+        )
+    if 'tags' in payload:
+        updates['tags_json'] = json.dumps(
+            _update_tags(payload.get('tags')), ensure_ascii=False,
+        )
+    return updates
+
+
+def update_provider(conn, provider_id, data) -> dict:
+    """更新提供商的非敏感运行配置。
+
+    仅允许名称、启停、超时/重试、数据区域、数据分级、禁止训练确认、
+    保留天数与标签；地址、代理、密钥与审批字段必须走专用流程，避免通过
+    通用更新接口写入凭据或真实地址。
+    """
+    key = _text(provider_id, 'provider_id', MAX_PROVIDER_ID)
+    if not key:
+        raise ValueError('provider_id 不能为空。')
+    updates = _update_values(data)
+    if not conn.execute(
+        'SELECT id FROM ai_provider WHERE id = ?', (key,),
+    ).fetchone():
+        raise LookupError('提供商不存在。')
+    now = datetime.now(timezone.utc).isoformat()
+    columns = list(updates)
+    assignments = ', '.join(f'{column} = ?' for column in columns)
+    conn.execute(
+        f'UPDATE ai_provider SET {assignments}, updated_at = ? WHERE id = ?',
+        tuple(updates.values()) + (now, key),
+    )
+    row = conn.execute(
+        f"SELECT {', '.join(PROVIDER_COLUMNS)} FROM ai_provider WHERE id = ?",
+        (key,),
+    ).fetchone()
+    if row is None:
+        raise LookupError('提供商不存在。')
+    result = _project(row)
+    result['updated_fields'] = sorted(
+        field for field, column in UPDATE_FIELDS.items() if column in updates
+    )
+    return result
 
 
 def _project(row) -> dict:

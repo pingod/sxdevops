@@ -45,7 +45,11 @@ from .model_views import (
     AiModelUpdateView,
     AiSemanticEmbeddingStatusView,
 )
-from .provider_views import AiProviderKeyHistoryView, AiProviderListView
+from .provider_views import (
+    AiProviderKeyHistoryView,
+    AiProviderListView,
+    AiProviderUpdateView,
+)
 from .prompt_views import PromptViewSet
 from .usage_overview_views import AIUsageSummaryView
 from .security_views import (
@@ -176,6 +180,11 @@ urlpatterns = [
         'ai/providers/<str:provider_id>/key-history/',
         AiProviderKeyHistoryView.as_view(),
         name='netops-ai-provider-key-history',
+    ),
+    path(
+        'ai/providers/<str:provider_id>/',
+        AiProviderUpdateView.as_view(),
+        name='netops-ai-provider-detail',
     ),
     path('ai/models/', AiModelListView.as_view(), name='netops-ai-models'),
     path(

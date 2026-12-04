@@ -466,14 +466,69 @@
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column v-if="canManage" label="操作" width="110" fixed="right">
+      <el-table-column v-if="canManage" label="操作" width="160" fixed="right">
         <template #default="{ row }">
+          <el-button size="small" link type="primary" @click="openProviderEdit(row)">
+            编辑
+          </el-button>
           <el-button size="small" link type="primary" @click="openKeyHistory(row)">
             密钥历史
           </el-button>
         </template>
       </el-table-column>
     </el-table>
+
+    <el-dialog v-model="providerEditVisible" title="编辑提供商配置" width="560px">
+      <el-form label-width="130px">
+        <el-form-item label="名称" required>
+          <el-input v-model="providerEditForm.name" maxlength="128" placeholder="提供商名称" />
+        </el-form-item>
+        <el-form-item label="启用">
+          <el-switch v-model="providerEditForm.enabled" />
+        </el-form-item>
+        <el-form-item label="超时（秒）">
+          <el-input-number v-model="providerEditForm.timeout" :min="1" :max="600" controls-position="right" />
+        </el-form-item>
+        <el-form-item label="最大重试">
+          <el-input-number v-model="providerEditForm.max_retries" :min="0" :max="10" controls-position="right" />
+        </el-form-item>
+        <el-form-item label="数据区域">
+          <el-input v-model="providerEditForm.data_region" maxlength="64" placeholder="例如 cn / global；留空记为 unknown" />
+        </el-form-item>
+        <el-form-item label="数据分级">
+          <el-select v-model="providerEditForm.allowed_data_classification" style="width: 100%">
+            <el-option label="PUBLIC" value="PUBLIC" />
+            <el-option label="INTERNAL" value="INTERNAL" />
+            <el-option label="CONFIDENTIAL" value="CONFIDENTIAL" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="禁止训练确认">
+          <el-switch v-model="providerEditForm.no_training_confirmed" />
+        </el-form-item>
+        <el-form-item label="数据保留天数">
+          <el-input-number
+            v-model="providerEditForm.retention_days"
+            :min="0"
+            :max="3650"
+            controls-position="right"
+            placeholder="留空表示未声明"
+          />
+        </el-form-item>
+        <el-form-item label="标签">
+          <el-input v-model="providerEditForm.tags" maxlength="1024" placeholder="逗号分隔，最多 32 个" />
+        </el-form-item>
+      </el-form>
+      <div class="health-hint">
+        <el-icon><InfoFilled /></el-icon>
+        <span>这里只维护运行配置；地址、代理、密钥与审批信息不在此修改，也不会返回。</span>
+      </div>
+      <template #footer>
+        <el-button size="small" @click="providerEditVisible = false">取消</el-button>
+        <el-button size="small" type="primary" :loading="providerEditSaving" @click="saveProviderEdit">
+          保存
+        </el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog
       v-model="keyHistoryVisible"
@@ -851,6 +906,7 @@ import {
   setAiModelAccess,
   setAiModelPreference,
   updateAiModel,
+  updateAiProvider,
   runAiModelHealthCheck,
   runAiModelHealthCheckAll,
 } from '@/api/modules/netops'
@@ -891,6 +947,20 @@ const catalogProvider = ref('')
 const catalogType = ref('')
 const catalogEnabled = ref(null)
 const providers = ref([])
+const providerEditVisible = ref(false)
+const providerEditSaving = ref(false)
+const providerEditId = ref('')
+const providerEditForm = reactive({
+  name: '',
+  enabled: true,
+  timeout: 30,
+  max_retries: 3,
+  data_region: 'unknown',
+  allowed_data_classification: 'PUBLIC',
+  no_training_confirmed: false,
+  retention_days: null,
+  tags: '',
+})
 const keyHistoryVisible = ref(false)
 const keyHistoryLoading = ref(false)
 const keyHistory = reactive({
@@ -1431,6 +1501,64 @@ const KEY_ACTION_LABELS = {
 
 function keyActionLabel(value) {
   return KEY_ACTION_LABELS[value] || value || '-'
+}
+
+function openProviderEdit(row) {
+  providerEditId.value = row.id
+  Object.assign(providerEditForm, {
+    name: row.name || '',
+    enabled: Boolean(row.enabled),
+    timeout: Number(row.timeout) || 30,
+    max_retries: Number(row.max_retries) || 0,
+    data_region: row.data_region || 'unknown',
+    allowed_data_classification: row.allowed_data_classification || 'PUBLIC',
+    no_training_confirmed: Boolean(row.no_training_confirmed),
+    retention_days: row.retention_days ?? null,
+    tags: (row.tags || []).join(', '),
+  })
+  providerEditVisible.value = true
+}
+
+function providerTags(value) {
+  const seen = new Set()
+  const result = []
+  for (const item of String(value || '').replace(/，/g, ',').split(',')) {
+    const text = item.trim()
+    if (!text || seen.has(text)) continue
+    seen.add(text)
+    result.push(text)
+  }
+  return result
+}
+
+async function saveProviderEdit() {
+  const name = providerEditForm.name.trim()
+  if (!name) {
+    ElMessage.warning('请填写提供商名称')
+    return
+  }
+  const retention = providerEditForm.retention_days
+  providerEditSaving.value = true
+  try {
+    await updateAiProvider(providerEditId.value, {
+      name,
+      enabled: providerEditForm.enabled,
+      timeout: Number(providerEditForm.timeout),
+      max_retries: Number(providerEditForm.max_retries),
+      data_region: providerEditForm.data_region.trim() || 'unknown',
+      allowed_data_classification: providerEditForm.allowed_data_classification,
+      no_training_confirmed: providerEditForm.no_training_confirmed,
+      retention_days: retention === null || retention === '' ? null : Number(retention),
+      tags: providerTags(providerEditForm.tags),
+    })
+    ElMessage.success('提供商配置已更新')
+    providerEditVisible.value = false
+    await Promise.all([loadProviders(), loadCatalog()])
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '更新提供商配置失败'))
+  } finally {
+    providerEditSaving.value = false
+  }
 }
 
 async function openKeyHistory(row) {

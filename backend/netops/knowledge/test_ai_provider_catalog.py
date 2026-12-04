@@ -14,6 +14,7 @@ from netops.knowledge import provider_views
 from netops.knowledge.provider_views import (
     AiProviderKeyHistoryView,
     AiProviderListView,
+    AiProviderUpdateView,
 )
 
 
@@ -33,10 +34,14 @@ class _Conn:
     def __init__(self, results):
         self.results = list(results)
         self.queries = []
+        self.committed = False
 
     def execute(self, sql, args=()):
         self.queries.append((' '.join(sql.split()), tuple(args)))
         return self.results.pop(0)
+
+    def commit(self):
+        self.committed = True
 
 
 def _row(**overrides):
@@ -307,3 +312,161 @@ class KeyHistoryViewTests(SimpleTestCase):
             view.request = request
             with self.assertRaisesMessage(NotFound, '提供商不存在'):
                 view.get(request, 'missing')
+
+
+class UpdateProviderTests(SimpleTestCase):
+    def test_updates_non_sensitive_fields_and_projects(self):
+        conn = _Conn([
+            _Cursor(one=('prov1',)),
+            _Cursor(one=None),
+            _Cursor(one=_row(
+                name='OpenAI 生产', enabled=0, timeout=60, max_retries=5,
+                data_region='global',
+                allowed_data_classification='INTERNAL',
+                no_training_confirmed=1, retention_days=None,
+                tags_json='["prod", "gpu"]',
+            )),
+        ])
+        payload = ops.update_provider(conn, ' prov1 ', {
+            'name': ' OpenAI 生产 ',
+            'enabled': False,
+            'timeout': 60,
+            'max_retries': 5,
+            'data_region': ' global ',
+            'allowed_data_classification': 'internal',
+            'no_training_confirmed': True,
+            'retention_days': None,
+            'tags': ['prod', 'gpu', 'prod'],
+        })
+        self.assertEqual(payload['id'], 'prov1')
+        self.assertEqual(payload['name'], 'OpenAI 生产')
+        self.assertFalse(payload['enabled'])
+        self.assertEqual(payload['allowed_data_classification'], 'INTERNAL')
+        self.assertEqual(payload['tags'], ['prod', 'gpu'])
+        self.assertEqual(payload['updated_fields'], [
+            'allowed_data_classification', 'data_region', 'enabled',
+            'max_retries', 'name', 'no_training_confirmed',
+            'retention_days', 'tags', 'timeout',
+        ])
+        text = str(payload)
+        for forbidden in (
+            'sk-', 'encrypted', 'api_key_masked', 'api_key_encrypted',
+            'https://', 'proxy',
+        ):
+            self.assertNotIn(forbidden, text)
+        self.assertTrue(payload['has_api_key'])
+        self.assertEqual(conn.queries[1][1][-1], 'prov1')
+        self.assertIn('tags_json', conn.queries[1][0])
+        self.assertEqual(conn.queries[2][1], ('prov1',))
+
+    def test_missing_provider_raises_lookup_error(self):
+        conn = _Conn([_Cursor(one=None)])
+        with self.assertRaisesMessage(LookupError, '提供商不存在'):
+            ops.update_provider(conn, 'missing', {'enabled': False})
+        self.assertEqual(len(conn.queries), 1)
+
+    def test_rejects_empty_payload_and_restricted_fields(self):
+        conn = _Conn([])
+        for payload, message in (
+            ({}, '没有可更新的字段'),
+            ({'base_url': 'https://example/v1'}, '不支持更新字段'),
+            ({'api_key': 'secret'}, '不支持更新字段'),
+            ({'proxy_url': 'http://proxy'}, '不支持更新字段'),
+            ({'name': '   '}, 'name 不能为空'),
+            ({'timeout': 0}, 'timeout 必须在 1–600'),
+            ({'timeout': 601}, 'timeout 必须在 1–600'),
+            ({'max_retries': -1}, 'max_retries 必须在 0–10'),
+            ({'max_retries': 11}, 'max_retries 必须在 0–10'),
+            ({'allowed_data_classification': 'SECRET'}, '只能是 PUBLIC'),
+            ({'retention_days': -1}, 'retention_days 必须在 0–3650'),
+            ({'retention_days': 3651}, 'retention_days 必须在 0–3650'),
+            ({'enabled': 'maybe'}, 'enabled 必须是布尔值'),
+            ({'tags': 'x' * 65}, '单个标签不能超过'),
+            ({'tags': [str(index) for index in range(33)]}, '不能超过 32 个'),
+            ({'tags': [1]}, 'tags 必须是字符串数组'),
+        ):
+            with self.subTest(payload=payload):
+                with self.assertRaisesMessage(ValueError, message):
+                    ops.update_provider(conn, 'prov1', payload)
+        self.assertEqual(conn.queries, [])
+
+    def test_numeric_strings_and_chinese_comma_tags_are_accepted(self):
+        conn = _Conn([
+            _Cursor(one=('prov1',)),
+            _Cursor(one=None),
+            _Cursor(one=_row(tags_json='["a", "b"]')),
+        ])
+        payload = ops.update_provider(conn, 'prov1', {
+            'timeout': '45', 'retention_days': '365', 'tags': 'a，b，a',
+        })
+        self.assertEqual(payload['updated_fields'], [
+            'retention_days', 'tags', 'timeout',
+        ])
+        self.assertIn('"a", "b"', conn.queries[1][1][2])
+
+
+class UpdateProviderViewTests(SimpleTestCase):
+    def test_route_reverses(self):
+        self.assertEqual(
+            reverse('netops-ai-provider-detail', kwargs={'provider_id': 'prov1'}),
+            '/api/netops/ai/providers/prov1/',
+        )
+
+    def test_requires_config_manage(self):
+        self.assertEqual(
+            AiProviderUpdateView.required_permissions, ('aiops.config.manage',),
+        )
+
+    def test_put_commits_and_mirrors_field_names(self):
+        request = _request()
+        request.method = 'PUT'
+        conn = _Conn([])
+        manager = mock.MagicMock()
+        manager.__enter__.return_value = conn
+        manager.__exit__.return_value = False
+        payload = {'id': 'prov1', 'name': 'OpenAI', 'updated_fields': ['enabled']}
+        with mock.patch.object(
+            provider_views, 'engine_connection', return_value=manager,
+        ), mock.patch.object(
+            ops, 'update_provider', return_value=payload,
+        ) as update_provider, mock.patch.object(
+            provider_views, 'mirror_event',
+        ) as mirror_event:
+            view = AiProviderUpdateView()
+            view.request = request
+            response = view.put(request, 'prov1')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, payload)
+        self.assertTrue(conn.committed)
+        self.assertEqual(
+            update_provider.call_args.args[2], {},
+        )
+        kwargs = mirror_event.call_args.kwargs
+        self.assertEqual(kwargs['action'], 'aiops.provider.update')
+        self.assertEqual(kwargs['metadata'], {'fields': ['enabled']})
+        self.assertNotIn('https://', str(kwargs))
+
+    def test_patch_and_error_mapping(self):
+        request = _request()
+        request.method = 'PATCH'
+        manager = mock.MagicMock()
+        manager.__enter__.return_value = _Conn([])
+        manager.__exit__.return_value = False
+        with mock.patch.object(
+            provider_views, 'engine_connection', return_value=manager,
+        ), mock.patch.object(
+            ops, 'update_provider', side_effect=LookupError('提供商不存在。'),
+        ):
+            view = AiProviderUpdateView()
+            view.request = request
+            with self.assertRaisesMessage(NotFound, '提供商不存在'):
+                view.patch(request, 'missing')
+        with mock.patch.object(
+            provider_views, 'engine_connection', return_value=manager,
+        ), mock.patch.object(
+            ops, 'update_provider', side_effect=ValueError('没有可更新的字段。'),
+        ):
+            view = AiProviderUpdateView()
+            view.request = request
+            with self.assertRaisesMessage(ValidationError, '没有可更新的字段'):
+                view.patch(request, 'prov1')
