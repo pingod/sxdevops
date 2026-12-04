@@ -362,6 +362,7 @@ class RackViewSet(NetopsServiceViewSet):
         'retrieve': 'netops.cmdb.view',
         'layout': 'netops.cmdb.view',
         'hall': 'netops.cmdb.view',
+        'device_index': 'netops.cmdb.view',
         'stats': 'netops.cmdb.view',
         'quality_issues': 'netops.cmdb.view',
         'audit_quality': 'netops.cmdb.manage',
@@ -414,6 +415,16 @@ class RackViewSet(NetopsServiceViewSet):
                 site_id=_query(request, 'site_id'),
                 room=_query(request, 'room'),
                 q=_query(request, 'q') or _query(request, 'keyword'),
+            )
+        return Response(payload)
+
+    @action(detail=False, methods=['get'], url_path='device-index')
+    def device_index(self, request):
+        """批量机架设备索引：一次取回多机架的设备身份，供跨柜链路映射。"""
+        with engine_connection() as conn:
+            payload = _run(
+                rack_ops_service.device_index, conn,
+                rack_ids=_query(request, 'rack_ids') or _query(request, 'ids'),
             )
         return Response(payload)
 

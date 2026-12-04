@@ -605,6 +605,7 @@ export const listCmdbRacks = (params = {}) => request.get('/netops/cmdb-racks/',
 export const getCmdbRack = (id) => request.get(`/netops/cmdb-racks/${id}/`)
 export const getCmdbRackLayout = (id) => request.get(`/netops/cmdb-racks/${id}/layout/`)
 export const getCmdbRacksHall = (params = {}) => request.get('/netops/cmdb-racks/hall/', { params })
+export const getCmdbRackDeviceIndex = (params = {}) => request.get('/netops/cmdb-racks/device-index/', { params })
 export const listRackVisualAssets = (params = {}) => request.get('/netops/rack-assets/catalog/', { params })
 export const resolveRackVisualAsset = (params = {}) => request.get('/netops/rack-assets/resolve/', { params })
 export const getCmdbRackStats = () => request.get('/netops/cmdb-racks/stats/')

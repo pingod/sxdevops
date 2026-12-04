@@ -22,6 +22,11 @@ BATCH_ACTIONS = ('install', 'move', 'uninstall')
 BATCH_MAX_ITEMS = 100
 BATCH_FIELDS = tuple(dict.fromkeys((*RACK_DEVICE_CREATE_FIELDS, *RACK_DEVICE_UPDATE_FIELDS)))
 HALL_MAX_RACKS = 12
+DEVICE_INDEX_MAX_RACKS = 100
+# 索引只暴露设备身份键；租户、资产主键、地址与原始 LLDP 载荷一律不外带。
+DEVICE_INDEX_FIELDS = (
+    'id', 'name', 'physical_hostname', 'network_device_id', 'network_hostname',
+)
 
 # 重复提交时，资产位于同一机架、同一 U 位且同朝向视为幂等命中。
 IDEMPOTENT_FIELDS = (
@@ -36,6 +41,56 @@ class RackBatchError(ValueError):
         super().__init__(message)
         self.items = list(items or [])
         self.status_code = status_code
+
+
+def _split_device_index_ids(raw):
+    """把逗号分隔的机架标识拆成去重后的列表，保持调用方顺序。"""
+    result = []
+    for part in str(raw or '').split(','):
+        value = part.strip()
+        if value and value not in result:
+            result.append(value)
+    return result
+
+
+def device_index(conn, rack_ids=''):
+    """批量返回机架到设备身份的轻量索引，供跨柜链路映射使用。
+
+    只返回请求里真实存在的机架，不存在的标识不会出现在结果中，避免调用方
+    用空键判断机架是否存在；索引只含设备身份字段，不含凭据、地址或原始
+    LLDP 载荷。
+    """
+    requested = _split_device_index_ids(rack_ids)
+    capped = requested[:DEVICE_INDEX_MAX_RACKS]
+    payload = {
+        'racks': {},
+        'requested_count': len(requested),
+        'rack_count': 0,
+        'device_count': 0,
+        'limit': DEVICE_INDEX_MAX_RACKS,
+        'truncated': len(requested) > DEVICE_INDEX_MAX_RACKS,
+    }
+    if not capped:
+        return payload
+    placeholders = ','.join('?' for _ in capped)
+    rows = conn.execute(
+        f'SELECT id FROM racks WHERE id IN ({placeholders})',
+        tuple(capped),
+    ).fetchall()
+    known_ids = {str(row['id']) for row in rows}
+    visible = [rack_id for rack_id in capped if rack_id in known_ids]
+    index = rack_service.list_rack_device_index(conn, visible) if visible else {}
+    payload['racks'] = {
+        rack_id: [
+            {key: str(item.get(key) or '') for key in DEVICE_INDEX_FIELDS}
+            for item in (index.get(rack_id) or [])
+            if isinstance(item, dict)
+        ]
+        for rack_id in visible
+    }
+    payload['rack_count'] = len(visible)
+    payload['device_count'] = sum(len(items) for items in payload['racks'].values())
+    return payload
 
 
 def normalize_batch_items(data):

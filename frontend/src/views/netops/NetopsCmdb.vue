@@ -1012,6 +1012,40 @@
           <el-empty v-if="!rackHall.racks.length" description="没有可编排的机架" :image-size="70" />
         </div>
 
+        <div v-if="canViewTopology" class="netops-detail-section">
+          <div class="netops-detail-head">
+            <span>跨柜链路{{ rackHall.crossRackSummary ? `（${rackHall.crossRackSummary.linkCount}）` : '' }}</span>
+            <el-button link type="primary" size="small" :loading="rackHall.crossRackLoading" @click="loadHallCrossRackLinks">刷新</el-button>
+          </div>
+          <el-alert
+            v-if="rackHall.crossRackError"
+            type="warning"
+            :closable="false"
+            show-icon
+            :title="rackHall.crossRackError"
+          />
+          <div v-else-if="rackHall.crossRackSummary" class="netops-device-sub" style="margin-bottom: 8px">
+            覆盖 {{ rackHall.crossRackSummary.pairCount }} 组机架、{{ rackHall.crossRackSummary.linkCount }} 条已发现物理链路{{ rackHall.crossRackSummary.truncated ? `，仅展示前 ${HALL_CROSS_RACK_MAX_ROWS} 条` : '' }}
+          </div>
+          <el-table v-loading="rackHall.crossRackLoading" :data="rackHall.crossRackLinks" size="small" max-height="240">
+            <el-table-column prop="source_rack" label="源机架" min-width="120" show-overflow-tooltip />
+            <el-table-column label="源设备" min-width="170" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.source_device }} · {{ row.source_port }}</template>
+            </el-table-column>
+            <el-table-column prop="target_rack" label="目标机架" min-width="120" show-overflow-tooltip />
+            <el-table-column label="目标设备" min-width="170" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.target_device }} · {{ row.target_port }}</template>
+            </el-table-column>
+            <el-table-column prop="state" label="状态" width="110" />
+            <template #empty>
+              <el-empty
+                :description="rackHall.crossRackLoading ? '正在加载跨柜链路' : '当前机架间没有已发现的物理链路'"
+                :image-size="60"
+              />
+            </template>
+          </el-table>
+        </div>
+
         <div class="netops-drawer-toolbar">
           <span class="netops-drawer-title netops-drawer-title--inline">迁移批次</span>
           <span class="netops-device-sub">{{ rackHall.pending.length }} 条待提交</span>
@@ -1605,11 +1639,13 @@ import {
   exportCmdbVlans,
   getCmdbFieldAuthority,
   getCmdbInterfaceSync,
+  getCmdbRackDeviceIndex,
   getCmdbRackLayout,
   getCmdbRacksHall,
   getCmdbVlanDetails,
   getCmdbVlanEvidence,
   getRackDevicePorts,
+  getTopologyLinks,
   importCmdbSites,
   listCmdbDeviceTypes,
   listCmdbInterfaces,
@@ -1642,6 +1678,7 @@ import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
 const canManage = computed(() => authStore.hasPermission('netops.cmdb.manage'))
+const canViewTopology = computed(() => authStore.hasPermission('netops.topology.view'))
 
 const activeTab = ref('sites')
 const stats = reactive({ sites: 0, racks: 0, vlans: 0, vrfs: 0 })
@@ -1842,7 +1879,12 @@ const rackHall = reactive({
   errors: [],
   total: 0,
   truncated: false,
+  crossRackLoading: false,
+  crossRackLinks: [],
+  crossRackSummary: null,
+  crossRackError: '',
 })
+const HALL_CROSS_RACK_MAX_ROWS = 300
 const hallDrag = reactive({ deviceId: '', rackId: '' })
 const hallHover = ref('')
 
@@ -2818,10 +2860,92 @@ async function loadRackHall() {
     rackHall.errors = []
     rackHall.total = data?.total || rackHall.base.length
     rackHall.truncated = Boolean(data?.truncated)
+    loadHallCrossRackLinks()
   } catch (error) {
     ElMessage.error(errorMessage(error, '加载机房机柜视图失败'))
   } finally {
     rackHall.loading = false
+  }
+}
+
+function hallRackIds() {
+  return (rackHall.racks || [])
+    .map((rack) => String(rack.id || '').trim())
+    .filter(Boolean)
+}
+
+function hallDeviceRackMap(indexRacks) {
+  const map = new Map()
+  Object.entries(indexRacks || {}).forEach(([rackId, entries]) => {
+    (entries || []).forEach((entry) => {
+      [
+        entry.id,
+        entry.network_device_id,
+        entry.name,
+        entry.network_hostname,
+        entry.physical_hostname,
+      ]
+        .map((key) => String(key || '').trim().toLowerCase())
+        .filter(Boolean)
+        .forEach((key) => map.set(key, String(rackId)))
+    })
+  })
+  return map
+}
+
+async function loadHallCrossRackLinks() {
+  rackHall.crossRackLinks = []
+  rackHall.crossRackSummary = null
+  rackHall.crossRackError = ''
+  const rackIds = hallRackIds()
+  if (rackIds.length < 2 || !canViewTopology.value) return
+  rackHall.crossRackLoading = true
+  try {
+    const linkParams = { limit: 2000 }
+    if (rackHall.siteId) linkParams.site_id = rackHall.siteId
+    const [index, linkPayload] = await Promise.all([
+      getCmdbRackDeviceIndex({ rack_ids: rackIds.join(',') }),
+      getTopologyLinks(linkParams),
+    ])
+    const deviceToRack = hallDeviceRackMap(index?.racks)
+    const rackNames = new Map(
+      (rackHall.racks || []).map((rack) => [
+        String(rack.id || ''),
+        rack.name || rack.rack_code || String(rack.id || ''),
+      ]),
+    )
+    const rackOf = (deviceId, hostname) => deviceToRack.get(
+      String(deviceId || '').trim().toLowerCase(),
+    ) || deviceToRack.get(String(hostname || '').trim().toLowerCase())
+    const pairs = new Set()
+    const rows = []
+    for (const link of linkPayload?.links || []) {
+      if (!link || link.is_unmanaged) continue
+      const sourceRack = rackOf(link.source_device_id, link.source_hostname)
+      const targetRack = rackOf(link.target_device_id, link.target_hostname)
+      if (!sourceRack || !targetRack || sourceRack === targetRack) continue
+      pairs.add([sourceRack, targetRack].sort().join('|'))
+      rows.push({
+        id: link.id || link.link_key || `${sourceRack}-${targetRack}-${rows.length}`,
+        source_rack: rackNames.get(sourceRack) || sourceRack,
+        source_device: link.source_hostname || link.source_device_id || '-',
+        source_port: link.source_port || '-',
+        target_rack: rackNames.get(targetRack) || targetRack,
+        target_device: link.target_hostname || link.target_device_id || '-',
+        target_port: link.target_port || '-',
+        state: link.operational_state || link.status || '-',
+      })
+    }
+    rackHall.crossRackLinks = rows.slice(0, HALL_CROSS_RACK_MAX_ROWS)
+    rackHall.crossRackSummary = {
+      linkCount: rows.length,
+      pairCount: pairs.size,
+      truncated: rows.length > HALL_CROSS_RACK_MAX_ROWS,
+    }
+  } catch (error) {
+    rackHall.crossRackError = errorMessage(error, '加载跨柜链路失败')
+  } finally {
+    rackHall.crossRackLoading = false
   }
 }
 
