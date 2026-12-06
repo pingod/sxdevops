@@ -55,6 +55,10 @@ class MetricRouteTests(SimpleTestCase):
         )
         self.assertEqual(reverse('netops-metric-latest'), '/api/netops/metrics/latest/')
         self.assertEqual(reverse('netops-metric-range'), '/api/netops/metrics/range/')
+        self.assertEqual(
+            reverse('netops-metric-shadow-compare'),
+            '/api/netops/metrics/shadow-compare/',
+        )
 
 
 class MetricQueryTests(SimpleTestCase):
@@ -169,3 +173,103 @@ class MetricQueryTests(SimpleTestCase):
             with self.assertRaises(metric_views.MetricProviderUnavailable) as ctx:
                 MetricViewSet().list(_request())
         self.assertEqual(ctx.exception.status_code, 503)
+
+
+class _FakeShadow:
+    tolerance = 0.05
+
+    def __init__(self, results):
+        self.results = results
+        self.calls = []
+
+    def instant(self, *, query, asset_id, metric_key):
+        self.calls.append(metric_key)
+        return self.results[metric_key]
+
+
+def _comparison(metric_key, *, native, vm, status):
+    return {
+        'asset_id': 'd1',
+        'metric_key': metric_key,
+        'native_value': native,
+        'vm_value': vm,
+        'delta': None if native is None or vm is None else abs(native - vm),
+        'tolerance': 0.05,
+        'status': status,
+        'sampled_at': '2026-12-06T00:00:00Z',
+    }
+
+
+class MetricShadowCompareTests(SimpleTestCase):
+    def _call(self, params, shadow):
+        with mock.patch.object(metric_views, '_shadow_provider', return_value=shadow):
+            return MetricViewSet().shadow_compare(_request(params))
+
+    def test_returns_side_by_side_counts_and_coverage(self):
+        shadow = _FakeShadow({
+            'cpu_usage_percent': {'shadow': _comparison(
+                'cpu_usage_percent', native=10.0, vm=10.2, status='MATCH',
+            )},
+            'memory_usage_percent': {'shadow': _comparison(
+                'memory_usage_percent', native=40.0, vm=55.0, status='MISMATCH',
+            )},
+        })
+        response = self._call(
+            {'asset_id': 'd1', 'metric_keys': 'cpu_usage_percent,memory_usage_percent'},
+            shadow,
+        )
+        self.assertEqual(response.data['compared_count'], 2)
+        self.assertEqual(response.data['match_count'], 1)
+        self.assertEqual(response.data['mismatch_count'], 1)
+        self.assertEqual(response.data['coverage'], 1.0)
+        self.assertTrue(response.data['redacted'])
+        self.assertEqual(response.data['unavailable'], [])
+
+    def test_unavailable_vm_samples_are_reported_not_counted(self):
+        shadow = _FakeShadow({
+            'cpu_usage_percent': {'shadow': _comparison(
+                'cpu_usage_percent', native=10.0, vm=10.0, status='MATCH',
+            )},
+            'interface_rx_bps': {'shadow': _comparison(
+                'interface_rx_bps', native=100.0, vm=None, status='MISMATCH',
+            )},
+        })
+        response = self._call(
+            {'asset_id': 'd1', 'metric_keys': 'cpu_usage_percent,interface_rx_bps'},
+            shadow,
+        )
+        self.assertEqual(response.data['compared_count'], 1)
+        self.assertEqual(response.data['coverage'], 0.5)
+        self.assertEqual(
+            response.data['unavailable'],
+            [{'metric_key': 'interface_rx_bps', 'reason': 'VictoriaMetrics 暂无可比数据'}],
+        )
+
+    def test_all_unavailable_returns_503(self):
+        shadow = _FakeShadow({
+            'cpu_usage_percent': {'shadow': _comparison(
+                'cpu_usage_percent', native=None, vm=None, status='MISMATCH',
+            )},
+        })
+        with self.assertRaises(metric_views.MetricProviderUnavailable) as ctx:
+            self._call({'asset_id': 'd1', 'metric_keys': 'cpu_usage_percent'}, shadow)
+        self.assertEqual(ctx.exception.status_code, 503)
+        self.assertIn('VictoriaMetrics', str(ctx.exception.detail))
+
+    def test_provider_construction_failure_returns_503(self):
+        with mock.patch.object(
+            metric_views, '_shadow_provider',
+            side_effect=metric_views.MetricProviderUnavailable(),
+        ):
+            with self.assertRaises(metric_views.MetricProviderUnavailable) as ctx:
+                MetricViewSet().shadow_compare(_request({'asset_id': 'd1'}))
+        self.assertEqual(ctx.exception.status_code, 503)
+
+    def test_requires_asset_and_known_metrics(self):
+        from rest_framework.exceptions import ValidationError
+
+        shadow = _FakeShadow({})
+        with self.assertRaisesMessage(ValidationError, 'asset_id 不能为空'):
+            self._call({}, shadow)
+        with self.assertRaises(ValidationError):
+            self._call({'asset_id': 'd1', 'metric_keys': 'bogus_metric'}, shadow)

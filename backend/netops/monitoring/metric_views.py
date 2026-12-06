@@ -29,6 +29,28 @@ def _provider():
         raise MetricProviderUnavailable() from exc
 
 
+_SHADOW_METRICS = (
+    'cpu_usage_percent',
+    'memory_usage_percent',
+    'interface_oper_status',
+    'interface_rx_bps',
+    'interface_in_errors_rate',
+)
+
+
+def _shadow_provider():
+    from netops.engine.services import metric_provider
+
+    try:
+        return metric_provider.ShadowMetricProvider(
+            metric_provider.NativeMetricProvider(engine_connection),
+            metric_provider.VictoriaMetricsMetricProvider(),
+            sink=None,
+        )
+    except Exception as exc:  # noqa: BLE001 - provider 构造失败统一 503
+        raise MetricProviderUnavailable() from exc
+
+
 def _allowed_metrics():
     from netops.engine.services.metric_provider import ALLOWED_METRICS
 
@@ -70,6 +92,7 @@ class MetricViewSet(NetopsServiceViewSet):
         'availability': 'netops.monitoring.view',
         'latest': 'netops.monitoring.view',
         'range': 'netops.monitoring.view',
+        'shadow_compare': 'netops.monitoring.view',
     }
 
     def list(self, request):
@@ -163,3 +186,49 @@ class MetricViewSet(NetopsServiceViewSet):
             metric_key=metric,
         )
         return Response(payload)
+
+    @action(detail=False, methods=['get'], url_path='shadow-compare')
+    def shadow_compare(self, request):
+        """只读对比同一指标的 native 与 VictoriaMetrics 采样，不写任何观测行。"""
+        params = request.query_params
+        asset_id = str(params.get('asset_id') or '').strip()
+        if not asset_id:
+            raise ValidationError('asset_id 不能为空')
+        raw_keys = params.get('metric_keys') or ','.join(_SHADOW_METRICS)
+        metrics = [_require_metric(key.strip()) for key in str(raw_keys).split(',') if key.strip()]
+        if not metrics:
+            raise ValidationError('metric_keys 不能为空')
+        shadow = _shadow_provider()
+        items = []
+        unavailable = []
+        for metric in metrics:
+            try:
+                result = shadow.instant(query=metric, asset_id=asset_id, metric_key=metric)
+            except Exception:  # noqa: BLE001 - 单个指标失败不影响其余对比
+                unavailable.append({'metric_key': metric, 'reason': '指标后端查询失败'})
+                continue
+            comparison = result.get('shadow') if isinstance(result, dict) else None
+            if not comparison:
+                unavailable.append({'metric_key': metric, 'reason': '该指标没有原生对照来源'})
+            elif comparison.get('vm_value') is None:
+                unavailable.append({'metric_key': metric, 'reason': 'VictoriaMetrics 暂无可比数据'})
+            elif comparison.get('native_value') is None:
+                unavailable.append({'metric_key': metric, 'reason': '原生指标暂无可比数据'})
+            else:
+                items.append(comparison)
+        if not items:
+            raise MetricProviderUnavailable('Shadow 对比需要可用的原生指标与 VictoriaMetrics 数据。')
+        matched = sum(1 for item in items if item.get('status') == 'MATCH')
+        return Response({
+            'asset_id': asset_id,
+            'provider': 'shadow',
+            'requested_count': len(metrics),
+            'compared_count': len(items),
+            'match_count': matched,
+            'mismatch_count': len(items) - matched,
+            'coverage': round(len(items) / len(metrics), 4),
+            'tolerance': getattr(shadow, 'tolerance', 0.05),
+            'items': items,
+            'unavailable': unavailable,
+            'redacted': True,
+        })

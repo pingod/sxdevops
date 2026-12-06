@@ -719,6 +719,47 @@
         />
         <div v-show="!metricError" ref="metricChartRef" class="netops-metric-canvas" />
 
+        <div class="netops-detail-toolbar">
+          <el-button size="small" :loading="shadowCompareLoading" @click="loadShadowCompare">
+            对比 VictoriaMetrics
+          </el-button>
+          <el-tag
+            v-if="shadowCompare"
+            size="small"
+            :type="shadowCompare.mismatch_count ? 'warning' : 'success'"
+            effect="plain"
+          >
+            覆盖 {{ Math.round((shadowCompare.coverage || 0) * 100) }}%
+          </el-tag>
+          <span v-if="shadowCompare" class="netops-device-sub">
+            {{ shadowCompare.match_count }} 项一致 / {{ shadowCompare.mismatch_count }} 项偏差
+          </span>
+        </div>
+        <el-alert
+          v-if="shadowCompareError"
+          type="info"
+          :closable="false"
+          show-icon
+          :title="shadowCompareError"
+          style="margin-bottom: 12px"
+        />
+        <el-table v-if="shadowCompare" :data="shadowCompare.items" size="small" empty-text="暂无可比样本">
+          <el-table-column prop="metric_key" label="指标" min-width="180" show-overflow-tooltip />
+          <el-table-column prop="native_value" label="原生值" width="120" />
+          <el-table-column prop="vm_value" label="VictoriaMetrics" width="140" />
+          <el-table-column prop="delta" label="差值" width="110" />
+          <el-table-column label="结论" width="100">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.status === 'MATCH' ? 'success' : 'warning'" effect="plain">
+                {{ row.status === 'MATCH' ? '一致' : '偏差' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div v-if="shadowCompare?.unavailable?.length" class="netops-device-sub">
+          未对比：{{ shadowCompare.unavailable.map((item) => `${item.metric_key}（${item.reason}）`).join('；') }}
+        </div>
+
         <h4 class="netops-drawer-title">健康趋势</h4>
         <el-table :data="(detail.trend?.series || []).slice(-24)" size="small" stripe max-height="260">
           <el-table-column label="时间" width="170">
@@ -754,6 +795,7 @@ import {
   getMonitoringDeviceTrend,
   getMonitoringNetworkDevices,
   getMetricLatest,
+  getMetricShadowCompare,
   getMetricRange,
   getMonitoringOverview,
   listMetricCatalog,
@@ -806,6 +848,9 @@ const metricHours = ref(6)
 const metricProvider = ref('')
 const metricLatest = ref(null)
 const metricError = ref('')
+const shadowCompare = ref(null)
+const shadowCompareLoading = ref(false)
+const shadowCompareError = ref('')
 const metricChartRef = ref(null)
 let metricChart = null
 
@@ -888,6 +933,8 @@ async function loadMetric() {
   const deviceId = detail.value.device?.id
   if (!deviceId) return
   metricError.value = ''
+  shadowCompare.value = null
+  shadowCompareError.value = ''
   try {
     const [latest, range] = await Promise.all([
       getMetricLatest({ asset_id: deviceId, metric_keys: metricKey.value }),
@@ -905,6 +952,24 @@ async function loadMetric() {
     metricLatest.value = null
     metricError.value = error?.response?.data?.detail || '当前指标后端不可用或暂无数据。'
     metricChart?.clear()
+  }
+}
+
+async function loadShadowCompare() {
+  const deviceId = detail.value.device?.id
+  if (!deviceId) return
+  shadowCompareLoading.value = true
+  shadowCompareError.value = ''
+  try {
+    shadowCompare.value = await getMetricShadowCompare({
+      asset_id: deviceId,
+      metric_keys: metricKey.value,
+    })
+  } catch (error) {
+    shadowCompare.value = null
+    shadowCompareError.value = error?.response?.data?.detail || 'Shadow 对比暂不可用。'
+  } finally {
+    shadowCompareLoading.value = false
   }
 }
 
