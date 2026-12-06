@@ -277,7 +277,7 @@
               type="info"
               :closable="false"
               show-icon
-              title="以下为只读建议，平台不会自动执行；配置类操作仍需走变更工单审批。"
+              title="以下为只读建议，平台不会自动执行；联动执行需选择实施中的变更工单并经 MFA 校验。"
               style="margin-bottom: 10px"
             />
             <el-table :data="playbooks?.items || []" size="small" stripe max-height="240">
@@ -296,6 +296,18 @@
               <el-table-column label="只读" width="80">
                 <template #default="{ row }">
                   <el-tag size="small" :type="row.read_only ? 'success' : 'info'">{{ row.read_only ? '是' : '否' }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column v-if="canExecutePlaybook" label="操作" width="90">
+                <template #default="{ row }">
+                  <el-button
+                    v-if="row.manual_execution_allowed"
+                    link
+                    type="primary"
+                    @click="openIncidentPlaybook(row)"
+                  >
+                    执行
+                  </el-button>
                 </template>
               </el-table-column>
               <template #empty>
@@ -401,6 +413,13 @@
         <el-button v-if="canManage" type="primary" :loading="rulesSaving" @click="saveRules">保存规则</el-button>
       </template>
     </el-dialog>
+    <PlaybookRunDialog
+      v-model="playbookRun.visible"
+      :scenario-id="playbookRun.scenarioId"
+      :device-ids="playbookRun.deviceIds"
+      :incident-id="String(activeIncident?.id || '')"
+      require-approval
+    />
   </div>
 </template>
 
@@ -423,11 +442,13 @@ import {
   saveIncidentAggregationRules,
   syncIncidents,
 } from '@/api/modules/netops'
+import PlaybookRunDialog from '@/components/netops/PlaybookRunDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
 const canManage = computed(() => authStore.hasPermission('netops.incident.manage'))
 const canTicket = computed(() => authStore.hasPermission('netops.ticket.manage'))
+const canExecutePlaybook = computed(() => authStore.hasPermission('netops.playbook.execute'))
 
 const loading = ref(false)
 const syncing = ref(false)
@@ -457,6 +478,15 @@ const impact = ref(null)
 const impactLoading = ref(false)
 const playbooks = ref(null)
 const playbooksLoading = ref(false)
+const playbookRun = ref({ visible: false, scenarioId: '', deviceIds: [] })
+
+function openIncidentPlaybook(row) {
+  playbookRun.value = {
+    visible: true,
+    scenarioId: String(row?.scenario_id || ''),
+    deviceIds: row?.device_id ? [String(row.device_id)] : [],
+  }
+}
 
 const rulesVisible = ref(false)
 const rulesLoading = ref(false)

@@ -14,7 +14,7 @@
         <el-row :gutter="16">
           <el-col :span="12">
             <el-form-item label="执行来源">
-              <el-radio-group v-model="form.source">
+              <el-radio-group v-model="form.source" :disabled="Boolean(scenarioId)">
                 <el-radio-button label="version">已发布版本</el-radio-button>
                 <el-radio-button label="scenario">场景模板</el-radio-button>
               </el-radio-group>
@@ -32,7 +32,7 @@
               </el-select>
             </el-form-item>
             <el-form-item v-else label="场景">
-              <el-select v-model="form.scenario_id" placeholder="选择场景模板" filterable style="width: 100%">
+              <el-select v-model="form.scenario_id" placeholder="选择场景模板" filterable style="width: 100%" :disabled="Boolean(scenarioId)">
                 <el-option
                   v-for="item in scenarios"
                   :key="item.id"
@@ -50,6 +50,7 @@
                 filterable
                 remote
                 reserve-keyword
+                :disabled="Boolean(scenarioId)"
                 :remote-method="searchDevices"
                 :loading="deviceLoading"
                 placeholder="搜索主机名或管理 IP"
@@ -109,6 +110,22 @@
             <el-form-item label="预演">
               <el-switch v-model="form.dry_run" />
               <span class="playbook-form-hint">开启后只生成命令，不连接设备。</span>
+            </el-form-item>
+          </el-col>
+          <el-col v-if="requireApproval" :span="24">
+            <el-form-item label="执行说明">
+              <el-input
+                v-model="form.reason"
+                maxlength="200"
+                placeholder="说明本次联动执行的原因与影响范围"
+              />
+            </el-form-item>
+          </el-col>
+          <el-col v-if="requireApproval" :span="24">
+            <el-form-item label="二次确认">
+              <el-checkbox v-model="form.confirmed">
+                我已确认执行设备与变更工单，并知悉执行结果会写入审计
+              </el-checkbox>
             </el-form-item>
           </el-col>
           <el-col :span="24">
@@ -212,6 +229,7 @@ import {
   approvePlaybookExecutionApproval,
   cancelPlaybookExecution,
   createPlaybookExecution,
+  executeIncidentPlaybook,
   getChangeOrder,
   listChangeOrders,
   listDevices,
@@ -228,6 +246,10 @@ const authStore = useAuthStore()
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   playbookId: { type: String, default: '' },
+  scenarioId: { type: String, default: '' },
+  deviceIds: { type: Array, default: () => [] },
+  incidentId: { type: String, default: '' },
+  requireApproval: { type: Boolean, default: false },
 })
 const emit = defineEmits(['update:modelValue', 'started'])
 
@@ -253,6 +275,8 @@ const form = reactive({
   concurrency: 1,
   dry_run: false,
   variables: '{}',
+  reason: '',
+  confirmed: false,
 })
 
 const execution = ref(null)
@@ -391,6 +415,8 @@ async function prepare() {
   form.concurrency = 1
   form.dry_run = false
   form.variables = '{}'
+  form.reason = ''
+  form.confirmed = false
   form.playbook_version_id = ''
   form.scenario_id = ''
   form.change_order_id = ''
@@ -414,8 +440,14 @@ async function prepare() {
         form.playbook_version_id = versions.value[0].id
       }
     }
-    if (form.source !== 'version' && scenarios.value.length) {
+    if (props.scenarioId) {
+      form.source = 'scenario'
+      form.scenario_id = props.scenarioId
+    } else if (form.source !== 'version' && scenarios.value.length) {
       form.scenario_id = scenarios.value[0].id
+    }
+    if (Array.isArray(props.deviceIds) && props.deviceIds.length) {
+      form.device_ids = props.deviceIds.map((item) => String(item))
     }
   } catch (err) {
     error.value = err?.response?.data?.detail || '加载执行选项失败'
@@ -453,6 +485,18 @@ async function submit() {
     ElMessage.warning('请选择场景模板')
     return
   }
+  if (props.incidentId && !form.change_order_id) {
+    ElMessage.warning('请选择实施中的配置变更工单')
+    return
+  }
+  if (props.requireApproval && !String(form.reason || '').trim()) {
+    ElMessage.warning('请填写执行说明')
+    return
+  }
+  if (props.requireApproval && !form.confirmed) {
+    ElMessage.warning('请确认执行影响')
+    return
+  }
   let variables
   try {
     variables = parseVariables()
@@ -474,7 +518,13 @@ async function submit() {
     if (form.change_order_id && !form.dry_run && String(form.mfa_code || '').trim()) {
       payload.mfa_code = String(form.mfa_code).trim()
     }
-    const result = await createPlaybookExecution(payload)
+    if (props.incidentId) {
+      payload.reason = String(form.reason || '').trim()
+      payload.confirmed = Boolean(form.confirmed)
+    }
+    const result = props.incidentId
+      ? await executeIncidentPlaybook(props.incidentId, form.scenario_id, payload)
+      : await createPlaybookExecution(payload)
     execution.value = result
     events.value = []
     deviceStatuses.value = {}

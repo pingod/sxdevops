@@ -15,7 +15,7 @@ from netops.core.db import engine_connection
 from netops.core.views import NetopsServiceViewSet
 
 from . import incident_aggregation, incident_service
-from .views import _page_params, _run
+from .views import _page_params, _require_permission, _run
 
 
 def _require_manage(request):
@@ -69,6 +69,7 @@ class IncidentViewSet(NetopsServiceViewSet):
         'create_ticket': 'netops.ticket.manage',
         'impact': 'netops.incident.view',
         'playbooks': 'netops.incident.view',
+        'execute_playbook': 'netops.playbook.execute',
     }
 
     def list(self, request):
@@ -169,6 +170,68 @@ class IncidentViewSet(NetopsServiceViewSet):
         policy = payload.get('policy') if isinstance(payload.get('policy'), dict) else {}
         payload['policy'] = {**policy, 'automatic_execution': False}
         return Response(payload)
+
+    @action(detail=True, methods=['post'], url_path=r'playbooks/(?P<scenario_id>[^/.]+)/execute')
+    def execute_playbook(self, request, pk=None, scenario_id=None):
+        """把故障事件的只读建议转成受审批约束的 Playbook 执行。"""
+        _require_permission(request, 'netops.playbook.execute', '没有发起 Playbook 执行的权限。')
+        data = request.data if isinstance(request.data, dict) else {}
+        if data.get('confirmed') is not True:
+            raise ValidationError('请先确认执行影响。')
+        reason = str(data.get('reason') or '').strip()
+        if not reason:
+            raise ValidationError('请填写执行说明。')
+        change_order = str(data.get('change_order_id') or '').strip()
+        if not change_order:
+            raise ValidationError('故障事件联动执行必须关联实施中的配置变更工单。')
+        with engine_connection() as conn:
+            payload = _run(_incidents().recommend_incident_playbooks, conn, pk)
+        if payload is None:
+            raise NotFound('故障事件不存在')
+        item = next(
+            (entry for entry in payload.get('items') or []
+             if str(entry.get('scenario_id')) == str(scenario_id)),
+            None,
+        )
+        if item is None:
+            raise ValidationError('该 Playbook 不在当前故障事件的建议列表中。')
+        if not item.get('manual_execution_allowed'):
+            raise ValidationError('该 Playbook 不允许手动执行。')
+        device_id = str(item.get('device_id') or '').strip()
+        if not device_id:
+            raise ValidationError('故障事件缺少可执行的主设备。')
+        from netops.automation import playbook_runs
+
+        result = _run(
+            playbook_runs.create_execution,
+            {
+                'scenario_id': str(scenario_id),
+                'device_ids': [device_id],
+                'variables': data.get('variables') or {},
+                'concurrency': 1,
+                'dry_run': bool(data.get('dry_run')),
+                'change_order_id': change_order,
+                'mfa_code': data.get('mfa_code') or '',
+            },
+            user=self.netops_user(),
+            request_user=request.user,
+        )
+        mirror_event(
+            request,
+            action='netops.incident.playbook.execute',
+            title=f"故障事件联动执行 {result.get('scenario_name') or scenario_id}",
+            summary=f"{reason}；设备 {device_id}；变更单 {result.get('change_order_number') or change_order}",
+            resource_type='netops_playbook_execution',
+            resource_id=str(result.get('id') or ''),
+            resource_name=str(result.get('scenario_name') or scenario_id),
+            severity='warning',
+            metadata={
+                'incident_id': str(pk),
+                'scenario_id': str(scenario_id),
+                'change_order_id': result.get('change_order_id') or change_order,
+            },
+        )
+        return Response(result, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=['post'])
     def acknowledge(self, request, pk=None):

@@ -334,6 +334,7 @@ export const listIncidents = (params = {}) => request.get('/netops/incidents/', 
 export const getIncident = (id) => request.get(`/netops/incidents/${id}/`)
 export const getIncidentImpact = (id, params = {}) => request.get(`/netops/incidents/${id}/impact/`, { params })
 export const getIncidentPlaybooks = (id) => request.get(`/netops/incidents/${id}/playbooks/`)
+export const executeIncidentPlaybook = (id, scenarioId, data) => request.post(`/netops/incidents/${id}/playbooks/${scenarioId}/execute/`, data)
 export const getIncidentSummary = () => request.get('/netops/incidents/summary/')
 export const syncIncidents = () => request.post('/netops/incidents/sync/')
 export const getIncidentAggregationRules = () => request.get('/netops/incidents/aggregation-rules/')

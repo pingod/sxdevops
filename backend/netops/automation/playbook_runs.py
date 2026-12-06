@@ -2048,6 +2048,26 @@ def _run_execution(execution_id, cancel_event):
                 execution_id,
             ),
         )
+        from netops.engine.services.audit_service import log_audit_event
+
+        log_audit_event(
+            event_type='playbook_execution_completed',
+            category='automation',
+            severity='info' if final_status in ('success', 'dry_run_complete') else 'warning',
+            status='completed',
+            summary=f'Playbook execution {final_status}',
+            actor_id=str((row or {}).get('author') or ''),
+            target_type='playbook_execution',
+            target_id=execution_id,
+            details={
+                'status': final_status,
+                'total_devices': total,
+                'success_count': success,
+                'failed_count': failed,
+                'partial_count': partial,
+            },
+            conn=conn,
+        )
         conn.commit()
     try:
         cleanup_expired_playbook_outputs()
