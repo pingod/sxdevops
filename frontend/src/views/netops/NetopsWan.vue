@@ -482,9 +482,10 @@
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column v-if="canManage" label="操作" width="100" fixed="right">
+            <el-table-column v-if="canManage" label="操作" width="150" fixed="right">
               <template #default="{ row }">
                 <el-button link type="primary" @click="openGroupDialog(row)">编辑</el-button>
+                <el-button link type="danger" @click="removeGroup(row)">删除</el-button>
               </template>
             </el-table-column>
             <template #empty>
@@ -819,10 +820,21 @@
             <el-button v-if="canManage" type="primary" size="small" :loading="slaSaving" @click="saveSlaPolicy">
               保存 SLA 策略
             </el-button>
+            <el-button size="small" :loading="slaHistoryLoading" @click="loadSlaHistory">
+              策略历史
+            </el-button>
             <span class="netops-device-sub">
               保存时带上当前策略版本做乐观锁；未取到最新版本会返回 policy_version_conflict。
             </span>
           </div>
+          <el-table v-if="slaHistory.length" :data="slaHistory" size="small" stripe max-height="220">
+            <el-table-column prop="policy_version" label="版本" width="80" />
+            <el-table-column label="可用率目标" width="120">
+              <template #default="{ row }">{{ row.policy?.availability_target_pct ?? '-' }}%</template>
+            </el-table-column>
+            <el-table-column prop="changed_by" label="修改人" width="120" />
+            <el-table-column prop="created_at" label="时间" min-width="170" />
+          </el-table>
 
           <h4 class="netops-drawer-title">端点变更历史</h4>
           <el-table :data="endpointHistory" size="small" stripe max-height="240">
@@ -1259,6 +1271,7 @@ import {
   listWanReports,
   markWanReportExported,
   updateWanLinkGroup,
+  deleteWanLinkGroup,
   deleteWanLink,
   deleteWanMaintenanceWindow,
   deleteWanProbeBinding,
@@ -1270,6 +1283,7 @@ import {
   getWanLinkHistory,
   getWanLinkOptions,
   getWanSla,
+  getWanSlaHistory,
   listWanAlertEvents,
   listWanCapacityRecommendations,
   listWanCorrelations,
@@ -1410,6 +1424,8 @@ const endpointHistory = ref([])
 const sla = ref({})
 const slaWindow = ref('24h')
 const slaSaving = ref(false)
+const slaHistory = ref([])
+const slaHistoryLoading = ref(false)
 const slaForm = reactive({
   availability_target_pct: 99.9,
   minimum_coverage_pct: 99,
@@ -1719,12 +1735,26 @@ function fillSlaForm(policy) {
 
 async function loadSla() {
   if (!activeLink.value) return
+  slaHistory.value = []
   try {
     const data = await getWanSla(activeLink.value.id, { window: slaWindow.value })
     sla.value = data || {}
     fillSlaForm(data?.policy)
   } catch (error) {
     ElMessage.error(errorText(error, '加载 SLA 策略失败'))
+  }
+}
+
+async function loadSlaHistory() {
+  if (!activeLink.value) return
+  slaHistoryLoading.value = true
+  try {
+    const data = await getWanSlaHistory(activeLink.value.id, { page_size: 20 })
+    slaHistory.value = data?.items || []
+  } catch (error) {
+    ElMessage.error(errorText(error, '加载 SLA 策略历史失败'))
+  } finally {
+    slaHistoryLoading.value = false
   }
 }
 
@@ -2500,6 +2530,25 @@ async function saveGroup() {
     ElMessage.error(errorText(error, '保存 WAN 链路分组失败'))
   } finally {
     groupSaving.value = false
+  }
+}
+
+async function removeGroup(row) {
+  try {
+    await ElMessageBox.confirm(
+      `删除分组「${row.group_name}」？仍有成员时无法删除。`,
+      '删除分组',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await deleteWanLinkGroup(row.id)
+    ElMessage.success('分组已删除')
+    await loadGroups()
+  } catch (error) {
+    ElMessage.error(errorText(error, '删除 WAN 链路分组失败'))
   }
 }
 

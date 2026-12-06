@@ -1314,6 +1314,7 @@ class WanLinkViewSet(NetopsServiceViewSet):
         'destroy': 'netops.wan.view',
         'circuit': 'netops.wan.view',
         'sla': 'netops.wan.view',
+        'sla_history': 'netops.wan.view',
         'endpoints': 'netops.wan.view',
         'endpoint_history': 'netops.wan.view',
         'archive': 'netops.wan.view',
@@ -1534,6 +1535,19 @@ class WanLinkViewSet(NetopsServiceViewSet):
             metadata={'policy_version': result.get('policy_version')},
         )
         return Response(result)
+
+    @action(detail=True, methods=['get'], url_path='sla-history')
+    def sla_history(self, request, pk=None):
+        from netops.engine.services import wan_circuit_service
+
+        page, page_size = _page_params(request)
+        payload = _run(
+            wan_circuit_service.list_wan_circuit_sla_history,
+            pk, tenant_id='', page=page, page_size=page_size,
+        )
+        if payload is None:
+            raise NotFound('WAN 链路不存在')
+        return Response(payload)
 
     @action(detail=True, methods=['put'], url_path='endpoints')
     def endpoints(self, request, pk=None):
@@ -2073,6 +2087,7 @@ class WanLinkGroupViewSet(NetopsServiceViewSet):
         'create': 'netops.wan.view',
         'update': 'netops.wan.view',
         'partial_update': 'netops.wan.view',
+        'destroy': 'netops.wan.view',
     }
 
     def _groups(self):
@@ -2098,6 +2113,26 @@ class WanLinkGroupViewSet(NetopsServiceViewSet):
 
     def partial_update(self, request, pk=None):
         return self._save_group(request, pk)
+
+    def destroy(self, request, pk=None):
+        _require_permission(request, 'netops.wan.manage', '没有删除 WAN 链路分组的权限。')
+        from netops.engine.services import wan_p1_service
+
+        try:
+            result = wan_p1_service.delete_wan_link_group(pk, _wan_actor(request))
+        except wan_p1_service.WanLinkGroupInUseError as exc:
+            raise NetopsConflict('WAN 链路分组仍有成员，请先移除成员再删除。') from exc
+        except Exception as exc:  # noqa: BLE001 - 统一引擎异常边界
+            raise translate_engine_exception(exc) from exc
+        mirror_event(
+            request,
+            action='netops.wan.group.delete',
+            title=f"删除 WAN 链路分组 {result.get('group_name') or ''}",
+            resource_type='netops.wan.link_group',
+            resource_id=str(pk),
+            resource_name=str(result.get('group_name') or ''),
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     def _save_group(self, request, group_id, success_status=status.HTTP_200_OK):
         _require_permission(request, 'netops.wan.manage', '没有管理 WAN 链路分组的权限。')

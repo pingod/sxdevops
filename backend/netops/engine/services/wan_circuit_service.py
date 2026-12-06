@@ -735,7 +735,52 @@ def archive_wan_circuit(link_id: str, *, tenant_id: str, actor_id: str) -> dict:
         conn.close()
 
 
+def list_wan_circuit_sla_history(
+    link_id: str, *, tenant_id: str | None, page: int = 1, page_size: int = 20,
+) -> dict | None:
+    """Return versioned SLA policy changes, newest first, without exposing chunks."""
+    page = max(1, int(page or 1))
+    page_size = max(1, min(int(page_size or 20), 200))
+    conn = get_db_connection()
+    try:
+        link = _row_dict(conn.execute("SELECT id, tenant_id FROM wan_links WHERE id = ?", (link_id,)).fetchone())
+        if not link or (tenant_id and _text(link.get("tenant_id")) != tenant_id):
+            return None
+        total_row = _row_dict(conn.execute(
+            "SELECT COUNT(*) AS total FROM wan_link_sla_policy_history WHERE link_id = ?",
+            (link_id,),
+        ).fetchone())
+        rows = conn.execute(
+            """SELECT id, policy_version, policy_json, changed_by, created_at
+                 FROM wan_link_sla_policy_history
+                WHERE link_id = ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT ? OFFSET ?""",
+            (link_id, page_size, (page - 1) * page_size),
+        ).fetchall()
+        items = [
+            {
+                "id": _text(row.get("id")),
+                "policy_version": int(row.get("policy_version") or 0),
+                "policy": _json_object(row.get("policy_json")),
+                "changed_by": _text(row.get("changed_by")),
+                "created_at": row.get("created_at"),
+            }
+            for row in (_row_dict(item) for item in rows)
+        ]
+        return {
+            "link_id": link_id,
+            "items": items,
+            "total": int((total_row or {}).get("total") or 0),
+            "page": page,
+            "page_size": page_size,
+        }
+    finally:
+        conn.close()
+
+
 __all__ = [
     "save_wan_circuit", "list_wan_circuits", "list_wan_link_options_scoped", "get_wan_circuit", "get_wan_circuit_sla",
     "upsert_wan_circuit_sla_policy", "replace_wan_circuit_endpoints", "list_wan_circuit_endpoint_history", "archive_wan_circuit",
+    "list_wan_circuit_sla_history",
 ]

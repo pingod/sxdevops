@@ -837,3 +837,52 @@ def upsert_wan_link_group(payload: dict[str, Any], actor: dict[str, Any], group_
         return next(group for group in list_wan_link_groups() if group["id"] == item_id)
     finally:
         conn.close()
+
+
+class WanLinkGroupInUseError(ValueError):
+    """Raised when a WAN link group still has member links."""
+
+
+def delete_wan_link_group(group_id: str, actor: dict[str, Any]) -> dict[str, Any]:
+    """Delete an empty WAN link group after tenant and resource-scope checks."""
+    item_id = str(group_id or "").strip()
+    conn = get_db_connection()
+    try:
+        group_row = conn.execute(
+            "SELECT id, group_name, site_id FROM wan_link_groups WHERE id = ?",
+            (item_id,),
+        ).fetchone()
+        if not group_row:
+            raise LookupError("WAN link group does not exist")
+        group = dict(group_row)
+        actor_tenant = str(actor.get("tenant_id") or "").strip()
+        actor_site_ids = _actor_site_ids(actor)
+        if actor_site_ids == ():
+            raise ValueError("No authorized WAN resource sites")
+        member_row = conn.execute(
+            "SELECT l.tenant_id, l.site_id FROM wan_link_group_members m JOIN wan_links l ON l.id = m.link_id WHERE m.group_id = ? ORDER BY m.link_id LIMIT 1",
+            (item_id,),
+        ).fetchone()
+        if member_row:
+            member = dict(member_row)
+            if actor_tenant and str(member.get("tenant_id") or "tenant-default") != actor_tenant:
+                raise ValueError("WAN link group belongs to another tenant")
+            if actor_site_ids is not None and str(member.get("site_id") or "") not in actor_site_ids:
+                raise ValueError("WAN link group is outside the allowed resource scope")
+            raise WanLinkGroupInUseError("WAN link group still has members")
+        group_site = str(group.get("site_id") or "")
+        if actor_tenant and group_site:
+            site_row = conn.execute("SELECT tenant_id FROM sites WHERE id = ?", (group_site,)).fetchone()
+            if site_row and str(dict(site_row).get("tenant_id") or "tenant-default") != actor_tenant:
+                raise ValueError("WAN link group belongs to another tenant")
+        if actor_site_ids is not None and group_site and group_site not in actor_site_ids:
+            raise ValueError("WAN link group is outside the allowed resource scope")
+        conn.execute("DELETE FROM wan_link_group_members WHERE group_id = ?", (item_id,))
+        conn.execute("DELETE FROM wan_link_groups WHERE id = ?", (item_id,))
+        conn.commit()
+        return {"id": item_id, "group_name": str(group.get("group_name") or ""), "deleted": True}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
