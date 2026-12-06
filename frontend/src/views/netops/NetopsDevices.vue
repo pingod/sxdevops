@@ -592,9 +592,27 @@
             <template #default="{ row }">{{ row.admin_status }} / {{ row.oper_status }}</template>
           </el-table-column>
           <el-table-column prop="primary_ip" label="主 IP" width="130" />
+          <el-table-column label="操作" width="100">
+            <template #default="{ row }">
+              <el-button link type="primary" size="small" @click="openInterfaceHistory(row)">状态历史</el-button>
+            </template>
+          </el-table-column>
         </el-table>
         <el-empty v-if="!interfaces.length" description="暂无接口数据" :image-size="70" />
       </div>
+
+      <el-dialog v-model="interfaceHistoryVisible" title="接口状态时间线" width="560px" append-to-body>
+        <div class="netops-detail-head" style="margin-bottom: 8px">
+          <span>{{ interfaceHistoryTarget?.interface_name || '' }}</span>
+          <el-button link type="primary" size="small" :loading="interfaceHistoryLoading" @click="loadInterfaceHistory">刷新</el-button>
+        </div>
+        <el-table :data="interfaceHistory" size="small" max-height="360" empty-text="暂无状态变更记录">
+          <el-table-column prop="time" label="时间" width="190" />
+          <el-table-column prop="old_status" label="原状态" width="90" />
+          <el-table-column prop="new_status" label="新状态" width="90" />
+          <el-table-column prop="reason" label="原因" min-width="160" show-overflow-tooltip />
+        </el-table>
+      </el-dialog>
 
       <div class="netops-detail-section">
         <div class="netops-detail-head">
@@ -682,6 +700,7 @@ import {
   importDevices,
   getDeviceImportJob,
   getDeviceSnmpDiscovery,
+  getInterfaceStatusHistory,
   listCredentials,
   listDeviceInterfaces,
   listDeviceStackMembers,
@@ -743,6 +762,10 @@ const detail = ref({})
 const interfaces = ref([])
 const interfaceTotal = ref(0)
 const interfaceRefreshMode = ref('')
+const interfaceHistoryVisible = ref(false)
+const interfaceHistoryLoading = ref(false)
+const interfaceHistoryTarget = ref(null)
+const interfaceHistory = ref([])
 const tagDefinitions = ref([])
 const selectedTagIds = ref([])
 const tagSaving = ref(false)
@@ -963,6 +986,27 @@ async function loadInterfaces(deviceId) {
   const data = await listDeviceInterfaces(deviceId, { page: 1, page_size: 200 })
   interfaces.value = data?.items || []
   interfaceTotal.value = data?.total || 0
+}
+
+async function openInterfaceHistory(row) {
+  interfaceHistoryTarget.value = row
+  interfaceHistoryVisible.value = true
+  await loadInterfaceHistory()
+}
+
+async function loadInterfaceHistory() {
+  const id = interfaceHistoryTarget.value?.id
+  if (!id) return
+  interfaceHistoryLoading.value = true
+  try {
+    const data = await getInterfaceStatusHistory(id, { limit: 100 })
+    interfaceHistory.value = data?.items || []
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '加载接口状态历史失败')
+    interfaceHistory.value = []
+  } finally {
+    interfaceHistoryLoading.value = false
+  }
 }
 
 async function refreshInterfaces(mode) {

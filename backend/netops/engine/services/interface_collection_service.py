@@ -865,6 +865,14 @@ def _upsert_snmp_interfaces(device: dict[str, Any], snmp_interfaces: list[dict[s
                             existing["id"],
                         ),
                     )
+                    old_oper = str(existing.get("oper_status") or "")
+                    if complete_state and old_oper and old_oper != oper_stat:
+                        conn.execute(
+                            "INSERT INTO interface_status_history "
+                            "(interface_id, old_status, new_status, reason) "
+                            "VALUES (?, ?, ?, ?)",
+                            (existing["id"], old_oper, oper_stat, "SNMP status refresh"),
+                        )
                     updated += 1
             else:
                 detected_type = infer_interface_type(raw_name)
@@ -920,6 +928,12 @@ def _upsert_snmp_interfaces(device: dict[str, Any], snmp_interfaces: list[dict[s
                          oper_stat if complete_state else None,
                         mtu_value,
                     ),
+                )
+                conn.execute(
+                    "INSERT INTO interface_status_history "
+                    "(interface_id, old_status, new_status, reason) "
+                    "VALUES (?, ?, ?, ?)",
+                    (new_id, "None", oper_stat, "Interface discovered"),
                 )
                 existing_by_key.setdefault(key, []).append({"id": new_id, "interface_name": raw_name})
                 updated += 1

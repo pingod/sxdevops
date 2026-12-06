@@ -18,6 +18,7 @@ from .diagnostic_views import (
     DiagnosticPlanView,
     DiagnosticRunView,
 )
+from .interface_history import InterfaceStatusHistoryView
 from .views import (
     CredentialViewSet,
     DeviceViewSet,
@@ -105,6 +106,11 @@ urlpatterns = [
         'devices/<str:device_id>/diagnostic-paste/',
         DiagnosticPasteView.as_view(),
         name='netops-device-diagnostic-paste',
+    ),
+    path(
+        'interfaces/<path:interface_id>/status-history/',
+        InterfaceStatusHistoryView.as_view(),
+        name='netops-interface-status-history',
     ),
     *router.urls,
 ]
