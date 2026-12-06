@@ -5,7 +5,6 @@ Uses paramiko to create an interactive SSH session and forwards I/O over WebSock
 import json
 import threading
 import logging
-from urllib.parse import parse_qs
 
 import paramiko
 from channels.generic.websocket import WebsocketConsumer
@@ -13,7 +12,7 @@ from rbac.services import user_has_console_access
 
 from eventwall.services import record_event
 from .credentials import decrypt_password
-from rbac.websocket import resolve_terminal_user
+from rbac.websocket import terminal_user_from_scope
 from . import ssh_known_hosts
 from .webshell_guard import WebShellGuard, handle_guard_events, load_rules
 
@@ -29,11 +28,7 @@ class SSHConsumer(WebsocketConsumer):
 
     def connect(self):
         self.host_id = self.scope['url_route']['kwargs']['host_id']
-        query = parse_qs(self.scope.get('query_string', b'').decode('utf-8', errors='replace'))
-        user = resolve_terminal_user(
-            ticket_key=query.get('ticket', [''])[0],
-            legacy_token_key=query.get('token', [''])[0],
-        )
+        user = terminal_user_from_scope(self.scope)
         if not user or not user.is_active:
             self.close(code=4401)
             return

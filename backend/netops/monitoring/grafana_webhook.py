@@ -58,7 +58,8 @@ def _dedupe_key(raw, labels, title, obj, ip):
     if fingerprint:
         identity = fingerprint
     else:
-        identity = '|'.join((str(labels.get('alertname') or title), obj, ip))
+        # 用 JSON 数组而不是 '|' 拼接，避免字段里的分隔符造成不同告警撞键。
+        identity = json.dumps([str(labels.get('alertname') or title), obj, ip], ensure_ascii=False)
     digest = hashlib.sha256(identity.encode('utf-8')).hexdigest()[:32]
     return f'grafana:{digest}'
 
@@ -226,6 +227,10 @@ def _activity_row(alert_id, event_type, from_state, to_state, dedupe_key, now):
 def ingest(conn, payload):
     """写入一批 Grafana 告警并返回逐条处理结果。"""
     records = parse_payload(payload)
+    # 按去重键串行化整段“查询-插入”：Grafana 重投时并发请求会排队，
+    # 后到的一批能看到前一批刚写入的 open 告警，不会再插一条重复记录。
+    for key in sorted({record['dedupe_key'] for record in records}):
+        conn.execute('SELECT pg_advisory_xact_lock(hashtext(?))', (key,))
     by_id, by_hostname, by_ip = _device_maps(conn, records)
     active = _active_alerts(conn, records)
 

@@ -441,8 +441,9 @@ SECURE_PROXY_SSL_HEADER = (
     if _bool_value(os.getenv('TRUST_X_FORWARDED_PROTO'), False)
     else None
 )
-SESSION_COOKIE_SECURE = _bool_value(os.getenv('SESSION_COOKIE_SECURE'), False)
-CSRF_COOKIE_SECURE = _bool_value(os.getenv('CSRF_COOKIE_SECURE'), False)
+# 生产默认只在 HTTPS 下回传 Cookie；本地 Debug 或纯 HTTP 部署可显式置 0。
+SESSION_COOKIE_SECURE = _bool_value(os.getenv('SESSION_COOKIE_SECURE'), not DEBUG)
+CSRF_COOKIE_SECURE = _bool_value(os.getenv('CSRF_COOKIE_SECURE'), not DEBUG)
 CSRF_TRUSTED_ORIGINS = [
     origin.strip()
     for origin in os.getenv('CSRF_TRUSTED_ORIGINS', '').split(',')
@@ -686,15 +687,15 @@ REST_FRAMEWORK = {
     },
 }
 
-# Loki
-LOKI_URL = 'http://47.95.15.209:33100'
+# Loki：只在环境变量里配置，仓库不写死任何监控主机地址。
+LOKI_URL = os.getenv('LOKI_URL', '')
 
 # VictoriaLogs (LogsQL). Per-datasource endpoints are stored on LogDataSource.
 VICTORIALOGS_URL = os.getenv('VICTORIALOGS_URL', '')
 
 LOG_PROVIDER_CONFIGS = {
     'loki': {
-        'endpoint': os.getenv('LOKI_URL', LOKI_URL),
+        'endpoint': LOKI_URL,
     },
     'victorialogs': {
         'endpoint': VICTORIALOGS_URL,

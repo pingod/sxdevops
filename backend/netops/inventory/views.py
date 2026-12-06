@@ -30,6 +30,7 @@ from . import (
     parsed_command_ops, snmp_discovery_ops, snmp_diagnostics, stack_member_ops,
 )
 from .device_tools import (
+    MAX_IMPORT_BYTES,
     build_probe_result,
     icmp_probe,
     parse_device_import_file,
@@ -230,6 +231,7 @@ def _validate_rotation_password(value):
 
 class CredentialViewSet(NetopsServiceViewSet):
     netops_module = 'inventory'
+    required_permissions = ('netops.credential.view',)
     rbac_permissions = {
         'list': 'netops.credential.view',
         'retrieve': 'netops.credential.view',
@@ -240,7 +242,7 @@ class CredentialViewSet(NetopsServiceViewSet):
         'destroy': 'netops.credential.manage',
         'rotate': 'netops.credential.manage',
         'retry_rotation': 'netops.credential.manage',
-        'rotation_jobs': 'netops.credential.view',
+        'rotations': 'netops.credential.view',
         'rotation_job': 'netops.credential.view',
         'rotation_policy': 'netops.credential.view',
         'rotation_policy_impact': 'netops.credential.manage',
@@ -769,6 +771,9 @@ class DeviceViewSet(NetopsServiceViewSet):
     @action(detail=False, methods=['post'], url_path='import')
     def import_devices(self, request):
         upload = request.FILES.get('file')
+        # 先看 size 再读，避免超大文件在解析器的 5 MB 校验前就整个进内存。
+        if upload is not None and getattr(upload, 'size', 0) > MAX_IMPORT_BYTES:
+            raise ValidationError('导入文件超过 5 MB 限制。')
         content = upload.read() if upload else request.data.get('content')
         if not content:
             raise ValidationError('请上传 CSV/Excel 文件或提供 content 字段。')

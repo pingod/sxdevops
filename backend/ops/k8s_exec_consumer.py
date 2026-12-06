@@ -14,7 +14,7 @@ from ops.k8s_shell import interactive_shell_command
 from ops.webshell_guard import WebShellGuard, handle_guard_events, load_rules
 from rbac.services import user_has_console_access, user_has_permissions
 from rbac.k8s_access import can_access_k8s
-from rbac.websocket import resolve_terminal_user
+from rbac.websocket import terminal_user_from_scope
 
 logger = logging.getLogger(__name__)
 
@@ -30,14 +30,12 @@ class K8sExecConsumer(WebsocketConsumer):
     def connect(self):
         self.cluster_id = self.scope['url_route']['kwargs']['cluster_id']
         query = parse_qs(self.scope.get('query_string', b'').decode('utf-8'))
-        ticket_key = query.get('ticket', [''])[0]
-        legacy_token_key = query.get('token', [''])[0]
         self.pod_name = query.get('pod_name', [''])[0]
         self.namespace = query.get('namespace', ['default'])[0] or 'default'
         self.container = query.get('container', [''])[0]
         self.shell = query.get('shell', ['auto'])[0] or 'auto'
 
-        user = resolve_terminal_user(ticket_key=ticket_key, legacy_token_key=legacy_token_key)
+        user = terminal_user_from_scope(self.scope)
         if not user or not user.is_active:
             self.close(code=4401)
             return

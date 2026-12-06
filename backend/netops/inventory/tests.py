@@ -654,3 +654,16 @@ class DeviceImportJobTests(SimpleTestCase):
         records, errors = parse_device_import('\n'.join(rows), max_rows=2)
         self.assertEqual(len(records), 2)
         self.assertIn('单次最多导入 2 行', errors[-1]['message'])
+
+
+class CredentialPermissionMapTests(SimpleTestCase):
+    def test_rotations_action_is_mapped(self):
+        from netops.inventory.views import CredentialViewSet
+        self.assertEqual(
+            CredentialViewSet.rbac_permissions.get('rotations'),
+            'netops.credential.view',
+        )
+        self.assertEqual(
+            CredentialViewSet.required_permissions,
+            ('netops.credential.view',),
+        )

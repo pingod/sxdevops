@@ -1242,3 +1242,12 @@ class PamLoginMfaTests(SimpleTestCase):
 
         user = SimpleNamespace(get_username=lambda: 'ops')
         self.assertIsNone(_verify_login_mfa(None, user, ''))
+
+
+class PamRemoteDesktopPermissionTests(SimpleTestCase):
+    def test_list_requires_pam_view(self):
+        from netops.pam.views import PamRemoteDesktopViewSet
+        self.assertEqual(
+            PamRemoteDesktopViewSet.required_permissions,
+            ('netops.pam.view',),
+        )

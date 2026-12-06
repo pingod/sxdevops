@@ -4,6 +4,9 @@ from rest_framework import serializers
 
 from .models import ServiceTemplate, ServiceDeployment
 
+# 与 deployer 的模板过滤保持一致：PyYAML 把 U+0085/U+2028/U+2029 也当换行。
+_YAML_LINE_BREAKS = frozenset(('\n', '\r', '\x85', '\u2028', '\u2029'))
+
 
 class ServiceTemplateSerializer(serializers.ModelSerializer):
     category_display = serializers.CharField(source='get_category_display', read_only=True)
@@ -54,7 +57,7 @@ class ServiceDeploymentSerializer(serializers.ModelSerializer):
             if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,63}', name):
                 raise serializers.ValidationError(f'非法的环境变量名：{name}')
             text = '' if item is None else str(item)
-            if '\n' in text or '\r' in text:
+            if any(ch in text for ch in _YAML_LINE_BREAKS):
                 raise serializers.ValidationError({name: '值不能包含换行'})
         return value
 

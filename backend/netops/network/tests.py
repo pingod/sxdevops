@@ -681,3 +681,11 @@ class OdfTrayOpsTests(SimpleTestCase):
         )
         self.assertEqual(result['label'], 'A 盘')
         self.assertIn('FROM odf_trays WHERE id = ?', conn.sql)
+
+
+class RouteTargetPermissionTests(SimpleTestCase):
+    def test_vrf_targets_write_requires_manage(self):
+        from netops.network.views import RouteTargetViewSet
+        self.assertEqual(RouteTargetViewSet.required_permissions, ('netops.ipam.view',))
+        self.assertEqual(RouteTargetViewSet.required_write_permissions, ('netops.ipam.manage',))
+        self.assertNotIn('vrf_targets', RouteTargetViewSet.rbac_permissions)

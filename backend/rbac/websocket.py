@@ -69,6 +69,15 @@ def resolve_terminal_user(ticket_key='', legacy_token_key=''):
     return None
 
 
+def terminal_user_from_scope(scope):
+    """票据已由 middleware 消费并写入 scope；旧 token 仍在这里同步解析。"""
+    user = scope.get('terminal_ticket_user')
+    if user is not None:
+        return user
+    query = parse_qs(scope.get('query_string', b'').decode('utf-8', errors='replace'))
+    return resolve_terminal_user(legacy_token_key=query.get('token', [''])[0])
+
+
 class TerminalRevocationMiddleware:
     def __init__(self, application):
         self.application = application
@@ -86,15 +95,13 @@ class TerminalRevocationMiddleware:
         queue = asyncio.Queue()
         accepted = asyncio.Event()
         revoked = False
-        user = None
+        # 票据在进入 consumer 前一次性消费，consumer 只读 scope，避免二次消费。
+        user = await consume_ticket(ticket_key) if ticket_key else None
+        if ticket_key:
+            scope['terminal_ticket_user'] = user
         last_check_at = 0.0
 
         async def resolve_user():
-            nonlocal user
-            if user is not None:
-                return user
-            if ticket_key:
-                user = await consume_ticket(ticket_key)
             return user
 
         async def check():

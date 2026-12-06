@@ -803,6 +803,14 @@ function buildTraceGraph(items) {
   return { nodes: [...nodes.values()], links }
 }
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
 function renderTraceGraph() {
   if (!traceGraphRef.value) return
   if (!traceChart) traceChart = echarts.init(traceGraphRef.value)
@@ -811,7 +819,7 @@ function renderTraceGraph() {
     tooltip: {
       formatter: (params) => {
         if (params.dataType !== 'node') return ''
-        return `${params.data.name}${params.data.detail ? `<br/>${params.data.detail}` : ''}`
+        return `${escapeHtml(params.data.name)}${params.data.detail ? `<br/>${escapeHtml(params.data.detail)}` : ''}`
       },
     },
     legend: { data: ['设备', 'ODF', '对端'], bottom: 0 },

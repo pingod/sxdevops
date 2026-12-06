@@ -378,7 +378,7 @@ def kill_session(session_id, *, actor_username=''):
     return {'ok': True, 'status': 'closed', 'closed': True, 'closed_at': now}
 
 
-def list_assets(*, search='', limit=50):
+def list_assets(*, search='', limit=50, offset=0):
     clauses, params = [], []
     if search:
         pattern = f'%{str(search).strip()}%'
@@ -390,8 +390,9 @@ def list_assets(*, search='', limit=50):
     with engine_connection() as conn:
         rows = conn.execute(
             'SELECT id, hostname, asset_type, management_ip, business_ip, status '
-            f'FROM physical_assets {where} ORDER BY hostname, id LIMIT ?',
-            tuple([*params, _int_value(limit, 50, minimum=1, maximum=200)]),
+            f'FROM physical_assets {where} ORDER BY hostname, id LIMIT ? OFFSET ?',
+            tuple([*params, _int_value(limit, 50, minimum=1, maximum=200),
+                   _int_value(offset, 0, minimum=0, maximum=1000000)]),
         ).fetchall()
     return {'items': [dict(row) for row in rows]}
 

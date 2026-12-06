@@ -10,7 +10,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-from urllib.parse import parse_qs
 
 try:
     import pty
@@ -26,7 +25,7 @@ from eventwall.models import EventRecord
 from eventwall.services import record_event
 from ops.models import K8sCluster
 from rbac.services import user_has_permissions
-from rbac.websocket import resolve_terminal_user
+from rbac.websocket import terminal_user_from_scope
 from rbac.k8s_access import can_access_k8s
 
 logger = logging.getLogger(__name__)
@@ -44,11 +43,7 @@ class K8sClusterTerminalConsumer(WebsocketConsumer):
 
     def connect(self):
         self.cluster_id = self.scope['url_route']['kwargs']['cluster_id']
-        query = parse_qs(self.scope.get('query_string', b'').decode('utf-8', errors='replace'))
-        user = resolve_terminal_user(
-            ticket_key=query.get('ticket', [''])[0],
-            legacy_token_key=query.get('token', [''])[0],
-        )
+        user = terminal_user_from_scope(self.scope)
         if not user or not user.is_active:
             self.close(code=4401)
             return

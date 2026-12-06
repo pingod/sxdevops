@@ -218,6 +218,7 @@ class TelemetryViewSet(NetopsServiceViewSet):
 
     @action(detail=False, methods=['post'], url_path='subscriptions')
     def create_subscription(self, request):
+        _require_manage(request)
         data = dict(request.data)
         device_id = str(data.pop('device_id', '') or '').strip()
         reuse_identical = bool(data.pop('reuse_identical', False))
@@ -249,6 +250,7 @@ class TelemetryViewSet(NetopsServiceViewSet):
         return self._toggle_subscription(request, pk, False)
 
     def _toggle_subscription(self, request, pk, enabled):
+        _require_manage(request)
         result = _run(
             self._service().set_subscription_enabled,
             pk, enabled, self.netops_user(),
@@ -265,6 +267,7 @@ class TelemetryViewSet(NetopsServiceViewSet):
 
     @action(detail=True, methods=['post'])
     def retry(self, request, pk=None):
+        _require_manage(request)
         result = _run(
             self._service().retry_subscription, pk, self.netops_user(),
         )
@@ -366,6 +369,7 @@ class TelemetryViewSet(NetopsServiceViewSet):
         url_path=r'templates/(?P<template_id>[^/]+)/publish',
     )
     def publish_template(self, request, template_id=None):
+        _require_manage(request)
         result = _run(
             self._service().publish_template, template_id, self.netops_user(),
         )
@@ -760,6 +764,7 @@ class TelemetryViewSet(NetopsServiceViewSet):
         url_name='collector-validate',
     )
     def collector_validate(self, request, collector_id=None):
+        _require_manage(request)
         with engine_connection() as conn:
             payload = _run(
                 collector_compile_service.validate_collector_config,
@@ -888,6 +893,7 @@ class TelemetryViewSet(NetopsServiceViewSet):
         url_name='module-validate',
     )
     def module_validate(self, request, module_id=None):
+        _require_manage(request)
         with engine_connection() as conn:
             payload = _run(snmp_module_ops.validate_module, conn, module_id)
         return Response(payload)
@@ -1069,6 +1075,7 @@ class TelemetryViewSet(NetopsServiceViewSet):
         url_path=r'collection-plans/(?P<plan_id>[^/]+)/compile-test',
     )
     def compile_test_plan(self, request, plan_id=None):
+        _require_manage(request)
         with engine_connection() as conn:
             try:
                 result = plan_compile_test.compile_test_plan(conn, plan_id)

@@ -66,5 +66,7 @@ def validate_k8s_task_access(user, task_type, targets, payload=None):
             raise PermissionDenied('缺少任务所需的 K8s 平台权限。')
         if is_exec and not cluster_command and not service_patch and not scope['allow_exec']:
             raise PermissionDenied('未授权使用 Pod 命令执行。')
-        if cluster_command and (scope['role'] != 'admin' or scope['namespaces']):
+        if cluster_command and (
+            scope['role'] != 'admin' or scope['namespaces'] or not scope.get('allow_exec')
+        ):
             raise PermissionDenied('集群命令任务需要完整集群管理员授权。')

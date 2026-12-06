@@ -377,3 +377,20 @@ class NetopsNotificationRouteTests(SimpleTestCase):
         self.assertEqual(
             NetopsNotificationViewSet.rbac_permissions['clear'], 'netops.view'
         )
+
+
+class EngineExceptionTranslationTests(SimpleTestCase):
+    def test_status_429_maps_to_throttled(self):
+        from rest_framework.exceptions import Throttled
+        from netops.core.views import translate_engine_exception
+        exc = Exception('slow down')
+        exc.status_code = 429
+        self.assertIsInstance(translate_engine_exception(exc), Throttled)
+
+    def test_key_error_maps_to_validation(self):
+        from rest_framework.exceptions import ValidationError
+        from netops.core.views import translate_engine_exception
+        self.assertIsInstance(
+            translate_engine_exception(KeyError('missing')),
+            ValidationError,
+        )

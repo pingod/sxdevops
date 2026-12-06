@@ -411,11 +411,18 @@ def start_deployment_thread(deployment_id):
     return thread
 
 
+def _is_safe_release_name(name):
+    return bool(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', name)) and '..' not in name
+
+
 def _deploy_docker_compose(deployment, log_lines):
     docker_target = _docker_target(deployment)
     if not docker_target:
         raise RuntimeError('未配置 Docker 发布环境')
     release_name = deployment.release_name_display or _default_release_name(deployment)
+    if not _is_safe_release_name(release_name):
+        # release_name 会拼进 SFTP 目标路径，必须挡住 / 和 ..
+        raise RuntimeError(f'发布名称不合法：{release_name}')
     service_dir = f'{DEPLOY_BASE}/{release_name}'
     deployment.release_name = release_name
     deployment.deploy_dir = service_dir

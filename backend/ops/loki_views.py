@@ -7,7 +7,7 @@ from rest_framework import status
 from rbac.permissions import build_rbac_permission
 
 
-LOKI_BASE = getattr(settings, 'LOKI_URL', 'http://localhost:3100')
+LOKI_BASE = getattr(settings, 'LOKI_URL', '') or 'http://localhost:3100'
 LOKI_TIMEOUT = 30
 
 

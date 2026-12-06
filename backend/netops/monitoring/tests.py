@@ -1910,3 +1910,23 @@ class WanLineRouteTests(SimpleTestCase):
 
         for action in ('line_sla', 'quality_slots', 'probe_samples', 'probe_run'):
             self.assertEqual(WanLinkViewSet.rbac_permissions[action], 'netops.wan.view')
+
+
+class WriteActionPermissionTests(SimpleTestCase):
+    def test_telemetry_publish_requires_manage(self):
+        from rest_framework.exceptions import PermissionDenied
+        from netops.monitoring.telemetry_views import TelemetryViewSet
+        view = TelemetryViewSet()
+        request = SimpleNamespace(user=object(), data={})
+        with patch('rbac.services.user_has_permissions', return_value=False):
+            with self.assertRaises(PermissionDenied):
+                view.publish_template(request, template_id='t1')
+
+    def test_wan_test_config_requires_manage(self):
+        from rest_framework.exceptions import PermissionDenied
+        from netops.monitoring.views import WanLinkViewSet
+        view = WanLinkViewSet()
+        request = SimpleNamespace(user=object(), data={})
+        with patch('rbac.services.user_has_permissions', return_value=False):
+            with self.assertRaises(PermissionDenied):
+                view.test_config(request, pk='w1')

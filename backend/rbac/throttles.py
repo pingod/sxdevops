@@ -85,5 +85,16 @@ class ScopedUserThrottle(UserRateThrottle):
 
 
 class ExpensiveEndpointThrottle(ScopedRateThrottle):
-    """昂贵的查询/执行接口：按视图 throttle_scope 取速率（如 expensive、cmdb_password_reveal）。"""
+    """昂贵的查询/执行接口：按视图 throttle_scope 取速率（如 expensive、cmdb_password_reveal）。
+
+    函数视图经 @throttle_classes 挂载时没有 throttle_scope，回退到 expensive 档，
+    否则 ScopedRateThrottle 会直接放行。
+    """
     scope_attr = 'throttle_scope'
+    default_scope = 'expensive'
+
+    def allow_request(self, request, view):
+        self.scope = getattr(view, self.scope_attr, None) or self.default_scope
+        self.rate = self.get_rate()
+        self.num_requests, self.duration = self.parse_rate(self.rate)
+        return SimpleRateThrottle.allow_request(self, request, view)

@@ -83,7 +83,7 @@ def _provider_defaults():
         return configured
     return {
         'loki': {
-            'endpoint': getattr(settings, 'LOKI_URL', 'http://localhost:3100'),
+            'endpoint': getattr(settings, 'LOKI_URL', '') or 'http://localhost:3100',
         },
         'victorialogs': {
             'endpoint': getattr(settings, 'VICTORIALOGS_URL', ''),

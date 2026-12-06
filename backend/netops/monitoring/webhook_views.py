@@ -48,7 +48,8 @@ class GrafanaAlertWebhookView(APIView):
                 status=503,
             )
         supplied = str(request.headers.get(TOKEN_HEADER) or '')
-        if not hmac.compare_digest(supplied, token):
+        # compare_digest 对含非 ASCII 的 str 会抛 TypeError，统一按字节比较。
+        if not hmac.compare_digest(supplied.encode('utf-8'), token.encode('utf-8')):
             return Response(
                 {'code': 'webhook_token_invalid', 'message': 'Webhook 令牌无效。'},
                 status=403,

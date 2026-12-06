@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 from rest_framework.test import APIClient
 from kubernetes.client.exceptions import ApiException
 
@@ -309,3 +309,19 @@ class TemplatePresetEscapingTests(TestCase):
                 'value: {{DEMO_TOKEN}}\n',
                 {'DEMO_TOKEN': 'a\n---\nkind: Secret'},
             )
+
+
+class TemplateValueSanitizeTests(SimpleTestCase):
+    def test_unicode_line_separators_are_rejected(self):
+        for sep in ('\u2028', '\u2029', '\x85'):
+            with self.assertRaises(ValueError):
+                deployer._render_template(
+                    'image: mysql:{{version}}',
+                    {'version': f'8{sep}privileged: true'},
+                )
+
+    def test_sanitize_strips_control_and_separators(self):
+        self.assertEqual(
+            deployer._sanitize_template_value('a\u2028b\x85c\nd'),
+            'abcd',
+        )

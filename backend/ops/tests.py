@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.db import OperationalError
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 from ops.models import (
@@ -5032,3 +5032,23 @@ class AlertVendorChannelTests(TestCase):
         payload = post.call_args.kwargs['json']
         self.assertEqual(payload['phones'], ['13800000000'])
         self.assertEqual(payload['title'], '[告警触发] CPU high')
+
+
+class NginxEnvironmentPathTests(SimpleTestCase):
+    def test_nginx_path_rejects_traversal(self):
+        from rest_framework import serializers as drf_serializers
+        from ops.serializers import NginxEnvironmentSerializer
+        serializer = NginxEnvironmentSerializer()
+        with self.assertRaises(drf_serializers.ValidationError):
+            serializer.validate_nginx_path('/etc/nginx/../..')
+        with self.assertRaises(drf_serializers.ValidationError):
+            serializer.validate_nginx_path('relative/conf')
+        self.assertEqual(serializer.validate_nginx_path('/etc/nginx'), '/etc/nginx')
+
+
+class ReleaseNameSafetyTests(SimpleTestCase):
+    def test_traversal_and_separators_are_rejected(self):
+        from ops.deployer import _is_safe_release_name
+        self.assertFalse(_is_safe_release_name('../..'))
+        self.assertFalse(_is_safe_release_name('a/b'))
+        self.assertTrue(_is_safe_release_name('web-1'))

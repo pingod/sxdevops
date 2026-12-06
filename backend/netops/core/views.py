@@ -16,6 +16,7 @@ from rest_framework.exceptions import (
     APIException,
     NotFound,
     PermissionDenied,
+    Throttled,
     ValidationError,
 )
 from rest_framework.permissions import SAFE_METHODS, IsAuthenticated
@@ -81,7 +82,7 @@ def translate_engine_exception(exc):
         if status_code == 409:
             return NetopsConflict(detail)
         if status_code == 429:
-            return APIException(detail, code='throttled')
+            return Throttled(detail=detail)
         if status_code >= 500:
             logger.warning('netops engine HTTP %s: %s', status_code, detail)
             return NetopsEngineError('网络运维引擎执行失败，请稍后重试。')
@@ -91,10 +92,11 @@ def translate_engine_exception(exc):
         return PermissionDenied(str(exc) or '没有执行该网络运维操作的权限。')
     if isinstance(exc, FileExistsError):
         return NetopsConflict(str(exc) or '目标资源已存在。')
-    if isinstance(exc, LookupError):
-        return NotFound(str(exc) or '目标资源不存在。')
+    # KeyError 也是 LookupError，必须先按参数错误处理，否则缺字段会被报成 404。
     if isinstance(exc, (ValueError, KeyError, TypeError)):
         return ValidationError(str(exc) or '请求参数不合法。')
+    if isinstance(exc, LookupError):
+        return NotFound(str(exc) or '目标资源不存在。')
     if isinstance(exc, TimeoutError):
         return NetopsTimeout(str(exc) or '网络运维查询超时，请缩小范围后重试。')
 

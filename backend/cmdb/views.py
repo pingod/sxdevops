@@ -6790,9 +6790,8 @@ class ConfigItemPasswordViewSet(EventWallModelViewSetMixin, RBACPermissionMixin,
     def get_throttles(self):
         # 查看资产明文密码成本高且敏感，单独按更严的速率限流。
         if getattr(self, 'action', None) == 'reveal':
-            throttle = ExpensiveEndpointThrottle()
-            throttle.rate = '10/min'
-            return [throttle]
+            self.throttle_scope = 'cmdb_password_reveal'
+            return [ExpensiveEndpointThrottle()]
         return super().get_throttles()
 
     @action(detail=True, methods=['post'])

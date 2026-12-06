@@ -4,14 +4,13 @@ import shlex
 import threading
 import time
 import uuid
-from urllib.parse import parse_qs
 
 from channels.generic.websocket import WebsocketConsumer
 from django.db import close_old_connections
 
 from eventwall.services import record_event
 from rbac.services import user_has_permissions
-from rbac.websocket import resolve_terminal_user
+from rbac.websocket import terminal_user_from_scope
 from .docker_views import (
     _find_demo_container, _get_demo_state, _get_docker_host,
     _get_ssh_client_from_docker_host, _is_demo_docker_host, _run_docker,
@@ -28,11 +27,7 @@ class DockerExecConsumer(WebsocketConsumer):
         self.running = False
         self.demo_buffer = ''
         self.last_activity = time.monotonic()
-        query = parse_qs(self.scope.get('query_string', b'').decode('utf-8', errors='replace'))
-        user = resolve_terminal_user(
-            ticket_key=query.get('ticket', [''])[0],
-            legacy_token_key=query.get('token', [''])[0],
-        )
+        user = terminal_user_from_scope(self.scope)
         if not user or not user.is_active:
             return self.close(code=4401)
         self.user = user

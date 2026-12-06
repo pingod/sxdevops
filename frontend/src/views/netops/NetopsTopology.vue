@@ -550,6 +550,14 @@ const includeStale = ref(false)
 const errorMessage = ref('')
 const graph = ref({ nodes: [], edges: [], anchors: [] })
 const chartRef = ref(null)
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
 let chart = null
 
 const nodes = computed(() => graph.value.nodes || [])
@@ -1232,9 +1240,9 @@ function renderChart() {
     tooltip: {
       formatter: (params) => {
         if (params.dataType === 'edge') {
-          return `${params.data.relation_type || '链路'}<br/>${params.data.label || ''}`
+          return `${escapeHtml(params.data.relation_type || '链路')}<br/>${escapeHtml(params.data.label || '')}`
         }
-        return `${params.data.name}<br/>${params.data.nodeType || ''}`
+        return `${escapeHtml(params.data.name)}<br/>${escapeHtml(params.data.nodeType || '')}`
       },
     },
     legend: [{ data: categories, bottom: 0 }],

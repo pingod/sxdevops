@@ -2604,11 +2604,12 @@ class RouteTargetViewSet(NetopsServiceViewSet):
     """IPAM 路由目标目录与 VRF 绑定。"""
 
     netops_module = 'ipam'
+    required_permissions = ('netops.ipam.view',)
+    required_write_permissions = ('netops.ipam.manage',)
     rbac_permissions = {
         'list': 'netops.ipam.view',
         'create': 'netops.ipam.manage',
         'destroy': 'netops.ipam.manage',
-        'vrf_targets': 'netops.ipam.view',
     }
 
     def list(self, request):

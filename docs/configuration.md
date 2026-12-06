@@ -42,6 +42,8 @@ JSON 示例中的 `database` 和 `cache` 字段分别映射这些设置。多实
 | `ALLOWED_HOSTS` | `DEBUG=1` 时默认 `*`；生产填写实际域名/IP，逗号分隔，不带协议和路径。`DEBUG=0` 且仍含 `*` 时启动会输出收敛告警 |
 | `CORS_ALLOW_ALL_ORIGINS` | 后端默认跟随 `DEBUG`（`DEBUG=0` 时为关闭）；Compose 已显式写成 `${CORS_ALLOW_ALL_ORIGINS:-0}`。同源生产部署保持 `0` |
 | `SXDEVOPS_TRUSTED_PROXIES` | 默认空；逗号分隔的可信入口代理 IP/CIDR，控制登录 IP 对 `X-Forwarded-For` 的信任 |
+| `SESSION_COOKIE_SECURE` / `CSRF_COOKIE_SECURE` | 默认跟随 `DEBUG`：`DEBUG=0` 时开启，只允许 HTTPS 回传 Cookie；纯 HTTP 内网部署需显式设为 `0` |
+| `LOKI_URL` | 默认空；Loki 查询端点和默认日志数据源只在配置后启用，仓库不再内置任何监控主机地址 |
 
 生成 Fernet 密钥：
 

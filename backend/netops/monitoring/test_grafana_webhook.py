@@ -318,3 +318,22 @@ class WebhookViewTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data['received_count'], 1)
         ingest.assert_called_once_with(conn, payload)
+
+
+class DedupeAndTokenTests(SimpleTestCase):
+    def test_dedupe_key_does_not_collide_on_delimiters(self):
+        first = grafana_webhook._dedupe_key({}, {'alertname': 'a|b'}, 'a|b', 'c', '-')
+        second = grafana_webhook._dedupe_key({}, {'alertname': 'a'}, 'a', 'b|c', '-')
+        self.assertNotEqual(first, second)
+
+    @override_settings(NETOPS_GRAFANA_WEBHOOK_TOKEN='secret')
+    def test_non_ascii_token_is_rejected_without_crashing(self):
+        view = GrafanaAlertWebhookView()
+        response = view.post(_request(token='\u4e2d\u6587'))
+        self.assertEqual(response.status_code, 403)
+
+    def test_ingest_serializes_dedupe_keys(self):
+        conn = FakeConn()
+        with mock.patch.object(grafana_webhook, '_device_maps', return_value=({}, {}, {})):
+            grafana_webhook.ingest(conn, {'alerts': [_alert()]})
+        self.assertTrue(conn.statements('pg_advisory_xact_lock'))

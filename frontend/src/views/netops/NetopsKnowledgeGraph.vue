@@ -357,6 +357,14 @@ async function load() {
   }
 }
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
 function renderChart() {
   if (!chartRef.value) return
   if (!chart) {
@@ -379,9 +387,9 @@ function renderChart() {
     tooltip: {
       formatter: (params) => {
         if (params.dataType === 'edge') {
-          return `${params.data.edgeType || '关系'}<br/>${params.data.source} → ${params.data.target}`
+          return `${escapeHtml(params.data.edgeType || '关系')}<br/>${escapeHtml(params.data.source)} → ${escapeHtml(params.data.target)}`
         }
-        return `${params.data.name}<br/>${typeLabel(params.data.nodeType)}<br/>${params.data.id}`
+        return `${escapeHtml(params.data.name)}<br/>${typeLabel(params.data.nodeType)}<br/>${escapeHtml(params.data.id)}`
       },
     },
     legend: [{ data: typeSet.map(typeLabel), bottom: 0 }],

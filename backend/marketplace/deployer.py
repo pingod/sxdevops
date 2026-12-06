@@ -26,11 +26,18 @@ logger = logging.getLogger(__name__)
 
 DEPLOY_BASE = '/opt/sxdevops'
 
+# PyYAML 把 U+0085/U+2028/U+2029 也当作换行；漏掉它们就能在未加引号的
+# 模板占位符里闭合标量并注入新键。
+_YAML_LINE_BREAKS = frozenset(('\n', '\r', '\x85', '\u2028', '\u2029'))
+
 
 def _sanitize_template_value(value):
     """去掉换行与控制字符，避免用户提供的值在模板里插出新的 YAML 文档或指令。"""
     text = str(value)
-    return ''.join(ch for ch in text if ch == '\t' or ord(ch) >= 0x20)
+    return ''.join(
+        ch for ch in text
+        if ch == '\t' or (ord(ch) >= 0x20 and ch not in _YAML_LINE_BREAKS)
+    )
 
 
 def _render_template(template_str, context):
@@ -38,7 +45,7 @@ def _render_template(template_str, context):
     result = template_str or ''
     for key, value in context.items():
         text = str(value)
-        if '\n' in text or '\r' in text:
+        if any(ch in text for ch in _YAML_LINE_BREAKS):
             # 换行会在 compose YAML 里闭合标量并注入 privileged/volumes 等键。
             raise ValueError(f'部署参数 {key} 不能包含换行')
         result = result.replace('{{' + key + '}}', _sanitize_template_value(value))

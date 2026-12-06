@@ -1595,6 +1595,7 @@ class WanLinkViewSet(NetopsServiceViewSet):
 
     @action(detail=True, methods=['post'], url_path='test-config')
     def test_config(self, request, pk=None):
+        _require_permission(request, 'netops.wan.manage', '没有测试 WAN 链路配置的权限。')
         from netops.engine.services.wan_link_service import test_wan_link_configuration
 
         payload = dict(request.data) if isinstance(request.data, dict) else {}
@@ -1609,6 +1610,7 @@ class WanLinkViewSet(NetopsServiceViewSet):
 
     @action(detail=True, methods=['post'], url_path='test')
     def test_collection(self, request, pk=None):
+        _require_permission(request, 'netops.wan.manage', '没有测试 WAN 链路采集的权限。')
         from netops.engine.services.wan_link_service import test_wan_link_collection
 
         def _call():

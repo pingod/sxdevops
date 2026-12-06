@@ -593,6 +593,7 @@ class PamRemoteDesktopViewSet(NetopsServiceViewSet):
     """PAM 远程桌面：资产档案、会话创建与过期回收。"""
 
     netops_module = 'pam'
+    required_permissions = ('netops.pam.view',)
     rbac_permissions = {
         'sessions': 'netops.pam.request',
         'profiles': 'netops.pam.view',
@@ -606,6 +607,7 @@ class PamRemoteDesktopViewSet(NetopsServiceViewSet):
             services.list_assets,
             search=request.query_params.get('search') or '',
             limit=page_size,
+            offset=(page - 1) * page_size,
         ))
 
     @action(detail=False, methods=['post'], url_path='sessions')

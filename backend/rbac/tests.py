@@ -1,7 +1,8 @@
 ﻿from django.contrib.auth import get_user_model
 from django.apps import apps
 from django.db import connection
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
+from unittest.mock import patch
 from importlib import import_module
 from types import SimpleNamespace
 
@@ -276,3 +277,20 @@ class RbacPermissionTests(TestCase):
         self.assertFalse(user.is_superuser)
         self.assertFalse(user.is_staff)
         self.assertTrue(user.is_active)
+
+
+class K8sTaskAccessAllowExecTests(SimpleTestCase):
+    def test_cluster_command_requires_allow_exec(self):
+        from rest_framework.exceptions import PermissionDenied
+        from rbac.k8s_access import validate_k8s_task_access
+
+        user = SimpleNamespace(is_superuser=False, is_authenticated=True, is_active=True)
+        scope = {'role': 'admin', 'namespaces': [], 'allow_exec': False}
+        with patch('rbac.k8s_access.k8s_scope', return_value=scope), \
+                patch('rbac.services.user_has_permissions', return_value=True):
+            with self.assertRaises(PermissionDenied):
+                validate_k8s_task_access(
+                    user, 'k8s_pod_exec',
+                    [{'cluster_id': 1, 'name': 'web', 'kind': 'pod'}],
+                    {'command': 'kubectl get pods'},
+                )

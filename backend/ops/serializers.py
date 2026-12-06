@@ -2428,6 +2428,12 @@ class NginxEnvironmentSerializer(serializers.ModelSerializer):
             'ssh_password': {'write_only': True},
         }
 
+    def validate_nginx_path(self, value):
+        path = str(value or '').strip()
+        if not path.startswith('/') or '..' in path.split('/'):
+            raise serializers.ValidationError('nginx_path 必须是绝对路径，且不能包含 ..')
+        return path
+
     def to_internal_value(self, data):
         validated = super().to_internal_value(data)
         password = validated.get('ssh_password')
