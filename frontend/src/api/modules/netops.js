@@ -1229,6 +1229,7 @@ export const getKnowledgeUatHistory = (id) => request.get(`/netops/knowledge/uat
 export const listKnowledgeRetrievalTraces = (params = {}) => request.get('/netops/knowledge/retrieval-traces/', { params })
 export const getKnowledgeRetrievalTrace = (id) => request.get(`/netops/knowledge/retrieval-traces/${id}/`)
 export const getAiExperimentObservability = (params = {}) => request.get('/netops/ai/evaluation/observability/', { params })
+export const runKnowledgeEvaluation = () => request.post('/netops/knowledge/evaluation/run/')
 export const listKnowledgeIngestionJobs = (params = {}) => request.get('/netops/knowledge/ingestion/jobs/', { params })
 export const getKnowledgeIngestionJob = (id) => request.get(`/netops/knowledge/ingestion/jobs/${encodeURIComponent(id)}/`)
 export const listKnowledgeIngestionJobErrors = (id) => request.get(`/netops/knowledge/ingestion/jobs/${encodeURIComponent(id)}/errors/`)

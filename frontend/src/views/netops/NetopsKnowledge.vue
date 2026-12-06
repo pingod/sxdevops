@@ -947,8 +947,35 @@
               <el-option :value="100" label="100 条" />
             </el-select>
             <el-button :loading="loading.evaluation" @click="loadEvaluation">刷新</el-button>
+            <el-button v-if="canManage" type="primary" :loading="runningEvaluation" @click="runEvaluation">
+              运行评测
+            </el-button>
           </div>
           <div v-if="evaluationError" class="netops-device-sub">{{ evaluationError }}</div>
+          <div v-if="evaluationRunError" class="netops-device-sub">{{ evaluationRunError }}</div>
+          <template v-if="evaluationRun">
+            <div class="netops-toolbar">
+              <el-tag size="small" :type="evaluationRun.status === 'passed' ? 'success' : 'danger'" effect="plain">
+                {{ evaluationRun.status === 'passed' ? '通过' : '未通过' }}
+              </el-tag>
+              <span class="netops-device-sub">
+                用例 {{ evaluationRun.case_count }} · 耗时 {{ evaluationRun.duration_ms }} ms
+                <template v-if="evaluationRun.started_at"> · {{ evaluationRun.started_at }}</template>
+              </span>
+            </div>
+            <el-table :data="evaluationRun.gates || []" size="small" empty-text="暂无阈值结论">
+              <el-table-column prop="metric" label="指标" min-width="180" />
+              <el-table-column prop="actual" label="实际值" width="110" />
+              <el-table-column prop="threshold" label="阈值" width="110" />
+              <el-table-column label="结论" width="100">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="row.passed ? 'success' : 'danger'" effect="plain">
+                    {{ row.passed ? '通过' : '未通过' }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+            </el-table>
+          </template>
           <el-table v-loading="loading.evaluation" :data="evaluation.runs" size="small" empty-text="暂无实验运行">
             <el-table-column prop="run_id" label="运行" width="180" show-overflow-tooltip />
             <el-table-column prop="status" label="状态" width="100" />
@@ -2500,6 +2527,7 @@ import {
   deleteKnowledgeModel,
   listKnowledgeUatCases,
   getAiExperimentObservability,
+  runKnowledgeEvaluation,
   listKnowledgeRetrievalTraces,
   getKnowledgeRetrievalTrace,
   listKnowledgeIngestionJobs,
@@ -2747,6 +2775,9 @@ const evaluation = reactive({
 })
 const evaluationLimit = ref(50)
 const evaluationError = ref('')
+const runningEvaluation = ref(false)
+const evaluationRun = ref(null)
+const evaluationRunError = ref('')
 const traceFilters = reactive({ status: 'all', limit: 50 })
 const traceDetail = reactive({ visible: false, loading: false, item: null })
 const traceStatusSummary = computed(() => {
@@ -4334,6 +4365,19 @@ async function loadEvaluation() {
     evaluationError.value = error?.response?.data?.detail || '实验观测暂不可用。'
   } finally {
     loading.evaluation = false
+  }
+}
+
+async function runEvaluation() {
+  runningEvaluation.value = true
+  evaluationRunError.value = ''
+  try {
+    evaluationRun.value = await runKnowledgeEvaluation()
+  } catch (error) {
+    evaluationRun.value = null
+    evaluationRunError.value = error?.response?.data?.detail || '评测运行失败或暂不可用。'
+  } finally {
+    runningEvaluation.value = false
   }
 }
 

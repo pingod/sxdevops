@@ -18,7 +18,7 @@ from .agent_views import (
     AiAgentToolListView,
     AiAgentTraceView,
 )
-from .evaluation_views import AiExperimentObservabilityView
+from .evaluation_views import AiExperimentObservabilityView, KnowledgeEvaluationRunView
 from .governance_views import AiConfigDraftView, AiConfigGenerateView
 from .metrics_views import AiRuntimeMetricsView
 from .model_health_views import (
@@ -176,6 +176,11 @@ urlpatterns = [
         'ai/evaluation/observability/',
         AiExperimentObservabilityView.as_view(),
         name='netops-ai-evaluation-observability',
+    ),
+    path(
+        'knowledge/evaluation/run/',
+        KnowledgeEvaluationRunView.as_view(),
+        name='netops-knowledge-evaluation-run',
     ),
     path('ai/providers/', AiProviderListView.as_view(), name='netops-ai-providers'),
     path(
