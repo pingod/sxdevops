@@ -18,7 +18,7 @@
 
 ## 接口状态时间线（interfaces/{id}/status-history）
 
-- [x] **接口状态时间线（interfaces/{id}/status-history）** — 已完成（提交 29606b0）：迁移 `0021_interface_history` 建 `interface_status_history` 与 `interface_statistics_history`；SNMP 状态刷新仅在新旧 `oper_status` 不同时写历史，新接口写 `None → 状态`；新增只读 `GET /api/netops/interfaces/{id}/status-history/`（`limit` 1–200、404/400 校验、`netops.device.view`）；设备接口表新增「状态历史」弹窗与刷新。9 个新用例与 `netops.inventory.tests` 42 个用例、`manage.py check`、`npm run build` 通过；统计历史表暂未写入。
+- [x] **接口状态时间线（interfaces/{id}/status-history）** — 已完成（提交 29606b0）：迁移 `0032_interface_history` 建 `interface_status_history` 与 `interface_statistics_history`；SNMP 状态刷新仅在新旧 `oper_status` 不同时写历史，新接口写 `None → 状态`；新增只读 `GET /api/netops/interfaces/{id}/status-history/`（`limit` 1–200、404/400 校验、`netops.device.view`）；设备接口表新增「状态历史」弹窗与刷新。9 个新用例与 `netops.inventory.tests` 42 个用例、`manage.py check`、`npm run build` 通过；统计历史表暂未写入。
   范围：接口页能看到当前 up/down 与速率，但看不到状态翻转历史。引擎 `backend/netops/engine/repository/inventory_repository.py` 已有 `save_status_history`、`get_status_timeline` 与统计时间线查询，但基线 schema 未建 `interface_status_history`、`interface_statistics_history` 表，状态变化时也没有调用方，历史始终为空。补齐：新增迁移建两张历史表（接口 ID、旧/新状态、原因、时间，统计表字段对齐引擎 SQL）；在接口保存路径先读旧 `oper_status`，仅状态变化时调用 `save_status_history`；新增 `GET /api/netops/interfaces/{id}/status-history/`（`limit` 默认 50、上限 200，权限 `netops.device.view`）；前端接口详情抽屉增加「状态时间线」区块与刷新。只读查询，不触发采集。
   验收：迁移可建表可回滚；状态不变不写历史、翻转写一条且带原因；接口不存在 404、`limit` 越界 400；响应只含时间、旧/新状态与原因，不含凭据、管理地址或引擎原始异常；测试用假连接，不访问真实数据库，也不写入真实主机或内网地址；`netops.inventory.test_interface_status_history`、`netops.inventory.tests` 带内存上限通过，`manage.py check` 与 `npm run build` 通过，中文源码 UTF-8 无乱码。
 
