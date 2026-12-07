@@ -216,7 +216,7 @@ spec:
 
           '
       - name: wait-for-schema
-        image: registry.example.com/sxdevops/sxdevops:v2.1.2
+        image: registry.example.com/sxdevops/sxdevops:v2.1.3
         imagePullPolicy: Always
         command:
         - python
@@ -251,7 +251,7 @@ spec:
           value: '0'
       containers:
       - name: cmdb-sync-scheduler
-        image: registry.example.com/sxdevops/sxdevops:v2.1.2
+        image: registry.example.com/sxdevops/sxdevops:v2.1.3
         imagePullPolicy: Always
         command:
         - python
@@ -414,7 +414,7 @@ spec:
           '
       containers:
       - name: sxdevops
-        image: registry.example.com/sxdevops/sxdevops:v2.1.2
+        image: registry.example.com/sxdevops/sxdevops:v2.1.3
         imagePullPolicy: Always
         ports:
         - name: http
@@ -501,7 +501,7 @@ spec:
 
           '
       - name: wait-for-schema
-        image: registry.example.com/sxdevops/sxdevops:v2.1.2
+        image: registry.example.com/sxdevops/sxdevops:v2.1.3
         imagePullPolicy: Always
         command:
         - python
@@ -536,7 +536,7 @@ spec:
           value: '0'
       containers:
       - name: aiops-chat-worker
-        image: registry.example.com/sxdevops/sxdevops:v2.1.2
+        image: registry.example.com/sxdevops/sxdevops:v2.1.3
         imagePullPolicy: Always
         command:
         - python
@@ -598,7 +598,7 @@ spec:
     spec:
       containers:
       - name: alert-escalation-scheduler
-        image: registry.example.com/sxdevops/sxdevops:v2.1.2
+        image: registry.example.com/sxdevops/sxdevops:v2.1.3
         imagePullPolicy: Always
         command:
         - python
@@ -662,7 +662,7 @@ spec:
     spec:
       containers:
       - name: observability-scheduler
-        image: registry.example.com/sxdevops/sxdevops:v2.1.2
+        image: registry.example.com/sxdevops/sxdevops:v2.1.3
         imagePullPolicy: Always
         command:
         - python
@@ -726,7 +726,7 @@ spec:
     spec:
       containers:
       - name: inspection-scheduler
-        image: registry.example.com/sxdevops/sxdevops:v2.1.2
+        image: registry.example.com/sxdevops/sxdevops:v2.1.3
         imagePullPolicy: Always
         command:
         - python
@@ -792,7 +792,7 @@ spec:
     spec:
       containers:
       - name: network-poller
-        image: registry.example.com/sxdevops/sxdevops:v2.1.2
+        image: registry.example.com/sxdevops/sxdevops:v2.1.3
         imagePullPolicy: Always
         command:
         - python
@@ -872,7 +872,7 @@ spec:
     spec:
       containers:
       - name: planning-engine
-        image: registry.example.com/sxdevops/sxdevops:v2.1.2
+        image: registry.example.com/sxdevops/sxdevops:v2.1.3
         imagePullPolicy: Always
         ports:
         - name: http

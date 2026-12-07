@@ -122,6 +122,14 @@ docker compose up -d --force-recreate sxdevops aiops-chat-worker cmdb-sync-sched
 
 重建镜像后显式重建应用容器，避免仅镜像更新而旧容器继续运行。不要运行 `down -v` 清理升级环境，它会删除持久卷。首次迁移后保持已有加密密钥；图版本变化前处理旧的未完成 checkpoint，不假设能够跨版本恢复。
 
+### v2.1.3 升级要点
+
+1. 应用镜像默认标签改为 `sxdevops:v2.1.3`（可用 `SXDEVOPS_IMAGE_TAG` 覆盖）；web、worker 与各调度器必须使用同一标签。
+2. 网络运维库新增迁移 `0029`–`0032`，应用容器启动时自动执行；迁移同时同步内置角色权限。
+3. 新增 `GUACAMOLE_JSON_SECRET_KEY`（32 位十六进制），已有 `.env` 需补齐；标准 Compose 会同时拉起 `guacamole` 与 `guacd`，均不发布宿主机端口，并新增录像共享卷与内部网络。
+4. 新增可选 `NETOPS_GRAFANA_WEBHOOK_TOKEN`；`SESSION_COOKIE_SECURE` / `CSRF_COOKIE_SECURE` 在 `DEBUG=0` 时默认开启。
+5. 升级前按常规备份数据库与私有 `.env`、Compose 文件；升级后确认 `/healthz`、应用首页与远程桌面网关容器正常。
+
 ### v2.1.2 升级要点
 
 1. 应用镜像默认标签改为 `sxdevops:v2.1.2`（可用 `SXDEVOPS_IMAGE_TAG` 覆盖）；web、worker 与各调度器必须使用同一标签。
