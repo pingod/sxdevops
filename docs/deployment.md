@@ -122,6 +122,12 @@ docker compose up -d --force-recreate sxdevops aiops-chat-worker cmdb-sync-sched
 
 重建镜像后显式重建应用容器，避免仅镜像更新而旧容器继续运行。不要运行 `down -v` 清理升级环境，它会删除持久卷。首次迁移后保持已有加密密钥；图版本变化前处理旧的未完成 checkpoint，不假设能够跨版本恢复。
 
+### v2.1.4 升级要点
+
+1. 应用镜像默认标签改为 `sxdevops:v2.1.4`（可用 `SXDEVOPS_IMAGE_TAG` 覆盖）；web、worker 与各调度器必须使用同一标签。
+2. 本版本无数据库迁移、无新增或变更环境变量，重建镜像并重建应用容器即可。
+3. 信息架构调整后会重定向旧页面地址；升级后确认 `/healthz`、应用首页与告警中心、CMDB 新入口可用。
+
 ### v2.1.3 升级要点
 
 1. 应用镜像默认标签改为 `sxdevops:v2.1.3`（可用 `SXDEVOPS_IMAGE_TAG` 覆盖）；web、worker 与各调度器必须使用同一标签。
