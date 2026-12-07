@@ -15,11 +15,13 @@
 | 可观测性调度器 | `observability-scheduler` | 每小时刷新系统态势快照，靠缓存锁保证多副本只跑一次（v2.0.3 新增） |
 | 网络运维 worker | `netops-worker` | 执行配置备份队列、采集与自动化作业；配置备份按单 worker 设计，扩容前先确认启动收敛行为 |
 | 网络运维调度器 | `netops-scheduler` | 同步数据库定时任务到 APScheduler，每 60 秒刷新；同时检查巡检计划与凭据自动轮换窗口 |
+| PAM 远程桌面网关 | `guacamole` | Guacamole Web 应用，只在内部网络 `remote_desktop_api` 供应用访问，不发布宿主机端口 |
+| PAM 远程桌面协议代理 | `guacd` | 连接受管 RDP/VNC 主机并写录像，经 `remote_desktop_egress` 出向，不发布宿主机端口 |
 | PostgreSQL / Redis | `postgres` / `redis` | 业务数据、共享 checkpoint、缓存与实时通信；PostgreSQL 同时承载 `sxdevops` 与 `nexora` 两个库 |
 
 应用、调度器和 worker 必须使用同一份发行镜像及兼容配置。只更新 Web 会造成 worker 沿用旧图或旧权限逻辑。
 
-PAM 远程桌面（RDP/VNC）不在应用镜像内启动 Guacamole：需要外部部署 Apache Guacamole（含 guacd），配置 `GUACAMOLE_JSON_SECRET_KEY`、`GUACAMOLE_BASE_URL`，并让后端与 guacd 共享录像目录（`GUACAMOLE_RECORDING_DIR` / `GUACAMOLE_GUACD_RECORDING_DIR`）。未配置时受控 SSH 终端与其余 PAM 审计功能不受影响。
+PAM 远程桌面（RDP/VNC）随标准 PostgreSQL Compose 内置 Apache Guacamole 1.6.0：`guacamole` 与 `guacd` 均为独立容器，不发布宿主机端口；`guacamole` 只在内部网络 `remote_desktop_api` 上供应用访问，`guacd` 通过 `remote_desktop_egress` 连接受管主机。录像卷 `netops_remote_desktop_recordings` 同时挂到应用 `/app/backend/remote_desktop_recordings` 与 guacd `/recordings`，后端创建会话目录后移交 UID 1000 供 guacd 写入。首次运行 `start.sh` / `start.ps1` 会生成 32 位十六进制的 `GUACAMOLE_JSON_SECRET_KEY` 写入 `.env`；已有部署需补齐该变量，否则远程桌面接口返回「网关不可用」。要改用外部网关时，覆盖 `GUACAMOLE_BASE_URL`、保留同一密钥与共享录像目录，并停用 `guacamole`/`guacd` 两个服务。未配置或网关不可用时，受控 SSH 终端与其余 PAM 审计功能不受影响。
 
 发行镜像已内置 `ansible-core` 2.21、`sshpass` 与 `openssh-client`，主机任务选择 Ansible 时无需额外安装；SSH 口令认证依赖 `sshpass`，Ansible 的 ssh 连接插件依赖 `ssh` 客户端。直接在本机源码运行后端时，需按 `backend/requirements.txt` 安装 `ansible-core`，macOS 等系统还需自行安装 `sshpass`，否则会提示未检测到 Ansible 控制端环境。
 
@@ -27,7 +29,7 @@ PAM 远程桌面（RDP/VNC）不在应用镜像内启动 Guacamole：需要外�
 
 当前镜像（linux/arm64，未压缩）约 516MB，主要构成为：Debian + Python 基础约 145MB，Python 依赖约 277MB，`kubectl` 约 47MB，前端与后端代码/静态资源约 36MB。Dockerfile 已移除 pip、ansible-test、类型存根、`kubernetes/aio`、测试目录、`__pycache__` 与未使用的 CPython 工具，并对 site-packages 的 `.so` 执行 `strip --strip-unneeded`。继续显著缩小需要拆分 worker 镜像（去掉前端与 kubectl）或改用 Alpine，两者都需要单独验证，不在当前镜像内直接裁剪。
 
-持久状态包括数据库、Redis 数据、`aiops_runtime` 卷（挂到 `/app/backend/runtime`）和 `netops_data` 卷（挂到 `/app/backend/netops/data`）。`aiops_runtime` 在 v2.0.3 起还保存 `known_hosts`，丢失后所有受管主机会重新走一次 TOFU 记录；AIOps SQLite checkpoint 也在这里。`netops_data` 保存网络配置快照与临时文件，丢失后历史备份文件无法恢复（数据库中的索引仍在）。已有凭据还依赖稳定的 `CMDB_PASSWORD_ENCRYPTION_KEY`；网络设备凭据还依赖稳定的 `NETOPS_CREDENTIAL_ENCRYPTION_KEY`。
+持久状态包括数据库、Redis 数据、`aiops_runtime` 卷（挂到 `/app/backend/runtime`）、`netops_data` 卷（挂到 `/app/backend/netops/data`）和远程桌面录像卷 `netops_remote_desktop_recordings`（应用与 guacd 共享）。`aiops_runtime` 在 v2.0.3 起还保存 `known_hosts`，丢失后所有受管主机会重新走一次 TOFU 记录；AIOps SQLite checkpoint 也在这里。`netops_data` 保存网络配置快照与临时文件，丢失后历史备份文件无法恢复（数据库中的索引仍在）。已有凭据还依赖稳定的 `CMDB_PASSWORD_ENCRYPTION_KEY`；网络设备凭据还依赖稳定的 `NETOPS_CREDENTIAL_ENCRYPTION_KEY`。
 
 v2.0.3 起应用容器设置了 `SXDEVOPS_OBSERVABILITY_SCHEDULER=0`，态势刷新只由 `observability-scheduler` 执行；如果自行删掉该服务，需要把该变量改回 `1`，否则快照不再更新。
 
