@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import os
+import pathlib
 import tempfile
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -589,6 +590,22 @@ class PamRemoteDesktopPayloadTests(SimpleTestCase):
         spool, guacd = remote_desktop.recording_locations('pam-rdp-test')
         self.assertTrue(str(spool).endswith('pam-rdp-test/pam-rdp-test.guac'))
         self.assertEqual(guacd, '/recordings/pam-rdp-test')
+
+    def test_recording_directory_is_handed_to_guacd_when_root(self):
+        with tempfile.TemporaryDirectory() as root:
+            with patch.object(
+                remote_desktop.os,
+                'getenv',
+                side_effect=lambda key, default=None: (
+                    root if key == 'GUACAMOLE_RECORDING_DIR' else default
+                ),
+            ), patch.object(
+                remote_desktop.os, 'geteuid', return_value=0, create=True
+            ), patch.object(remote_desktop.os, 'chown') as chown:
+                spool, guacd = remote_desktop.recording_locations('s1')
+        self.assertEqual(spool, pathlib.Path(root) / 's1' / 's1.guac')
+        self.assertEqual(guacd, '/recordings/s1')
+        chown.assert_called_once_with(spool.parent, 1000, 1000)
 
 
 class PamWebSocketRoutingTests(SimpleTestCase):

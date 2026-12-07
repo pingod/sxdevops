@@ -46,11 +46,58 @@ services:
       NETOPS_CREDENTIAL_ENCRYPTION_KEY: ${NETOPS_CREDENTIAL_ENCRYPTION_KEY:-}
       NETOPS_LIBRENMS_ALLOWED_HOSTS: ${NETOPS_LIBRENMS_ALLOWED_HOSTS:-}
       SXDEVOPS_NETOPS_BOOTSTRAP: "1"
+      # PAM 远程桌面：内置 Guacamole 网关，录像目录与 guacd 共享卷。
+      GUACAMOLE_BASE_URL: ${GUACAMOLE_BASE_URL:-http://guacamole:8080/guacamole}
+      GUACAMOLE_JSON_SECRET_KEY: ${GUACAMOLE_JSON_SECRET_KEY:-}
+      GUACAMOLE_RECORDING_DIR: /app/backend/remote_desktop_recordings
+      GUACAMOLE_GUACD_RECORDING_DIR: /recordings
     volumes:
       - aiops_runtime:/app/backend/runtime
       - netops_data:/app/backend/netops/data
+      - netops_remote_desktop_recordings:/app/backend/remote_desktop_recordings
     ports:
       - "8000:8000"
+    networks:
+      - default
+      - remote_desktop_api
+
+  # PAM 远程桌面内置网关：Guacamole Web 应用只接入内部网络，
+  # guacd 另接出向网络访问受管主机；二者都不发布宿主机端口。
+  guacamole:
+    image: guacamole/guacamole:1.6.0
+    container_name: sxdevops-guacamole
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      GUACD_HOSTNAME: guacd
+      GUACD_PORT: "4822"
+      JSON_ENABLED: "true"
+      JSON_SECRET_KEY: ${GUACAMOLE_JSON_SECRET_KEY:-}
+    expose:
+      - "8080"
+    networks:
+      - remote_desktop_api
+      - remote_desktop_protocol
+    depends_on:
+      guacd:
+        condition: service_started
+
+  guacd:
+    image: guacamole/guacd:1.6.0
+    container_name: sxdevops-guacd
+    restart: unless-stopped
+    # 与镜像约定的 1000:1000 一致，录像目录由后端创建后移交该用户。
+    user: "1000:1000"
+    expose:
+      - "4822"
+    volumes:
+      - netops_remote_desktop_recordings:/recordings
+    networks:
+      - remote_desktop_protocol
+      - remote_desktop_egress
+    depends_on:
+      sxdevops:
+        condition: service_started
 
   cmdb-sync-scheduler:
     image: sxdevops:${SXDEVOPS_IMAGE_TAG:-v2.1.2}
@@ -417,3 +464,13 @@ volumes:
   aiops_runtime:
   planning_projects:
   netops_data:
+  netops_remote_desktop_recordings:
+
+networks:
+  # 远程桌面内部网络：应用 ↔ Guacamole Web 应用 ↔ guacd 互访，不接外网。
+  remote_desktop_api:
+    internal: true
+  remote_desktop_protocol:
+    internal: true
+  # guacd 专用出向网络，用于连接受管 RDP/VNC 主机。
+  remote_desktop_egress: {}

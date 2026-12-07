@@ -139,6 +139,10 @@ COPY docker/entrypoint.sh /entrypoint.sh
 
 RUN sed -i 's/\r$//' /entrypoint.sh && chmod +x /entrypoint.sh
 
+# guacd（UID 1000）与后端共享录像卷；命名卷首次挂载时继承该属主。
+RUN mkdir -p /app/backend/remote_desktop_recordings \
+    && chown 1000:1000 /app/backend/remote_desktop_recordings
+
 WORKDIR /app/backend
 
 EXPOSE 8000

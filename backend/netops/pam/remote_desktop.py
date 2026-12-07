@@ -183,6 +183,13 @@ def recording_locations(session_id):
     directory.mkdir(mode=0o700, exist_ok=True)
     if directory.is_symlink():
         raise ValueError('录像路径配置无效')
+    # guacd 以 UID 1000 写入共享卷；应用以 root 运行时把会话目录交给它。
+    # shortcut: 固定 1000；更换 guacd 镜像用户时需同步调整。
+    if hasattr(os, 'geteuid') and os.geteuid() == 0:
+        try:
+            os.chown(directory, 1000, 1000)
+        except OSError:
+            pass
     guacd_root = str(os.getenv('GUACAMOLE_GUACD_RECORDING_DIR', '/recordings') or '/recordings')
     if not guacd_root.startswith('/') or '..' in Path(guacd_root).parts:
         raise ValueError('录像路径配置无效')
