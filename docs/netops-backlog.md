@@ -52,7 +52,7 @@
 
 ## 远程桌面内置 Guacamole 网关（guacd 编排）
 
-- [x] **远程桌面内置 Guacamole 网关（guacd 编排）** — 已完成（提交 9e63c86）：标准 PostgreSQL Compose 增加 `guacamole/guacamole:1.6.0` 与 `guacamole/guacd:1.6.0`，只接入内部网络 `remote_desktop_api` / `remote_desktop_protocol`，guacd 另接 `remote_desktop_egress`，均不发布宿主机端口；新增共享录像卷 `netops_remote_desktop_recordings`，后端创建会话目录后移交 UID 1000 供 guacd 写入；`start.sh` / `start.ps1` 首次启动生成 32 位十六进制 `GUACAMOLE_JSON_SECRET_KEY`，已有 `.env` 自动补齐。`docker compose config -q`、`netops.pam.tests` 94 个用例、`manage.py check`、`npm run build` 通过；本地未启动容器，未做真实 RDP/VNC 联调。
+- [x] **远程桌面内置 Guacamole 网关（guacd 编排）** — 已完成（提交 9e63c86）：标准 PostgreSQL Compose 增加 `guacamole/guacamole:1.6.0` 与 `guacamole/guacd:1.6.0`，只接入内部网络 `remote_desktop_api` / `remote_desktop_protocol`，guacd 另接 `remote_desktop_egress`，均不发布宿主机端口；新增共享录像卷 `netops_remote_desktop_recordings`，后端创建会话目录后移交 UID 1000 供 guacd 写入；`start.sh` / `start.ps1` 首次启动生成 32 位十六进制 `GUACAMOLE_JSON_SECRET_KEY`，已有 `.env` 自动补齐。`docker compose config -q`、`netops.pam.tests` 94 个用例、`manage.py check`、`npm run build` 通过；另用本地临时容器验证 `guacamole-auth-json` 扩展加载与引擎 `create_connection` 鉴权握手成功，未做真实 RDP/VNC 会话与录像写入联调。
   范围：远程桌面依赖外部 Guacamole 网关与 guacd，应用镜像内不启动；本次把二者作为独立服务纳入标准 Compose，并提供 JSON 认证密钥、内部网络与共享录像目录。
   验收：网关不可用时给出明确提示；不把网关凭据写入仓库。
   备注：网关以独立容器随 Compose 提供，不打包进应用镜像；外部网关仍可通过 `GUACAMOLE_BASE_URL` 覆盖。
