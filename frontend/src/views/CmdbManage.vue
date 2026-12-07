@@ -25,7 +25,13 @@
       </button>
     </div>
 
-    <div class="workbench-card cmdb-content-card" :class="{ 'cmdb-content-card--opsany': isOpsanyCmdbSurface }">
+    <template v-if="isNetworkAssetTab">
+      <NetopsDevicesPanel v-if="activeTab === 'networkDevices'" class="cmdb-embedded-panel" />
+      <NetopsServersPanel v-else-if="activeTab === 'servers'" class="cmdb-embedded-panel" />
+      <SnmpDevicesPanel v-else-if="activeTab === 'snmpDevices'" class="cmdb-embedded-panel" />
+    </template>
+
+    <div v-if="!isNetworkAssetTab" class="workbench-card cmdb-content-card" :class="{ 'cmdb-content-card--opsany': isOpsanyCmdbSurface }">
       <div class="section-toolbar">
         <div class="toolbar-head" :class="{ 'opsany-page-head': isOpsanyCmdbSurface }">
           <span class="toolbar-title">{{ activeTab === 'governance' ? '治理工作台' : (isOpsanyCmdbSurface ? activeSurfaceTitle : activeTabMeta?.label) }}</span>
@@ -4809,7 +4815,7 @@
 </template>
 
 <script setup>
-import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, defineComponent, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import CmdbPlatformHeader from '@/components/cmdb/CmdbPlatformHeader.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -4994,6 +5000,11 @@ import {
 } from '@/api/modules/cmdb'
 import { getMetricDataSources } from '@/api/modules/ops'
 import CmdbTopologyPanel from '@/components/cmdb/CmdbTopologyPanel.vue'
+
+// 网络设备、服务器与 SNMP 设备并入 CMDB 台账，按需加载避免首屏变重。
+const NetopsDevicesPanel = defineAsyncComponent(() => import('@/views/netops/NetopsDevices.vue'))
+const NetopsServersPanel = defineAsyncComponent(() => import('@/views/netops/NetopsServers.vue'))
+const SnmpDevicesPanel = defineAsyncComponent(() => import('@/views/NetworkDevices.vue'))
 
 const route = useRoute()
 const router = useRouter()
@@ -5228,6 +5239,17 @@ const canManageCloudAccounts = computed(() => authStore.hasPermission('ops.multi
 const canViewAuthorization = computed(() => authStore.hasPermission('cmdb.authorization.view'))
 const canManageAuthorization = computed(() => authStore.hasPermission('cmdb.authorization.manage'))
 const canViewAudit = computed(() => authStore.hasPermission('cmdb.audit.view'))
+
+const moduleVisibility = computed(() => (authStore.moduleSettings || []).reduce((result, item) => ({
+  ...result,
+  [item.code]: item.required ? true : item.enabled !== false,
+}), {}))
+function moduleEnabled(code) {
+  return moduleVisibility.value[code] !== false
+}
+const canViewNetworkDevices = computed(() => authStore.hasPermission('netops.device.view') && moduleEnabled('netops.devices'))
+const canViewServers = computed(() => authStore.hasPermission('netops.device.view') && moduleEnabled('netops.servers'))
+const canViewSnmpDevices = computed(() => authStore.hasPermission('network.device.view') && moduleEnabled('observability.network-devices'))
 const canManageAssetPassword = computed(() => authStore.hasPermission('cmdb.password.manage'))
 const canRevealAssetPassword = computed(() => authStore.hasPermission('cmdb.password.reveal'))
 const canAccessAssetPassword = computed(() => canManageAssetPassword.value || canRevealAssetPassword.value)
@@ -5238,6 +5260,9 @@ const tabs = computed(() => [
   canViewDashboard.value && { key: 'overview', label: '总览', icon: Monitor, path: '/cmdb/overview', desc: '资源规模、容量水位、风险和申请建议。' },
   canViewCi.value && { key: 'ledger', label: '资产台账', icon: List, path: '/cmdb/ledger', desc: '统一查看机房、云、数据库、中间件和第三方服务资产，并按业务线/环境组织。' },
   canViewCi.value && { key: 'views', label: '视图展示', icon: DataBoard, path: '/cmdb/views', desc: '按应用与资源关系组织资源，快速看清应用视角。' },
+  canViewNetworkDevices.value && { key: 'networkDevices', label: '网络设备', icon: Monitor, path: '/cmdb/network-devices', desc: '纳管交换机、路由器、防火墙等网络设备及其接口与采集状态。' },
+  canViewServers.value && { key: 'servers', label: '服务器资产', icon: Cpu, path: '/cmdb/servers', desc: '服务器物理资产台账、规格与归属信息。' },
+  canViewSnmpDevices.value && { key: 'snmpDevices', label: 'SNMP 设备', icon: Connection, path: '/cmdb/snmp-devices', desc: 'SNMP 设备纳管、凭据与接口流量台账。' },
   canViewRequests.value && { key: 'requests', label: '资源申请', icon: Tickets, path: '/cmdb/requests', desc: '提交主机资源申请，并完成审批、交付和台账同步。' },
   canViewCi.value && { key: 'governance', label: '资产治理', icon: Warning, path: '/cmdb/governance', desc: '集中处理待下线、同步失败、容量与服务到期风险。' },
   canViewAuthorization.value && { key: 'authorization', label: '资源授权', icon: Lock, path: '/cmdb/authorization', desc: '按用户和用户组控制业务线、环境和模型数据范围。' },
@@ -5251,6 +5276,7 @@ const workspaceGroupDefinitions = [
   { key: 'overview', label: '概览', icon: Monitor, desc: '全局资源态势与风险入口。', children: ['overview'] },
   { key: 'view', label: '视图展示', icon: DataBoard, desc: '应用视图与资源关系。', children: ['views'] },
   { key: 'repository', label: '资产台账', icon: Collection, desc: '资产台账与资源实例归集。', children: ['ledger'] },
+  { key: 'network', label: '网络资产', icon: Connection, desc: '网络设备、服务器与 SNMP 采集资产。', children: ['networkDevices', 'servers', 'snmpDevices'] },
   { key: 'model', label: '资产分类', icon: SetUp, desc: '资源模型、字段、图标、实例和自动采集。', children: ['model'] },
   { key: 'sync', label: '资产采集中心', icon: Connection, desc: '从云账号、虚拟化平台和第三方服务采集资产，预览后入库并跟进失败重试。', children: ['sync'] },
   { key: 'governance', label: '资产治理', icon: Warning, desc: '聚焦生命周期、同步、容量与服务到期风险。', children: ['governance'] },
@@ -5279,9 +5305,13 @@ const routeTabMap = {
   CmdbModelTopology: 'model',
   CmdbThresholds: 'thresholds',
   CmdbAudit: 'audit',
+  CmdbNetworkDevices: 'networkDevices',
+  CmdbServers: 'servers',
+  CmdbSnmpDevices: 'snmpDevices',
 }
 const openedLedgerDetailId = ref('')
 const activeTab = computed(() => routeTabMap[route.name] || tabs.value[0]?.key || 'overview')
+const isNetworkAssetTab = computed(() => ['networkDevices', 'servers', 'snmpDevices'].includes(activeTab.value))
 const isModelDetailRoute = computed(() => route.name === 'CmdbModelDetail')
 const isModelConfigRoute = computed(() => route.name === 'CmdbModelConfig')
 const isModelTopologyRoute = computed(() => route.name === 'CmdbModelTopology')
@@ -18188,6 +18218,7 @@ onMounted(async () => {
 
 <style scoped>
 .cmdb-page{display:flex;flex-direction:column;gap:6px}
+.cmdb-embedded-panel :deep(.hero){display:none}
 .cmdb-page--model{gap:6px}
 .panel{background:linear-gradient(180deg,#fff 0%,#f8fbff 100%);border:1px solid rgba(36,91,219,.09);border-radius:14px;box-shadow:0 14px 34px rgba(15,23,42,.06);padding:14px 16px}
 .hero{background:linear-gradient(135deg,#fbfdff 0%,#f7faff 52%,#f9fbfd 100%);display:flex;align-items:center;justify-content:space-between}

@@ -11,11 +11,11 @@
         </div>
       </div>
       <div class="hero-actions">
-        <el-button size="small" :icon="Refresh" :loading="loading || configLoading" @click="refreshAll">&#x5237;&#x65B0;</el-button>
+        <el-button v-if="isPlatformTab" size="small" :icon="Refresh" :loading="loading || configLoading" @click="refreshAll">&#x5237;&#x65B0;</el-button>
       </div>
     </section>
 
-    <div class="audit-grid alert-top-stats">
+    <div v-if="isPlatformTab" class="audit-grid alert-top-stats">
       <button
         v-for="card in statCards"
         :key="card.key"
@@ -32,6 +32,18 @@
     <div class="neo-tabs theme-blue alert-center-tabs">
       <button v-if="canViewAlerts" class="neo-tab-btn" :class="{ active: activeTab === 'events' }" @click="switchTab('events')">
         <el-icon style="margin-right: 4px;"><Bell /></el-icon>&#x544A;&#x8B66;&#x4E8B;&#x4EF6;
+      </button>
+      <button v-if="canViewNetworkAlerts" class="neo-tab-btn" :class="{ active: activeTab === 'network' }" @click="switchTab('network')">
+        <el-icon style="margin-right: 4px;"><Connection /></el-icon>&#x7F51;&#x7EDC;&#x544A;&#x8B66;
+      </button>
+      <button v-if="canViewNetopsAlerts" class="neo-tab-btn" :class="{ active: activeTab === 'netops' }" @click="switchTab('netops')">
+        <el-icon style="margin-right: 4px;"><BellFilled /></el-icon>&#x7F51;&#x7EDC;&#x544A;&#x8B66;&#x5904;&#x7406;
+      </button>
+      <button v-if="canViewIncidents" class="neo-tab-btn" :class="{ active: activeTab === 'incidents' }" @click="switchTab('incidents')">
+        <el-icon style="margin-right: 4px;"><WarningFilled /></el-icon>&#x6545;&#x969C;&#x4E8B;&#x4EF6;
+      </button>
+      <button v-if="canViewNetopsConfig" class="neo-tab-btn" :class="{ active: activeTab === 'netopsConfig' }" @click="switchTab('netopsConfig')">
+        <el-icon style="margin-right: 4px;"><SetUp /></el-icon>&#x544A;&#x8B66;&#x914D;&#x7F6E;
       </button>
       <button v-if="canViewConfig" class="neo-tab-btn" :class="{ active: activeTab === 'policies' }" @click="switchTab('policies')">
         <el-icon style="margin-right: 4px;"><Operation /></el-icon>&#x7B56;&#x7565;&#x7F16;&#x6392;
@@ -431,6 +443,19 @@
           <el-table-column prop="error_message" label="&#x9519;&#x8BEF;&#x4FE1;&#x606F;" min-width="220" show-overflow-tooltip />
         </el-table>
       </section>
+    </template>
+
+    <template v-if="activeTab === 'network' && canViewNetworkAlerts">
+      <NetworkAlertsPanel class="alert-embedded-panel" />
+    </template>
+    <template v-if="activeTab === 'netops' && canViewNetopsAlerts">
+      <NetopsAlertsPanel class="alert-embedded-panel" />
+    </template>
+    <template v-if="activeTab === 'incidents' && canViewIncidents">
+      <NetopsIncidentsPanel class="alert-embedded-panel" />
+    </template>
+    <template v-if="activeTab === 'netopsConfig' && canViewNetopsConfig">
+      <NetopsAlertConfigPanel class="alert-embedded-panel" />
     </template>
 
     <el-drawer v-model="detailVisible" class="alert-detail-drawer" size="640px" title="&#x544A;&#x8B66;&#x8BE6;&#x60C5;">
@@ -949,9 +974,9 @@
 </template>
 
 <script setup>
-import { computed, defineComponent, h, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, defineComponent, h, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { Bell, Connection, Delete, Document, Operation, Plus, Refresh, Search, Setting } from '@element-plus/icons-vue'
+import { Bell, BellFilled, Connection, Delete, Document, Operation, Plus, Refresh, Search, SetUp, Setting, WarningFilled } from '@element-plus/icons-vue'
 import { ElButton, ElInput, ElMessage, ElMessageBox, ElOption, ElPopconfirm, ElSelect, ElTable, ElTableColumn, ElTag } from 'element-plus'
 import {
   claimAlert,
@@ -1006,6 +1031,12 @@ import {
   updateAlertRecipientGroup,
 } from '@/api/modules/ops'
 import { useAuthStore } from '@/stores/auth'
+
+// 网络告警、告警处置与告警配置并入告警中心，按需加载避免首屏变重。
+const NetworkAlertsPanel = defineAsyncComponent(() => import('@/views/NetworkAlerts.vue'))
+const NetopsAlertsPanel = defineAsyncComponent(() => import('@/views/netops/NetopsAlerts.vue'))
+const NetopsIncidentsPanel = defineAsyncComponent(() => import('@/views/netops/NetopsIncidents.vue'))
+const NetopsAlertConfigPanel = defineAsyncComponent(() => import('@/views/netops/NetopsAlertConfig.vue'))
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value || []))
@@ -1301,6 +1332,20 @@ const canManageAlerts = computed(() => authStore.hasPermission('ops.alert.manage
 const canNotifyAlerts = computed(() => authStore.hasPermission('ops.alert.notify'))
 const canViewConfig = computed(() => authStore.hasPermission('ops.alert.config.view'))
 const canManageConfig = computed(() => authStore.hasPermission('ops.alert.config.manage'))
+
+const moduleVisibility = computed(() => (authStore.moduleSettings || []).reduce((result, item) => ({
+  ...result,
+  [item.code]: item.required ? true : item.enabled !== false,
+}), {}))
+function moduleEnabled(code) {
+  return moduleVisibility.value[code] !== false
+}
+
+const canViewNetworkAlerts = computed(() => authStore.hasPermission('network.alert.view') && moduleEnabled('observability.network-alerts'))
+const canViewNetopsAlerts = computed(() => authStore.hasPermission('netops.alert.view') && moduleEnabled('netops.alerts'))
+const canViewIncidents = computed(() => authStore.hasPermission('netops.incident.view') && moduleEnabled('netops.incidents'))
+const canViewNetopsConfig = computed(() => authStore.hasPermission('netops.alert.view') && moduleEnabled('netops.alert-config'))
+const isPlatformTab = computed(() => ['events', 'policies', 'notify', 'logs', 'integrations'].includes(activeTab.value))
 
 const statCards = computed(() => [
   { key: 'all', label: '\u5168\u90E8\u544A\u8B66', value: summary.value.total || 0, tone: 'base-card', filter: { status: '', level: '', claimed: '' } },
@@ -1765,6 +1810,10 @@ async function handleBatchDelete() {
 function ensureTabAccess() {
   const tabs = []
   if (canViewAlerts.value) tabs.push('events', 'logs')
+  if (canViewNetworkAlerts.value) tabs.push('network')
+  if (canViewNetopsAlerts.value) tabs.push('netops')
+  if (canViewIncidents.value) tabs.push('incidents')
+  if (canViewNetopsConfig.value) tabs.push('netopsConfig')
   if (canViewConfig.value) tabs.push('notify', 'policies', 'integrations')
   if (!tabs.includes(activeTab.value)) activeTab.value = tabs[0] || 'events'
 }
@@ -2290,10 +2339,11 @@ function applyRouteFilters() {
   if (route.query.claimed === '0' || route.query.ack === '0') filters.claimed = '0'
   else if (route.query.claimed === '1' || route.query.ack === '1') filters.claimed = '1'
   else filters.claimed = ''
+  if (typeof route.query.tab === 'string' && route.query.tab) activeTab.value = route.query.tab
 }
 
 watch(
-  () => [route.query.search || '', route.query.level || '', route.query.claimed || '', route.query.ack || ''].join('|'),
+  () => [route.query.search || '', route.query.level || '', route.query.claimed || '', route.query.ack || '', route.query.tab || ''].join('|'),
   async () => {
     applyRouteFilters()
     page.value = 1
@@ -2426,6 +2476,11 @@ onMounted(async () => {
 
 .alert-center-tabs {
   margin: 0;
+  flex-wrap: wrap;
+}
+
+.alert-embedded-panel :deep(.hero) {
+  display: none;
 }
 
 .alert-sub-tabs {

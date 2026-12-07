@@ -128,6 +128,24 @@ const routes = [
         meta: { title: '资产台账', icon: 'List', permission: 'cmdb.ci.view' },
       },
       {
+        path: 'cmdb/network-devices',
+        name: 'CmdbNetworkDevices',
+        component: () => import('@/views/CmdbManage.vue'),
+        meta: { title: 'CMDB · 网络设备', icon: 'Monitor', permission: 'netops.device.view' },
+      },
+      {
+        path: 'cmdb/servers',
+        name: 'CmdbServers',
+        component: () => import('@/views/CmdbManage.vue'),
+        meta: { title: 'CMDB · 服务器资产', icon: 'Cpu', permission: 'netops.device.view' },
+      },
+      {
+        path: 'cmdb/snmp-devices',
+        name: 'CmdbSnmpDevices',
+        component: () => import('@/views/CmdbManage.vue'),
+        meta: { title: 'CMDB · SNMP 设备', icon: 'Connection', permission: 'network.device.view' },
+      },
+      {
         path: 'cmdb/search',
         redirect: '/cmdb/ledger',
         meta: { hidden: true },
@@ -432,7 +450,7 @@ const routes = [
         path: 'alerts',
         name: 'Alerts',
         component: () => import('@/views/Alerts.vue'),
-        meta: { title: '告警中心', icon: 'Bell', anyPermissions: ['ops.alert.view', 'ops.alert.config.view'] },
+        meta: { title: '告警中心', icon: 'Bell', anyPermissions: ['ops.alert.view', 'ops.alert.config.view', 'network.alert.view', 'netops.alert.view', 'netops.incident.view'] },
       },
       {
         path: 'netops',
@@ -460,14 +478,14 @@ const routes = [
       {
         path: 'netops/devices',
         name: 'NetopsDevices',
-        component: () => import('@/views/netops/NetopsDevices.vue'),
-        meta: { title: '网络设备', icon: 'Monitor', permission: 'netops.device.view' },
+        redirect: '/cmdb/network-devices',
+        meta: { hidden: true },
       },
       {
         path: 'netops/servers',
         name: 'NetopsServers',
-        component: () => import('@/views/netops/NetopsServers.vue'),
-        meta: { title: '服务器资产', icon: 'Cpu', permission: 'netops.device.view' },
+        redirect: '/cmdb/servers',
+        meta: { hidden: true },
       },
       {
         path: 'netops/tags',
@@ -538,14 +556,14 @@ const routes = [
       {
         path: 'netops/alerts',
         name: 'NetopsAlerts',
-        component: () => import('@/views/netops/NetopsAlerts.vue'),
-        meta: { title: '告警中心', icon: 'BellFilled', permission: 'netops.alert.view' },
+        redirect: { path: '/alerts', query: { tab: 'netops' } },
+        meta: { hidden: true },
       },
       {
         path: 'netops/incidents',
         name: 'NetopsIncidents',
-        component: () => import('@/views/netops/NetopsIncidents.vue'),
-        meta: { title: '故障事件', icon: 'WarningFilled', permission: 'netops.incident.view' },
+        redirect: { path: '/alerts', query: { tab: 'incidents' } },
+        meta: { hidden: true },
       },
       {
         path: 'netops/topology',
@@ -598,8 +616,8 @@ const routes = [
       {
         path: 'netops/alert-config',
         name: 'NetopsAlertConfig',
-        component: () => import('@/views/netops/NetopsAlertConfig.vue'),
-        meta: { title: '告警配置', icon: 'SetUp', permission: 'netops.alert.view' },
+        redirect: { path: '/alerts', query: { tab: 'netopsConfig' } },
+        meta: { hidden: true },
       },
       {
         path: 'netops/cmdb',
@@ -772,14 +790,14 @@ const routes = [
       {
         path: 'network/devices',
         name: 'NetworkDevices',
-        component: () => import('@/views/NetworkDevices.vue'),
-        meta: { title: '网络设备', icon: 'Connection', permission: 'network.device.view' },
+        redirect: '/cmdb/snmp-devices',
+        meta: { hidden: true },
       },
       {
         path: 'network/alerts',
         name: 'NetworkAlerts',
-        component: () => import('@/views/NetworkAlerts.vue'),
-        meta: { title: '网络告警', icon: 'Bell', permission: 'network.alert.view' },
+        redirect: { path: '/alerts', query: { tab: 'network' } },
+        meta: { hidden: true },
       },
       {
         path: 'observability',
