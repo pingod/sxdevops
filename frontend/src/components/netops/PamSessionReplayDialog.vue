@@ -100,6 +100,7 @@ let timer = null
 let index = 0
 let clock = 0
 let recording = null
+let positionTimer = null
 
 const isCast = computed(() => replay.value.format === 'asciicast')
 const isGuac = computed(() => replay.value.format === 'guacamole')
@@ -228,9 +229,25 @@ function restart() {
   playFrom(0)
 }
 
+function clearPositionTimer() {
+  if (positionTimer) {
+    clearInterval(positionTimer)
+    positionTimer = null
+  }
+}
+
+function followPosition() {
+  clearPositionTimer()
+  // SessionRecording 播放时不回调进度，只能定时读取当前位置。
+  positionTimer = setInterval(() => {
+    if (recording) position.value = recording.getPosition() / 1000
+  }, 250)
+}
+
 async function initGuacPlayer() {
   const Guacamole = await loadGuacamole()
   const blob = await getPamSessionRecordingStream(props.sessionId)
+  if (!props.modelValue) return
   const playback = new Guacamole.SessionRecording(blob)
   recording = playback
   playback.onload = () => {
@@ -246,9 +263,12 @@ async function initGuacPlayer() {
   }
   playback.onplay = () => {
     playing.value = true
+    followPosition()
   }
   playback.onpause = () => {
+    position.value = playback.getPosition() / 1000
     playing.value = false
+    clearPositionTimer()
   }
   playback.onerror = (message) => {
     guacError.value = message || '录像画面加载失败'
@@ -280,6 +300,7 @@ function initTerminal() {
 
 function teardown() {
   pause()
+  clearPositionTimer()
   if (recording) {
     recording.abort?.()
     recording.disconnect?.()
