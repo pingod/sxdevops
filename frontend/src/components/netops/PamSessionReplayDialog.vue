@@ -15,8 +15,8 @@
         <span class="pam-replay-meta">{{ eventCount }} 事件 · 时长 {{ formatOffset(duration) }}</span>
         <el-tag v-if="replay.truncated" size="small" type="warning">已截断</el-tag>
         <div class="pam-replay-spacer" />
-        <template v-if="isCast">
-          <el-select v-model="speed" size="small" style="width: 90px">
+        <template v-if="hasPlayer">
+          <el-select v-if="isCast" v-model="speed" size="small" style="width: 90px">
             <el-option label="1×" :value="1" />
             <el-option label="2×" :value="2" />
             <el-option label="4×" :value="4" />
@@ -36,6 +36,7 @@
       </div>
 
       <div v-if="isCast" ref="terminalRef" class="pam-replay-terminal" />
+      <div v-else-if="isGuac && !guacError" ref="displayRef" class="pam-replay-display" />
       <div v-else class="pam-replay-timeline">
         <div
           v-for="(event, index) in visibleEvents"
@@ -50,8 +51,16 @@
         <el-empty v-if="!visibleEvents.length" description="录像中没有可回放的指令" :image-size="70" />
       </div>
 
+      <el-alert
+        v-if="guacError"
+        class="pam-replay-alert"
+        type="warning"
+        :closable="false"
+        show-icon
+        :title="guacError"
+      />
       <div class="pam-replay-note">
-        回放时间线由服务端解析并脱敏，浏览器不下载录像原文；远程桌面录像展示协议时间线。
+        终端录像回放使用服务端解析的脱敏时间线；远程桌面录像经会话权限与审计加载，在浏览器本地渲染画面，不连接目标主机。
       </div>
     </div>
   </el-dialog>
@@ -63,7 +72,8 @@ import { ElMessage } from 'element-plus'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
-import { getPamSessionReplay } from '@/api/modules/netops'
+import { getPamSessionRecordingStream, getPamSessionReplay } from '@/api/modules/netops'
+import { loadGuacamole } from '@/utils/guacamole'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -73,6 +83,8 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue'])
 
 const terminalRef = ref(null)
+const displayRef = ref(null)
+const guacError = ref('')
 const loading = ref(false)
 const replay = ref({})
 const events = ref([])
@@ -87,8 +99,11 @@ let fitAddon = null
 let timer = null
 let index = 0
 let clock = 0
+let recording = null
 
 const isCast = computed(() => replay.value.format === 'asciicast')
+const isGuac = computed(() => replay.value.format === 'guacamole')
+const hasPlayer = computed(() => (isCast.value || isGuac.value) && !guacError.value)
 const formatLabel = computed(() => {
   if (replay.value.format === 'asciicast') return 'asciicast'
   if (replay.value.format === 'guacamole') return 'guacamole'
@@ -136,6 +151,7 @@ function writeEvent(event) {
 function pause() {
   playing.value = false
   clearTimer()
+  if (recording?.isPlaying()) recording.pause()
 }
 
 function schedule() {
@@ -174,6 +190,12 @@ function playFrom(start) {
 }
 
 function togglePlay() {
+  if (isGuac.value) {
+    if (!recording) return
+    if (recording.isPlaying()) recording.pause()
+    else recording.play()
+    return
+  }
   if (!isCast.value) return
   if (playing.value) {
     pause()
@@ -187,6 +209,10 @@ function togglePlay() {
 }
 
 function seek(value) {
+  if (isGuac.value) {
+    if (recording) recording.seek((Number(value) || 0) * 1000)
+    return
+  }
   if (!isCast.value) return
   const wasPlaying = playing.value
   playFrom(value)
@@ -194,7 +220,42 @@ function seek(value) {
 }
 
 function restart() {
+  if (isGuac.value) {
+    if (recording) recording.seek(0)
+    position.value = 0
+    return
+  }
   playFrom(0)
+}
+
+async function initGuacPlayer() {
+  const Guacamole = await loadGuacamole()
+  const blob = await getPamSessionRecordingStream(props.sessionId)
+  const playback = new Guacamole.SessionRecording(blob)
+  recording = playback
+  playback.onload = () => {
+    duration.value = Math.max(duration.value, playback.getDuration() / 1000)
+    position.value = Math.min(position.value, duration.value)
+  }
+  playback.onprogress = (total) => {
+    // Guacamole 记录的 sync 时间戳是毫秒，页面统一用秒。
+    if (total / 1000 > duration.value) duration.value = total / 1000
+  }
+  playback.onseek = (value) => {
+    position.value = value / 1000
+  }
+  playback.onplay = () => {
+    playing.value = true
+  }
+  playback.onpause = () => {
+    playing.value = false
+  }
+  playback.onerror = (message) => {
+    guacError.value = message || '录像画面加载失败'
+  }
+  if (displayRef.value) {
+    displayRef.value.appendChild(playback.getDisplay().getElement())
+  }
 }
 
 function initTerminal() {
@@ -219,6 +280,11 @@ function initTerminal() {
 
 function teardown() {
   pause()
+  if (recording) {
+    recording.abort?.()
+    recording.disconnect?.()
+    recording = null
+  }
   if (term) {
     term.dispose()
     term = null
@@ -231,6 +297,7 @@ function teardown() {
   position.value = 0
   index = 0
   clock = 0
+  guacError.value = ''
 }
 
 async function load() {
@@ -249,9 +316,13 @@ async function load() {
       if (term) {
         term.writeln('\x1b[2m点击「播放」开始回放。\x1b[0m')
       }
+    } else if (isGuac.value) {
+      await initGuacPlayer()
     }
   } catch (error) {
-    ElMessage.error(error?.response?.data?.detail || '加载回放数据失败')
+    const message = error?.response?.data?.detail || '加载回放数据失败'
+    if (isGuac.value) guacError.value = message
+    ElMessage.error(message)
   } finally {
     loading.value = false
   }
@@ -300,6 +371,16 @@ onBeforeUnmount(teardown)
   background: #0f172a;
   border-radius: 8px;
   padding: 10px;
+}
+.pam-replay-display {
+  height: 62vh;
+  overflow: auto;
+  background: #000;
+  border-radius: 8px;
+  padding: 10px;
+}
+.pam-replay-alert {
+  margin-top: 10px;
 }
 .pam-replay-timeline {
   max-height: 62vh;

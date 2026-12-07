@@ -61,6 +61,41 @@ def _summary(payload, *keys):
     return ''
 
 
+def _recording_http_response(payload, *, inline):
+    """发送录像字节；inline 供浏览器画面回放，attachment 供下载。"""
+    filename = payload['filename']
+    content_type = payload['content_type']
+    if payload.get('path'):
+        response = FileResponse(
+            open(payload['path'], 'rb'),
+            as_attachment=not inline,
+            filename=filename,
+            content_type=content_type,
+        )
+    else:
+        stream = payload['stream']
+
+        def chunks():
+            try:
+                while True:
+                    chunk = stream.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    yield chunk
+            finally:
+                try:
+                    stream.close()
+                except Exception:  # noqa: BLE001 - 关闭失败不影响响应
+                    pass
+
+        response = StreamingHttpResponse(chunks(), content_type=content_type)
+        disposition = 'inline' if inline else 'attachment'
+        response['Content-Disposition'] = f'{disposition}; filename="{filename}"'
+    response['Cache-Control'] = 'no-store'
+    response['X-Content-Type-Options'] = 'nosniff'
+    return response
+
+
 class PamSessionViewSet(NetopsServiceViewSet):
     """受控会话审计：列表、详情、命令流水、强制关闭与导出。"""
 
@@ -72,6 +107,7 @@ class PamSessionViewSet(NetopsServiceViewSet):
         'command_events': 'netops.pam.view',
         'export': 'netops.pam.view',
         'recording': 'netops.pam.view',
+        'recording_stream': 'netops.pam.view',
         'replay': 'netops.pam.view',
         'interventions': 'netops.pam.view',
         'files': 'netops.pam.view',
@@ -177,7 +213,6 @@ class PamSessionViewSet(NetopsServiceViewSet):
     @action(detail=True, methods=['get'])
     def recording(self, request, pk=None):
         payload = _run(services.read_recording, pk)
-        filename = payload['filename']
         mirror_event(
             request=request,
             action='pam.session.recording.download',
@@ -185,36 +220,20 @@ class PamSessionViewSet(NetopsServiceViewSet):
             resource_type='netops_pam_session',
             resource_id=pk,
         )
-        if payload.get('path'):
-            response = FileResponse(
-                open(payload['path'], 'rb'),
-                as_attachment=True,
-                filename=filename,
-                content_type=payload['content_type'],
-            )
-        else:
-            stream = payload['stream']
+        return _recording_http_response(payload, inline=False)
 
-            def chunks():
-                try:
-                    while True:
-                        chunk = stream.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        yield chunk
-                finally:
-                    try:
-                        stream.close()
-                    except Exception:  # noqa: BLE001 - 关闭失败不影响响应
-                        pass
-
-            response = StreamingHttpResponse(
-                chunks(), content_type=payload['content_type']
-            )
-            response['Content-Disposition'] = f'attachment; filename="{filename}"'
-        response['Cache-Control'] = 'no-store'
-        response['X-Content-Type-Options'] = 'nosniff'
-        return response
+    @action(detail=True, methods=['get'], url_path='recording-stream')
+    def recording_stream(self, request, pk=None):
+        """回放画面加载录像原文：与下载同权限，单独审计，不连接目标主机。"""
+        payload = _run(services.read_recording, pk)
+        mirror_event(
+            request=request,
+            action='pam.session.recording.stream',
+            title=f'加载 PAM 会话录像画面 {pk}',
+            resource_type='netops_pam_session',
+            resource_id=pk,
+        )
+        return _recording_http_response(payload, inline=True)
 
     @action(detail=True, methods=['get'])
     def replay(self, request, pk=None):

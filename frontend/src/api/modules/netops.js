@@ -1000,6 +1000,7 @@ export const getPamSessionCommandEvents = (id, params = {}) => request.get(`/net
 export const getPamCommandRiskExplanation = (id) => request.get(`/netops/pam/command-events/${id}/risk-explanation/`)
 export const getPamSessionSummary = (id) => request.get(`/netops/pam/sessions/${id}/summary/`)
 export const getPamSessionRecording = (id) => request.get(`/netops/pam/sessions/${id}/recording/`, { responseType: 'blob' })
+export const getPamSessionRecordingStream = (id) => request.get(`/netops/pam/sessions/${id}/recording-stream/`, { responseType: 'blob' })
 export const getPamSessionReplay = (id) => request.get(`/netops/pam/sessions/${id}/replay/`)
 export const listPamSessionInterventions = (id) => request.get(`/netops/pam/sessions/${id}/interventions/`)
 export const getPamSessionCommandRisk = (id) => request.get(`/netops/pam/sessions/${id}/command-risk/`)

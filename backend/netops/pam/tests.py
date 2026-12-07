@@ -1,5 +1,6 @@
 """Wave 7 PAM 会话审计与访问申请的单元测试（不访问 nexora 数据库）。"""
 import hashlib
+import io
 import json
 import os
 import tempfile
@@ -10,12 +11,14 @@ from unittest.mock import patch
 from django.apps import apps as django_apps
 from django.test import SimpleTestCase, override_settings
 from django.urls import reverse
+from rest_framework.exceptions import NotFound
 
 # 引擎模块在导入期读取 DATABASE_URL；设置占位值不会建立连接。
 os.environ.setdefault('DATABASE_URL', 'postgresql://localhost:5432/nexora')
 
 from netops import features
 from netops.pam import control, jit, remote_desktop, replay, risk, services, tacacs, terminal, transfers
+from netops.pam import views as pam_views
 from netops.pam.urls import router
 from netops.pam.views import (
     PamAccessRequestViewSet,
@@ -68,6 +71,10 @@ class PamRouteTests(SimpleTestCase):
         self.assertEqual(
             reverse('netops-pam-session-recording', kwargs={'pk': 's1'}),
             '/api/netops/pam/sessions/s1/recording/',
+        )
+        self.assertEqual(
+            reverse('netops-pam-session-recording-stream', kwargs={'pk': 's1'}),
+            '/api/netops/pam/sessions/s1/recording-stream/',
         )
         self.assertEqual(
             reverse('netops-pam-session-replay', kwargs={'pk': 's1'}),
@@ -218,7 +225,9 @@ class PamPermissionTests(SimpleTestCase):
         self.assertEqual(
             self._codes(PamSessionViewSet, 'create'), ('netops.pam.request',)
         )
-        for action_name in ('replay', 'interventions', 'files', 'transfers'):
+        for action_name in (
+            'replay', 'recording_stream', 'interventions', 'files', 'transfers',
+        ):
             self.assertEqual(
                 self._codes(PamSessionViewSet, action_name),
                 ('netops.pam.view',),
@@ -376,6 +385,61 @@ class PamRecordingTests(SimpleTestCase):
             PamSessionViewSet.rbac_permissions['recording'], 'netops.pam.view'
         )
         self.assertEqual(PamSessionViewSet.netops_module, 'pam')
+
+
+class PamRecordingStreamTests(SimpleTestCase):
+    class View(PamSessionViewSet):
+        def __init__(self):
+            super().__init__()
+            self.request = SimpleNamespace()
+
+    def _payload(self, **overrides):
+        payload = {
+            'filename': 'recording_s1.guac',
+            'content_type': 'application/octet-stream',
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_stream_serves_file_inline_with_audit(self):
+        handle = tempfile.NamedTemporaryFile(delete=False)
+        handle.write(b'4.sync;')
+        handle.close()
+        self.addCleanup(os.unlink, handle.name)
+        view = self.View()
+        with patch.object(
+            pam_views.services, 'read_recording', return_value=self._payload(path=handle.name)
+        ), patch.object(pam_views, 'mirror_event') as mirror:
+            response = view.recording_stream(view.request, 's1')
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response['Content-Disposition'].startswith('inline;'))
+        self.assertIn('recording_s1.guac', response['Content-Disposition'])
+        self.assertEqual(response['Cache-Control'], 'no-store')
+        self.assertEqual(b''.join(response.streaming_content), b'4.sync;')
+        self.assertEqual(
+            mirror.call_args.kwargs['action'], 'pam.session.recording.stream'
+        )
+        self.assertEqual(mirror.call_args.kwargs['resource_id'], 's1')
+
+    def test_stream_serves_object_storage_inline(self):
+        view = self.View()
+        with patch.object(
+            pam_views.services,
+            'read_recording',
+            return_value=self._payload(stream=io.BytesIO(b'4.sync;')),
+        ), patch.object(pam_views, 'mirror_event'):
+            response = view.recording_stream(view.request, 's1')
+        self.assertTrue(response['Content-Disposition'].startswith('inline;'))
+        self.assertEqual(b''.join(response.streaming_content), b'4.sync;')
+
+    def test_missing_session_maps_to_404(self):
+        view = self.View()
+        with patch.object(
+            pam_views.services,
+            'read_recording',
+            side_effect=LookupError('PAM 会话不存在'),
+        ), self.assertRaises(NotFound):
+            view.recording_stream(view.request, 's1')
 
 
 class PamJitPayloadTests(SimpleTestCase):
