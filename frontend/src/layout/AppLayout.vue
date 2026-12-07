@@ -31,20 +31,49 @@
                 <span v-if="item.badge" class="menu-status-badge">{{ item.badge }}</span>
               </span>
             </template>
-            <el-menu-item
-              v-for="child in item.children"
-              :key="child.menuKey || child.path"
-              :index="child.menuKey || child.path"
-              :route="child.route || child.path"
-            >
-              <template #title>
-                <el-icon v-if="child.icon"><component :is="child.icon" /></el-icon>
-                <span class="menu-title-row">
-                  <span>{{ child.title }}</span>
-                  <span v-if="child.badge" class="menu-status-badge">{{ child.badge }}</span>
-                </span>
-              </template>
-            </el-menu-item>
+            <template v-for="child in item.children" :key="child.menuKey || child.path || child.moduleKey">
+              <el-sub-menu
+                v-if="child.children?.length"
+                class="sidebar-group-menu"
+                :index="child.menuKey || child.moduleKey || child.title"
+              >
+                <template #title>
+                  <el-icon v-if="child.icon"><component :is="child.icon" /></el-icon>
+                  <span class="menu-title-row">
+                    <span>{{ child.title }}</span>
+                    <span v-if="child.badge" class="menu-status-badge">{{ child.badge }}</span>
+                  </span>
+                </template>
+                <el-menu-item
+                  v-for="leaf in child.children"
+                  :key="leaf.menuKey || leaf.path"
+                  :index="leaf.menuKey || leaf.path"
+                  :route="leaf.route || leaf.path"
+                >
+                  <template #title>
+                    <el-icon v-if="leaf.icon"><component :is="leaf.icon" /></el-icon>
+                    <span class="menu-title-row">
+                      <span>{{ leaf.title }}</span>
+                      <span v-if="leaf.badge" class="menu-status-badge">{{ leaf.badge }}</span>
+                    </span>
+                  </template>
+                </el-menu-item>
+              </el-sub-menu>
+              <el-menu-item
+                v-else
+                :key="child.menuKey || child.path"
+                :index="child.menuKey || child.path"
+                :route="child.route || child.path"
+              >
+                <template #title>
+                  <el-icon v-if="child.icon"><component :is="child.icon" /></el-icon>
+                  <span class="menu-title-row">
+                    <span>{{ child.title }}</span>
+                    <span v-if="child.badge" class="menu-status-badge">{{ child.badge }}</span>
+                  </span>
+                </template>
+              </el-menu-item>
+            </template>
           </el-sub-menu>
 
           <el-menu-item
@@ -246,36 +275,71 @@ const menuItems = [
     title: 'CMDB',
     icon: 'Monitor',
     children: [
-      { path: '/cmdb/overview', visibilityKey: 'cmdb.overview', title: '概览', icon: 'Monitor', permission: 'cmdb.dashboard.view' },
-      { path: '/cmdb/ledger', visibilityKey: 'cmdb.ledger', title: '资产台账', icon: 'Collection', permission: 'cmdb.ci.view' },
-      { path: '/cmdb/model', visibilityKey: 'cmdb.model', title: '分类视图', icon: 'SetUp', permission: 'cmdb.model.view' },
-      { path: '/cmdb/topology', visibilityKey: 'cmdb.topology', title: '资产拓扑', icon: 'Share', permission: 'cmdb.model.view' },
-      { path: '/cmdb/governance', visibilityKey: 'cmdb.governance', title: '资产治理', icon: 'Warning', permission: 'cmdb.ci.view' },
-      { path: '/cmdb/cost', visibilityKey: 'cmdb.cost', title: '成本管理', icon: 'Coin', permission: 'cmdb.cost.view' },
-      { path: '/cmdb/platform-config', visibilityKey: 'cmdb.platform-config', title: '平台配置', icon: 'SetUp', anyPermissions: ['cmdb.sync.view', 'cmdb.model.manage', 'cmdb.ipam.view'] },
-      { path: '/cmdb/requests', visibilityKey: 'cmdb.requests', title: '资源运营', icon: 'Tickets', anyPermissions: ['cmdb.request.submit', 'cmdb.request.approve', 'cmdb.request.execute', 'cmdb.ci.view'] },
-      { path: '/cmdb/thresholds', visibilityKey: 'cmdb.thresholds', title: '平台设置', icon: 'DocumentChecked', permission: 'cmdb.ci.view' },
-      { path: '/cmdb/views', visibilityKey: 'cmdb.views', title: '视图展示', icon: 'DataBoard', permission: 'cmdb.ci.view' },
-      { path: '/cmdb/network-devices', visibilityKey: 'netops.devices', title: '网络设备', icon: 'Monitor', permission: 'netops.device.view' },
-      { path: '/cmdb/servers', visibilityKey: 'netops.servers', title: '服务器资产', icon: 'Cpu', permission: 'netops.device.view' },
-      { path: '/cmdb/snmp-devices', visibilityKey: 'observability.network-devices', title: 'SNMP 设备', icon: 'Connection', permission: 'network.device.view' },
-      { path: '/netops/cmdb', visibilityKey: 'netops.cmdb', title: '网络 CMDB', icon: 'OfficeBuilding', permission: 'netops.cmdb.view' },
-      { path: '/netops/cmdb/mapping', visibilityKey: 'netops.cmdb', title: 'CMDB 台账映射', icon: 'Connection', permission: 'netops.cmdb.view' },
-      { path: '/netops/tags', visibilityKey: 'netops.tags', title: '标签目录', icon: 'CollectionTag', permission: 'netops.tag.view' },
-      { path: '/netops/topology', visibilityKey: 'netops.topology', title: '网络拓扑', icon: 'Share', permission: 'netops.topology.view' },
-      { path: '/netops/ipam', visibilityKey: 'netops.ipam', title: 'IPAM', icon: 'LocationInformation', permission: 'netops.ipam.view' },
-      { path: '/netops/fhrp', visibilityKey: 'netops.fhrp', title: '冗余组', icon: 'Connection', permission: 'netops.ipam.view' },
-      { path: '/netops/vips', visibilityKey: 'netops.vips', title: '虚拟 IP', icon: 'Location', permission: 'netops.ipam.view' },
-      { path: '/netops/reconcile', visibilityKey: 'netops.reconcile', title: 'IP 对账', icon: 'Aim', permission: 'netops.reconcile.view' },
-      { path: '/netops/locator', visibilityKey: 'netops.locator', title: 'IP 定位', icon: 'Guide', permission: 'netops.locate.view' },
-      { path: '/netops/config/backup', visibilityKey: 'netops.backup', title: '配置备份', icon: 'DocumentCopy', permission: 'netops.config.view' },
-      { path: '/netops/config/policies', visibilityKey: 'netops.policies', title: '备份策略', icon: 'AlarmClock', permission: 'netops.config.view' },
-      { path: '/netops/config/diff', visibilityKey: 'netops.diff', title: '配置 Diff', icon: 'DataAnalysis', permission: 'netops.config.view' },
-      { path: '/netops/config/drift', visibilityKey: 'netops.drift', title: '配置漂移', icon: 'BellFilled', permission: 'netops.config.view' },
-      { path: '/netops/config/templates', visibilityKey: 'netops.templates', title: '配置模板', icon: 'Tickets', permission: 'netops.config.view' },
-      { path: '/netops/config/search', visibilityKey: 'netops.search', title: '配置搜索', icon: 'Search', permission: 'netops.config.view' },
-      { path: '/netops/config/textfsm', visibilityKey: 'netops.textfsm', title: 'TextFSM 模板', icon: 'Document', permission: 'netops.config.view' },
-      { path: '/netops/compliance', visibilityKey: 'netops.compliance', title: '配置合规', icon: 'CircleCheck', permission: 'netops.config.view' },
+      {
+        moduleKey: 'cmdb.group.assets',
+        title: '资产视图',
+        icon: 'Collection',
+        children: [
+          { path: '/cmdb/overview', visibilityKey: 'cmdb.overview', title: '概览', icon: 'Monitor', permission: 'cmdb.dashboard.view' },
+          { path: '/cmdb/ledger', visibilityKey: 'cmdb.ledger', title: '资产台账', icon: 'Collection', permission: 'cmdb.ci.view' },
+          { path: '/cmdb/model', visibilityKey: 'cmdb.model', title: '分类视图', icon: 'SetUp', permission: 'cmdb.model.view' },
+          { path: '/cmdb/topology', visibilityKey: 'cmdb.topology', title: '资产拓扑', icon: 'Share', permission: 'cmdb.model.view' },
+          { path: '/cmdb/views', visibilityKey: 'cmdb.views', title: '视图展示', icon: 'DataBoard', permission: 'cmdb.ci.view' },
+          { path: '/cmdb/governance', visibilityKey: 'cmdb.governance', title: '资产治理', icon: 'Warning', permission: 'cmdb.ci.view' },
+          { path: '/cmdb/cost', visibilityKey: 'cmdb.cost', title: '成本管理', icon: 'Coin', permission: 'cmdb.cost.view' },
+          { path: '/cmdb/requests', visibilityKey: 'cmdb.requests', title: '资源运营', icon: 'Tickets', anyPermissions: ['cmdb.request.submit', 'cmdb.request.approve', 'cmdb.request.execute', 'cmdb.ci.view'] },
+        ],
+      },
+      {
+        moduleKey: 'cmdb.group.network',
+        title: '网络资产',
+        icon: 'Connection',
+        children: [
+          { path: '/cmdb/network-devices', visibilityKey: 'netops.devices', title: '网络设备', icon: 'Monitor', permission: 'netops.device.view' },
+          { path: '/cmdb/servers', visibilityKey: 'netops.servers', title: '服务器资产', icon: 'Cpu', permission: 'netops.device.view' },
+          { path: '/cmdb/snmp-devices', visibilityKey: 'observability.network-devices', title: 'SNMP 设备', icon: 'Connection', permission: 'network.device.view' },
+          { path: '/netops/cmdb', visibilityKey: 'netops.cmdb', title: '网络 CMDB', icon: 'OfficeBuilding', permission: 'netops.cmdb.view' },
+          { path: '/netops/cmdb/mapping', visibilityKey: 'netops.cmdb', title: 'CMDB 台账映射', icon: 'Connection', permission: 'netops.cmdb.view' },
+          { path: '/netops/tags', visibilityKey: 'netops.tags', title: '标签目录', icon: 'CollectionTag', permission: 'netops.tag.view' },
+          { path: '/netops/topology', visibilityKey: 'netops.topology', title: '网络拓扑', icon: 'Share', permission: 'netops.topology.view' },
+        ],
+      },
+      {
+        moduleKey: 'cmdb.group.ipam',
+        title: 'IP 地址',
+        icon: 'LocationInformation',
+        children: [
+          { path: '/netops/ipam', visibilityKey: 'netops.ipam', title: 'IPAM', icon: 'LocationInformation', permission: 'netops.ipam.view' },
+          { path: '/netops/fhrp', visibilityKey: 'netops.fhrp', title: '冗余组', icon: 'Connection', permission: 'netops.ipam.view' },
+          { path: '/netops/vips', visibilityKey: 'netops.vips', title: '虚拟 IP', icon: 'Location', permission: 'netops.ipam.view' },
+          { path: '/netops/reconcile', visibilityKey: 'netops.reconcile', title: 'IP 对账', icon: 'Aim', permission: 'netops.reconcile.view' },
+          { path: '/netops/locator', visibilityKey: 'netops.locator', title: 'IP 定位', icon: 'Guide', permission: 'netops.locate.view' },
+        ],
+      },
+      {
+        moduleKey: 'cmdb.group.config',
+        title: '配置管理',
+        icon: 'DocumentCopy',
+        children: [
+          { path: '/netops/config/backup', visibilityKey: 'netops.backup', title: '配置备份', icon: 'DocumentCopy', permission: 'netops.config.view' },
+          { path: '/netops/config/policies', visibilityKey: 'netops.policies', title: '备份策略', icon: 'AlarmClock', permission: 'netops.config.view' },
+          { path: '/netops/config/diff', visibilityKey: 'netops.diff', title: '配置 Diff', icon: 'DataAnalysis', permission: 'netops.config.view' },
+          { path: '/netops/config/drift', visibilityKey: 'netops.drift', title: '配置漂移', icon: 'BellFilled', permission: 'netops.config.view' },
+          { path: '/netops/config/templates', visibilityKey: 'netops.templates', title: '配置模板', icon: 'Tickets', permission: 'netops.config.view' },
+          { path: '/netops/config/search', visibilityKey: 'netops.search', title: '配置搜索', icon: 'Search', permission: 'netops.config.view' },
+          { path: '/netops/config/textfsm', visibilityKey: 'netops.textfsm', title: 'TextFSM 模板', icon: 'Document', permission: 'netops.config.view' },
+          { path: '/netops/compliance', visibilityKey: 'netops.compliance', title: '配置合规', icon: 'CircleCheck', permission: 'netops.config.view' },
+        ],
+      },
+      {
+        moduleKey: 'cmdb.group.platform',
+        title: '平台设置',
+        icon: 'SetUp',
+        children: [
+          { path: '/cmdb/platform-config', visibilityKey: 'cmdb.platform-config', title: '平台配置', icon: 'SetUp', anyPermissions: ['cmdb.sync.view', 'cmdb.model.manage', 'cmdb.ipam.view'] },
+          { path: '/cmdb/thresholds', visibilityKey: 'cmdb.thresholds', title: '容量策略', icon: 'DocumentChecked', permission: 'cmdb.ci.view' },
+        ],
+      },
     ],
   },
   {
@@ -283,11 +347,25 @@ const menuItems = [
     title: '数据中心',
     icon: 'OfficeBuilding',
     children: [
-      { path: '/datacenter/planning', visibilityKey: 'datacenter.planning', title: 'IDC 上架布线', icon: 'OfficeBuilding', permission: 'datacenter.planning.view' },
-      { path: '/datacenter/twin', visibilityKey: 'datacenter.twin', title: '数字孪生', icon: 'Box', permission: 'datacenter.twin.view' },
-      { path: '/datacenter/twin-design', visibilityKey: 'datacenter.twin-design', title: '三维机房设计', icon: 'Edit', permission: 'datacenter.twin.manage' },
-      { path: '/datacenter/rack', visibilityKey: 'datacenter.rack', title: '机柜布设', icon: 'Grid', permission: 'datacenter.rack.view' },
-      { path: '/netops/cmdb/odf', visibilityKey: 'netops.odf', title: 'ODF 光配', icon: 'Cpu', permission: 'netops.cmdb.view' },
+      {
+        moduleKey: 'datacenter.group.room',
+        title: '机房与机柜',
+        icon: 'OfficeBuilding',
+        children: [
+          { path: '/datacenter/planning', visibilityKey: 'datacenter.planning', title: 'IDC 上架布线', icon: 'OfficeBuilding', permission: 'datacenter.planning.view' },
+          { path: '/datacenter/rack', visibilityKey: 'datacenter.rack', title: '机柜布设', icon: 'Grid', permission: 'datacenter.rack.view' },
+          { path: '/netops/cmdb/odf', visibilityKey: 'netops.odf', title: 'ODF 光配', icon: 'Cpu', permission: 'netops.cmdb.view' },
+        ],
+      },
+      {
+        moduleKey: 'datacenter.group.twin',
+        title: '数字孪生',
+        icon: 'Box',
+        children: [
+          { path: '/datacenter/twin', visibilityKey: 'datacenter.twin', title: '数字孪生', icon: 'Box', permission: 'datacenter.twin.view' },
+          { path: '/datacenter/twin-design', visibilityKey: 'datacenter.twin-design', title: '三维机房设计', icon: 'Edit', permission: 'datacenter.twin.manage' },
+        ],
+      },
     ],
   },
   {
@@ -295,13 +373,27 @@ const menuItems = [
     title: 'AIOps',
     icon: 'ChatDotSquare',
     children: [
-      { path: '/aiops/chat', visibilityKey: 'aiops.chat', title: '智能助手', icon: 'Service', permission: 'aiops.chat.view' },
-      { path: '/aiops/knowledge', visibilityKey: 'aiops.knowledge', title: '知识图谱', icon: 'Share', permission: 'aiops.knowledge.view' },
-      { path: '/aiops/config', visibilityKey: 'aiops.config', title: '智能体配置', icon: 'Tools', permission: 'aiops.config.view' },
-      { path: '/aiops/audit', visibilityKey: 'aiops.audit', title: '智能体审计', icon: 'Tickets', permission: 'aiops.audit.view' },
-      { path: '/netops/knowledge-graph', visibilityKey: 'netops.knowledge-graph', title: '网络知识图谱', icon: 'Connection', permission: 'netops.topology.view' },
-      { path: '/netops/knowledge', visibilityKey: 'netops.knowledge', title: '网络知识库', icon: 'Reading', permission: 'netops.knowledge.view' },
-      { path: '/netops/prompts', visibilityKey: 'netops.prompts', title: 'Prompt 中心', icon: 'MagicStick', permission: 'netops.knowledge.view' },
+      {
+        moduleKey: 'aiops.group.assistant',
+        title: '智能与知识',
+        icon: 'ChatDotSquare',
+        children: [
+          { path: '/aiops/chat', visibilityKey: 'aiops.chat', title: '智能助手', icon: 'Service', permission: 'aiops.chat.view' },
+          { path: '/aiops/knowledge', visibilityKey: 'aiops.knowledge', title: '知识图谱', icon: 'Share', permission: 'aiops.knowledge.view' },
+          { path: '/netops/knowledge-graph', visibilityKey: 'netops.knowledge-graph', title: '网络知识图谱', icon: 'Connection', permission: 'netops.topology.view' },
+          { path: '/netops/knowledge', visibilityKey: 'netops.knowledge', title: '网络知识库', icon: 'Reading', permission: 'netops.knowledge.view' },
+          { path: '/netops/prompts', visibilityKey: 'netops.prompts', title: 'Prompt 中心', icon: 'MagicStick', permission: 'netops.knowledge.view' },
+        ],
+      },
+      {
+        moduleKey: 'aiops.group.settings',
+        title: '智能体配置',
+        icon: 'Tools',
+        children: [
+          { path: '/aiops/config', visibilityKey: 'aiops.config', title: '智能体配置', icon: 'Tools', permission: 'aiops.config.view' },
+          { path: '/aiops/audit', visibilityKey: 'aiops.audit', title: '智能体审计', icon: 'Tickets', permission: 'aiops.audit.view' },
+        ],
+      },
     ],
   },
   {
@@ -318,24 +410,52 @@ const menuItems = [
     title: '可观测性',
     icon: 'DataLine',
     children: [
-      { path: '/observability/system-posture', visibilityKey: 'observability.system-posture', title: '系统态势', icon: 'Aim', hidden: !SYSTEM_POSTURE_ENABLED, permission: 'ops.observability.system_posture.view' },
-      { path: '/observability/grafana', visibilityKey: 'observability.boards', title: '仪表盘', icon: 'Histogram', permission: 'ops.grafana.view' },
-      { path: '/observability/metrics', visibilityKey: 'observability.metrics', title: '指标查询', icon: 'DataAnalysis', permission: 'ops.metric.query' },
-      { path: '/observability/rum', visibilityKey: 'observability.rum', title: 'RUM', icon: 'Monitor', permission: 'ops.rum.view' },
-      { path: '/logs/query', visibilityKey: 'observability.logs', title: '日志中心', icon: 'Search', permission: 'ops.log.query' },
-      { path: '/observability/tracing', visibilityKey: 'observability.tracing', title: '链路追踪', icon: 'Connection', permission: 'ops.trace.view' },
+      {
+        moduleKey: 'observability.group.query',
+        title: '可观测查询',
+        icon: 'DataAnalysis',
+        children: [
+          { path: '/observability/system-posture', visibilityKey: 'observability.system-posture', title: '系统态势', icon: 'Aim', hidden: !SYSTEM_POSTURE_ENABLED, permission: 'ops.observability.system_posture.view' },
+          { path: '/observability/grafana', visibilityKey: 'observability.boards', title: '仪表盘', icon: 'Histogram', permission: 'ops.grafana.view' },
+          { path: '/observability/metrics', visibilityKey: 'observability.metrics', title: '指标查询', icon: 'DataAnalysis', permission: 'ops.metric.query' },
+          { path: '/observability/rum', visibilityKey: 'observability.rum', title: 'RUM', icon: 'Monitor', permission: 'ops.rum.view' },
+          { path: '/logs/query', visibilityKey: 'observability.logs', title: '日志中心', icon: 'Search', permission: 'ops.log.query' },
+          { path: '/observability/tracing', visibilityKey: 'observability.tracing', title: '链路追踪', icon: 'Connection', permission: 'ops.trace.view' },
+        ],
+      },
       { path: '/observability/datasources', visibilityKey: 'observability.datasources', title: '数据源', icon: 'DataBoard', anyPermissions: ['ops.metric.datasource.view', 'ops.log.datasource.view', 'ops.trace.datasource.view', 'ops.observability.link.view'] },
+      {
+        moduleKey: 'observability.group.monitor',
+        title: '网络监控',
+        icon: 'Odometer',
+        children: [
+          { path: '/network/noc', visibilityKey: 'observability.network', title: 'NOC 态势', icon: 'Odometer', permission: 'network.monitor.view' },
+          { path: '/netops/monitoring', visibilityKey: 'netops.monitoring', title: '监控总览', icon: 'Odometer', permission: 'netops.monitoring.view' },
+          { path: '/netops/device-health', visibilityKey: 'netops.device-health', title: '设备健康', icon: 'TrendCharts', permission: 'netops.monitoring.view' },
+          { path: '/netops/reports', visibilityKey: 'netops.reports', title: '运行报表', icon: 'DataAnalysis', permission: 'netops.report.view' },
+        ],
+      },
+      {
+        moduleKey: 'observability.group.collect',
+        title: '采集与探测',
+        icon: 'Connection',
+        children: [
+          { path: '/netops/snmp', visibilityKey: 'netops.snmp', title: 'SNMP 采集', icon: 'Connection', permission: 'netops.monitoring.view' },
+          { path: '/netops/collection-plans', visibilityKey: 'netops.collection-plans', title: '设备采集计划', icon: 'Setting', permission: 'netops.monitoring.view' },
+          { path: '/netops/telemetry', visibilityKey: 'netops.telemetry', title: 'Telemetry', icon: 'DataLine', permission: 'netops.monitoring.view' },
+          { path: '/netops/outbound', visibilityKey: 'netops.outbound', title: '出向探测', icon: 'Promotion', permission: 'netops.monitoring.view' },
+        ],
+      },
+      {
+        moduleKey: 'observability.group.link',
+        title: '容量与链路',
+        icon: 'TrendCharts',
+        children: [
+          { path: '/netops/wan', visibilityKey: 'netops.wan', title: 'WAN 链路', icon: 'Connection', permission: 'netops.wan.view' },
+          { path: '/netops/capacity', visibilityKey: 'netops.capacity', title: '容量规划', icon: 'TrendCharts', permission: 'netops.capacity.view' },
+        ],
+      },
       { path: '/alerts', visibilityKey: 'observability.alerts', title: '告警中心', icon: 'Bell', anyPermissions: ['ops.alert.view', 'ops.alert.config.view', 'network.alert.view', 'netops.alert.view', 'netops.incident.view'] },
-      { path: '/network/noc', visibilityKey: 'observability.network', title: '网络监控', icon: 'Odometer', permission: 'network.monitor.view' },
-      { path: '/netops/monitoring', visibilityKey: 'netops.monitoring', title: '监控总览', icon: 'Odometer', permission: 'netops.monitoring.view' },
-      { path: '/netops/device-health', visibilityKey: 'netops.device-health', title: '设备健康', icon: 'TrendCharts', permission: 'netops.monitoring.view' },
-      { path: '/netops/snmp', visibilityKey: 'netops.snmp', title: 'SNMP 采集', icon: 'Connection', permission: 'netops.monitoring.view' },
-      { path: '/netops/collection-plans', visibilityKey: 'netops.collection-plans', title: '设备采集计划', icon: 'Setting', permission: 'netops.monitoring.view' },
-      { path: '/netops/telemetry', visibilityKey: 'netops.telemetry', title: 'Telemetry', icon: 'DataLine', permission: 'netops.monitoring.view' },
-      { path: '/netops/outbound', visibilityKey: 'netops.outbound', title: '出向探测', icon: 'Promotion', permission: 'netops.monitoring.view' },
-      { path: '/netops/capacity', visibilityKey: 'netops.capacity', title: '容量规划', icon: 'TrendCharts', permission: 'netops.capacity.view' },
-      { path: '/netops/wan', visibilityKey: 'netops.wan', title: 'WAN 链路', icon: 'Connection', permission: 'netops.wan.view' },
-      { path: '/netops/reports', visibilityKey: 'netops.reports', title: '运行报表', icon: 'DataAnalysis', permission: 'netops.report.view' },
     ],
   },
   {
@@ -353,14 +473,28 @@ const menuItems = [
     title: '任务中心',
     icon: 'Operation',
     children: [
-      { path: '/tasks/workbench', visibilityKey: 'tasks.workbench', title: '任务工作台', icon: 'Operation', anyPermissions: ['ops.task.execute', 'ops.host.execute'] },
-      { path: '/tasks/schedules', title: '计划任务', icon: 'Timer', hidden: !TASK_SCHEDULES_VISIBLE, anyPermissions: ['ops.host.schedule.view', 'ops.host.schedule.manage', 'ops.host.schedule.execute'] },
-      { path: '/tasks/resources', visibilityKey: 'tasks.resources', title: '资源底座', icon: 'Monitor', anyPermissions: ['ops.task.resource.view', 'ops.task.resource.manage'] },
-      { path: '/netops/jobs', visibilityKey: 'netops.jobs', title: '作业中心', icon: 'SetUp', permission: 'netops.job.view' },
-      { path: '/netops/inspection', visibilityKey: 'netops.inspection', title: '巡检中心', icon: 'DocumentChecked', permission: 'netops.inspection.view' },
-      { path: '/netops/scripts', visibilityKey: 'netops.scripts', title: '脚本库', icon: 'Document', permission: 'netops.script.view' },
-      { path: '/netops/playbooks', visibilityKey: 'netops.playbooks', title: 'Playbook 版本', icon: 'Tickets', permission: 'netops.playbook.view' },
-      { path: '/netops/schedules', visibilityKey: 'netops.schedules', title: '定时作业', icon: 'AlarmClock', permission: 'netops.job.view' },
+      {
+        moduleKey: 'tasks.group.execution',
+        title: '任务执行',
+        icon: 'Operation',
+        children: [
+          { path: '/tasks/workbench', visibilityKey: 'tasks.workbench', title: '任务工作台', icon: 'Operation', anyPermissions: ['ops.task.execute', 'ops.host.execute'] },
+          { path: '/tasks/schedules', title: '计划任务', icon: 'Timer', hidden: !TASK_SCHEDULES_VISIBLE, anyPermissions: ['ops.host.schedule.view', 'ops.host.schedule.manage', 'ops.host.schedule.execute'] },
+          { path: '/tasks/resources', visibilityKey: 'tasks.resources', title: '资源底座', icon: 'Monitor', anyPermissions: ['ops.task.resource.view', 'ops.task.resource.manage'] },
+        ],
+      },
+      {
+        moduleKey: 'tasks.group.netops',
+        title: '网络作业',
+        icon: 'SetUp',
+        children: [
+          { path: '/netops/jobs', visibilityKey: 'netops.jobs', title: '作业中心', icon: 'SetUp', permission: 'netops.job.view' },
+          { path: '/netops/inspection', visibilityKey: 'netops.inspection', title: '巡检中心', icon: 'DocumentChecked', permission: 'netops.inspection.view' },
+          { path: '/netops/schedules', visibilityKey: 'netops.schedules', title: '定时作业', icon: 'AlarmClock', permission: 'netops.job.view' },
+          { path: '/netops/scripts', visibilityKey: 'netops.scripts', title: '脚本库', icon: 'Document', permission: 'netops.script.view' },
+          { path: '/netops/playbooks', visibilityKey: 'netops.playbooks', title: 'Playbook 版本', icon: 'Tickets', permission: 'netops.playbook.view' },
+        ],
+      },
     ],
   },
   {
@@ -368,15 +502,29 @@ const menuItems = [
     title: '工单系统',
     icon: 'Tickets',
     children: [
-      { path: '/workorders/releases', visibilityKey: 'workorders.releases', title: '应用发布', icon: 'Promotion', anyPermissions: ['ops.deployment.view', 'ops.deployment.manage', 'ops.deployment.approve'] },
-      { path: '/workorders/sql', visibilityKey: 'workorders.sql', title: 'SQL 审计', icon: 'DataAnalysis', anyPermissions: ['sqlaudit.datasource.view', 'sqlaudit.order.view', 'sqlaudit.order.submit', 'sqlaudit.order.review', 'sqlaudit.order.execute', 'sqlaudit.query.view', 'sqlaudit.query.execute'] },
-      { path: '/workorders/transactions', visibilityKey: 'workorders.transactions', title: '事务工单', icon: 'Tickets', anyPermissions: ['ops.ticket.view', 'ops.ticket.manage', 'ops.ticket.approve'] },
-      { path: '/workorders/approval-flows', visibilityKey: 'workorders.approval-flows', title: '审批流', icon: 'Checked', anyPermissions: ['ops.deployment.view', 'ops.deployment.manage', 'ops.deployment.approve'] },
-      { path: '/netops/tickets', visibilityKey: 'netops.tickets', title: '网络工单', icon: 'Tickets', permission: 'netops.ticket.view' },
-      { path: '/netops/service-catalog', visibilityKey: 'netops.service', title: '服务目录', icon: 'Files', permission: 'netops.service.view' },
-      { path: '/netops/sla', visibilityKey: 'netops.sla', title: 'SLA 配置', icon: 'Timer', permission: 'netops.sla.view' },
-      { path: '/netops/change-orders', visibilityKey: 'netops.changeorders', title: '变更工单', icon: 'DocumentChecked', permission: 'netops.change.view' },
-      { path: '/netops/notifications', visibilityKey: 'netops.notifications', title: '站内消息', icon: 'Bell', permission: 'netops.view' },
+      {
+        moduleKey: 'workorders.group.release',
+        title: '发布与审批',
+        icon: 'Promotion',
+        children: [
+          { path: '/workorders/releases', visibilityKey: 'workorders.releases', title: '应用发布', icon: 'Promotion', anyPermissions: ['ops.deployment.view', 'ops.deployment.manage', 'ops.deployment.approve'] },
+          { path: '/workorders/approval-flows', visibilityKey: 'workorders.approval-flows', title: '审批流', icon: 'Checked', anyPermissions: ['ops.deployment.view', 'ops.deployment.manage', 'ops.deployment.approve'] },
+          { path: '/workorders/transactions', visibilityKey: 'workorders.transactions', title: '事务工单', icon: 'Tickets', anyPermissions: ['ops.ticket.view', 'ops.ticket.manage', 'ops.ticket.approve'] },
+          { path: '/workorders/sql', visibilityKey: 'workorders.sql', title: 'SQL 审计', icon: 'DataAnalysis', anyPermissions: ['sqlaudit.datasource.view', 'sqlaudit.order.view', 'sqlaudit.order.submit', 'sqlaudit.order.review', 'sqlaudit.order.execute', 'sqlaudit.query.view', 'sqlaudit.query.execute'] },
+        ],
+      },
+      {
+        moduleKey: 'workorders.group.network',
+        title: '网络服务',
+        icon: 'Service',
+        children: [
+          { path: '/netops/tickets', visibilityKey: 'netops.tickets', title: '网络工单', icon: 'Tickets', permission: 'netops.ticket.view' },
+          { path: '/netops/change-orders', visibilityKey: 'netops.changeorders', title: '变更工单', icon: 'DocumentChecked', permission: 'netops.change.view' },
+          { path: '/netops/service-catalog', visibilityKey: 'netops.service', title: '服务目录', icon: 'Files', permission: 'netops.service.view' },
+          { path: '/netops/sla', visibilityKey: 'netops.sla', title: 'SLA 配置', icon: 'Timer', permission: 'netops.sla.view' },
+          { path: '/netops/notifications', visibilityKey: 'netops.notifications', title: '站内消息', icon: 'Bell', permission: 'netops.view' },
+        ],
+      },
     ],
   },
   {
@@ -384,13 +532,27 @@ const menuItems = [
     title: '安全中心',
     icon: 'Lock',
     children: [
-      { path: '/cloud-security/waf', visibilityKey: 'cloudsecurity.waf', title: 'WAF 防火墙', icon: 'Lock', permission: 'cloudsecurity.waf.view' },
-      { path: '/security-center/internal-platform', visibilityKey: 'cloudsecurity.internal-platform', title: '内部平台安全', icon: 'DocumentChecked', permission: 'cloudsecurity.internal_platform.view' },
-      { path: '/security-center/webshell', visibilityKey: 'cloudsecurity.webshell', title: 'WebShell 防护', icon: 'Monitor', permission: 'ops.webshell.rule.view' },
-      { path: '/netops/credentials', visibilityKey: 'netops.credentials', title: '网络凭据', icon: 'Key', permission: 'netops.credential.view' },
-      { path: '/netops/pam', visibilityKey: 'netops.pam', title: '会话审计', icon: 'Lock', permission: 'netops.pam.view' },
-      { path: '/netops/audit', visibilityKey: 'netops.audit', title: '网络审计', icon: 'Document', permission: 'netops.audit.view' },
-      { path: '/netops/security', visibilityKey: 'netops.security', title: '账号安全', icon: 'Key', permission: 'netops.view' },
+      {
+        moduleKey: 'cloudsecurity.group.platform',
+        title: '平台安全',
+        icon: 'Lock',
+        children: [
+          { path: '/cloud-security/waf', visibilityKey: 'cloudsecurity.waf', title: 'WAF 防火墙', icon: 'Lock', permission: 'cloudsecurity.waf.view' },
+          { path: '/security-center/internal-platform', visibilityKey: 'cloudsecurity.internal-platform', title: '内部平台安全', icon: 'DocumentChecked', permission: 'cloudsecurity.internal_platform.view' },
+          { path: '/security-center/webshell', visibilityKey: 'cloudsecurity.webshell', title: 'WebShell 防护', icon: 'Monitor', permission: 'ops.webshell.rule.view' },
+        ],
+      },
+      {
+        moduleKey: 'cloudsecurity.group.network',
+        title: '网络访问安全',
+        icon: 'Key',
+        children: [
+          { path: '/netops/credentials', visibilityKey: 'netops.credentials', title: '网络凭据', icon: 'Key', permission: 'netops.credential.view' },
+          { path: '/netops/pam', visibilityKey: 'netops.pam', title: '会话审计', icon: 'Lock', permission: 'netops.pam.view' },
+          { path: '/netops/audit', visibilityKey: 'netops.audit', title: '网络审计', icon: 'Document', permission: 'netops.audit.view' },
+          { path: '/netops/security', visibilityKey: 'netops.security', title: '账号安全', icon: 'Key', permission: 'netops.view' },
+        ],
+      },
     ],
   },
   {
@@ -398,14 +560,28 @@ const menuItems = [
     title: '系统管理',
     icon: 'User',
     children: [
-      { path: '/users', visibilityKey: 'system.users', title: '用户管理', icon: 'User', anyPermissions: ['rbac.user.view', 'rbac.role.view', 'rbac.group.view', 'rbac.permission.view'] },
-      { path: '/users/audit', visibilityKey: 'system.audit', title: '操作审计', icon: 'DocumentChecked', permission: 'rbac.audit.view' },
-      { path: '/users/modules', visibilityKey: 'system.modules', title: '系统设置', icon: 'Menu', permission: 'rbac.module.manage' },
-      { path: '/netops/overview', visibilityKey: 'netops.overview', title: '网络运维概览', icon: 'Promotion', permission: 'netops.view' },
-      { path: '/netops/access-scopes', visibilityKey: 'netops.access-scopes', title: '资源范围', icon: 'Lock', permission: 'netops.admin' },
-      { path: '/netops/platforms', visibilityKey: 'netops.platforms', title: '平台注册', icon: 'Cpu', permission: 'netops.platform.view' },
-      { path: '/netops/librenms', visibilityKey: 'netops.librenms', title: 'LibreNMS 兼容', icon: 'Connection', permission: 'netops.platform.view' },
-      { path: '/netops/storage', visibilityKey: 'netops.storage', title: '对象存储', icon: 'Coin', permission: 'netops.storage.view' },
+      {
+        moduleKey: 'system.group.users',
+        title: '用户与权限',
+        icon: 'User',
+        children: [
+          { path: '/users', visibilityKey: 'system.users', title: '用户管理', icon: 'User', anyPermissions: ['rbac.user.view', 'rbac.role.view', 'rbac.group.view', 'rbac.permission.view'] },
+          { path: '/users/audit', visibilityKey: 'system.audit', title: '操作审计', icon: 'DocumentChecked', permission: 'rbac.audit.view' },
+        ],
+      },
+      {
+        moduleKey: 'system.group.platform',
+        title: '平台配置',
+        icon: 'SetUp',
+        children: [
+          { path: '/users/modules', visibilityKey: 'system.modules', title: '系统设置', icon: 'Menu', permission: 'rbac.module.manage' },
+          { path: '/netops/overview', visibilityKey: 'netops.overview', title: '网络运维概览', icon: 'Promotion', permission: 'netops.view' },
+          { path: '/netops/access-scopes', visibilityKey: 'netops.access-scopes', title: '资源范围', icon: 'Lock', permission: 'netops.admin' },
+          { path: '/netops/platforms', visibilityKey: 'netops.platforms', title: '平台注册', icon: 'Cpu', permission: 'netops.platform.view' },
+          { path: '/netops/librenms', visibilityKey: 'netops.librenms', title: 'LibreNMS 兼容', icon: 'Connection', permission: 'netops.platform.view' },
+          { path: '/netops/storage', visibilityKey: 'netops.storage', title: '对象存储', icon: 'Coin', permission: 'netops.storage.view' },
+        ],
+      },
     ],
   },
 ]
@@ -464,9 +640,12 @@ function visibleChildren(items = []) {
   return items
     .filter(child => !child.hidden && isModuleVisible(child))
     .map((child) => {
-      if (!child.children) return child
+      const badge = child.path === '/netops/notifications' && netopsUnread.value > 0
+        ? { badge: netopsUnread.value > 99 ? '99+' : String(netopsUnread.value) }
+        : {}
+      if (!child.children) return { ...child, ...badge }
       const children = visibleChildren(child.children)
-      return { ...child, children }
+      return { ...child, ...badge, children }
     })
     .filter((child) => child.children ? child.children.length > 0 : canAccess(child))
     .sort(compareMenuOrder)

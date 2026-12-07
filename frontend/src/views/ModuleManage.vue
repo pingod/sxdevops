@@ -46,7 +46,7 @@
       <div class="section-toolbar">
         <div class="toolbar-head">
           <span class="toolbar-title">菜单配置</span>
-          <span class="toolbar-desc">上移、下移调整同级菜单顺序，保存后生效；一级菜单连同子菜单一起移动。</span>
+          <span class="toolbar-desc">拖动行可调整同级菜单顺序，保存后生效；上级菜单连同下级菜单一起移动。</span>
         </div>
         <div class="workbench-card-actions">
           <el-button :disabled="loading || saving" @click="resetMenuOrder">恢复默认顺序</el-button>
@@ -70,7 +70,17 @@
       >
         <el-table-column label="菜单模块" min-width="220">
           <template #default="{ row }">
-            <div class="module-name-cell" :class="{ 'module-name-cell--child': row.level === 2 }">
+            <div
+              class="module-name-cell"
+              :class="[`module-name-cell--level-${row.level}`, { 'is-dragging': dragCode === row.code, 'is-drag-over': dragOverCode === row.code }]"
+              :draggable="row.config_type !== 'floating_entry'"
+              @dragstart="startDrag(row, $event)"
+              @dragover="dragOver(row, $event)"
+              @dragleave="dragLeave(row)"
+              @drop="dropOn(row, $event)"
+              @dragend="endDrag"
+            >
+              <el-icon class="module-drag-handle"><Rank /></el-icon>
               <span class="module-name">{{ row.title }}{{ row.incomplete ? '（待完善）' : '' }}</span>
               <span class="module-code">{{ row.code }}</span>
             </div>
@@ -93,15 +103,6 @@
               inactive-text="隐藏"
               :disabled="row.required"
             />
-          </template>
-        </el-table-column>
-        <el-table-column label="菜单顺序" width="140" align="center">
-          <template #default="{ row }">
-            <span v-if="row.config_type === 'floating_entry'" class="default-page-empty">-</span>
-            <div v-else class="module-order-actions">
-              <el-button text size="small" :icon="ArrowUp" :disabled="saving || !canMoveModule(row, -1)" :aria-label="`上移${row.title}`" @click="moveModule(row, -1)" />
-              <el-button text size="small" :icon="ArrowDown" :disabled="saving || !canMoveModule(row, 1)" :aria-label="`下移${row.title}`" @click="moveModule(row, 1)" />
-            </div>
           </template>
         </el-table-column>
         <el-table-column label="登录默认页" width="140" align="center">
@@ -142,7 +143,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { ArrowDown, ArrowUp, Check, Menu, RefreshRight, Upload } from '@element-plus/icons-vue'
+import { Check, Menu, Rank, RefreshRight, Upload } from '@element-plus/icons-vue'
 import { getModuleSettings, updateModuleSettings } from '@/api/modules/rbac'
 import { useAuthStore } from '@/stores/auth'
 import { DEFAULT_SITE_NAME, defaultSiteIcon, useSiteStore } from '@/stores/site'
@@ -251,29 +252,65 @@ function normalizeModules(list = []) {
 
 function orderModules(list) {
   const sorted = list.slice().sort((first, second) => first.sort_order - second.sort_order || first.default_sort_order - second.default_sort_order)
-  return sorted.filter(item => !item.parent_code).flatMap(parent => [parent, ...sorted.filter(item => item.parent_code === parent.code)])
+  const children = new Map()
+  sorted.forEach((item) => {
+    const parent = item.parent_code || ''
+    if (!children.has(parent)) children.set(parent, [])
+    children.get(parent).push(item)
+  })
+  const flatten = (parent = '') => (children.get(parent) || []).flatMap(item => [item, ...flatten(item.code)])
+  return flatten()
 }
+
+const dragCode = ref('')
+const dragOverCode = ref('')
 
 function moduleSiblings(row) {
   return modules.value.filter(item => (item.parent_code || '') === (row.parent_code || '') && item.config_type !== 'floating_entry')
 }
 
-function canMoveModule(row, direction) {
-  const siblings = moduleSiblings(row)
-  const nextIndex = siblings.findIndex(item => item.code === row.code) + direction
-  return nextIndex >= 0 && nextIndex < siblings.length
+function startDrag(row, event) {
+  if (row.config_type === 'floating_entry') return
+  dragCode.value = row.code
+  event.dataTransfer.effectAllowed = 'move'
+  event.dataTransfer.setData('text/plain', row.code)
 }
 
-function moveModule(row, direction) {
-  if (!canMoveModule(row, direction)) return
+function dragOver(row, event) {
+  const source = modules.value.find(item => item.code === dragCode.value)
+  if (!source || row.config_type === 'floating_entry' || (source.parent_code || '') !== (row.parent_code || '')) return
+  event.preventDefault()
+  dragOverCode.value = row.code
+}
+
+function dragLeave(row) {
+  if (dragOverCode.value === row.code) dragOverCode.value = ''
+}
+
+function dropOn(row, event) {
+  event.preventDefault()
+  const source = modules.value.find(item => item.code === dragCode.value)
+  if (!source || source.code === row.code || (source.parent_code || '') !== (row.parent_code || '')) {
+    endDrag()
+    return
+  }
   const siblings = moduleSiblings(row)
-  const index = siblings.findIndex(item => item.code === row.code)
-  const targetIndex = index + direction
-  const target = siblings[targetIndex]
-  siblings[targetIndex] = siblings[index]
-  siblings[index] = target
+  const fromIndex = siblings.findIndex(item => item.code === source.code)
+  const toIndex = siblings.findIndex(item => item.code === row.code)
+  if (fromIndex < 0 || toIndex < 0) {
+    endDrag()
+    return
+  }
+  siblings.splice(fromIndex, 1)
+  siblings.splice(toIndex, 0, source)
   siblings.forEach((item, position) => { item.sort_order = (position + 1) * 10 })
   modules.value = orderModules(modules.value)
+  endDrag()
+}
+
+function endDrag() {
+  dragCode.value = ''
+  dragOverCode.value = ''
 }
 
 function resetMenuOrder() {
@@ -321,9 +358,13 @@ function formatTime(value) {
 
 function canSetDefault(row) {
   if (!row?.path || row.enabled === false) return false
-  if (!row.parent_code) return true
-  const parent = modules.value.find(item => item.code === row.parent_code)
-  return parent?.enabled !== false
+  let parentCode = row.parent_code
+  while (parentCode) {
+    const parent = modules.value.find(item => item.code === parentCode)
+    if (!parent || parent.enabled === false) return false
+    parentCode = parent.parent_code
+  }
+  return true
 }
 
 function handleSetDefault(row) {
@@ -336,7 +377,7 @@ function handleSetDefault(row) {
 function getConfigTypeLabel(row) {
   if (row.required) return '固定显示'
   if (row.config_type === 'floating_entry') return '悬浮入口'
-  return row.level === 1 ? '一级菜单' : '二级菜单'
+  return row.level === 1 ? '一级菜单' : row.level === 2 ? '二级菜单' : '三级菜单'
 }
 
 function getConfigTypeTag(row) {
@@ -345,7 +386,8 @@ function getConfigTypeTag(row) {
 }
 
 function getModuleRowClass({ row }) {
-  return row.level === 1 ? 'module-table__row--parent' : 'module-table__row--child'
+  if (row.level === 1) return 'module-table__row--parent'
+  return row.level === 2 ? 'module-table__row--group' : 'module-table__row--child'
 }
 
 onMounted(fetchSettings)
@@ -496,9 +538,27 @@ onBeforeUnmount(clearSelectedIcon)
   min-width: 0;
 }
 
-.module-name-cell--child {
+.module-name-cell--level-2 {
   padding-left: 30px;
-  position: relative;
+}
+
+.module-name-cell--level-3 {
+  padding-left: 54px;
+}
+
+.module-drag-handle {
+  color: #cbd5e1;
+  cursor: grab;
+  flex: none;
+}
+
+.module-name-cell.is-dragging {
+  opacity: 0.45;
+}
+
+.module-name-cell.is-drag-over {
+  box-shadow: inset 0 2px 0 #245bdb;
+  border-radius: 4px;
 }
 
 :deep(.module-table .module-table__row--parent > td.el-table__cell) {
@@ -516,21 +576,40 @@ onBeforeUnmount(clearSelectedIcon)
   color: #7193d9;
 }
 
+:deep(.module-table .module-table__row--group > td.el-table__cell) {
+  background: #f8fafc;
+}
+
+:deep(.module-table .module-table__row--group .module-name) {
+  color: #334155;
+}
+
 :deep(.module-table .module-table__row--child > td.el-table__cell) {
   background: #fff;
 }
 
+:deep(.module-table .module-table__row--group .el-table__cell:first-child),
 :deep(.module-table .module-table__row--child .el-table__cell:first-child) {
   position: relative;
 }
 
-:deep(.module-table .module-table__row--child .el-table__cell:first-child::before) {
+:deep(.module-table .module-table__row--group .el-table__cell:first-child::before) {
   position: absolute;
   left: 20px;
   top: 50%;
   width: 16px;
   height: 1px;
   background: #cbd5e1;
+  content: '';
+}
+
+:deep(.module-table .module-table__row--child .el-table__cell:first-child::before) {
+  position: absolute;
+  left: 36px;
+  top: 50%;
+  width: 12px;
+  height: 1px;
+  background: #dbe2ea;
   content: '';
 }
 
@@ -550,16 +629,6 @@ onBeforeUnmount(clearSelectedIcon)
 
 .default-page-button {
   min-width: 78px;
-}
-
-.module-order-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.module-order-actions .el-button + .el-button {
-  margin-left: 0;
 }
 
 .default-page-button.is-current.is-disabled {

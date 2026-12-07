@@ -348,12 +348,18 @@ def system_module_settings_view(request):
 
     if default_code is not None:
         default_setting = setting_map.get(default_code)
-        default_meta = catalog_map.get(default_code, {})
-        parent_setting = setting_map.get(default_meta.get('parent_code'))
+        parent_code = catalog_map.get(default_code, {}).get('parent_code')
+        ancestor_disabled = False
+        while parent_code:
+            parent_setting = setting_map.get(parent_code)
+            if parent_setting is not None and not parent_setting.enabled:
+                ancestor_disabled = True
+                break
+            parent_code = catalog_map.get(parent_code, {}).get('parent_code')
         if default_code != DEFAULT_SYSTEM_MODULE_CODE and (
             default_setting is None
             or not default_setting.enabled
-            or (parent_setting is not None and not parent_setting.enabled)
+            or ancestor_disabled
         ):
             default_code = DEFAULT_SYSTEM_MODULE_CODE
 
