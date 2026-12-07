@@ -394,3 +394,11 @@ class EngineExceptionTranslationTests(SimpleTestCase):
             translate_engine_exception(KeyError('missing')),
             ValidationError,
         )
+
+
+class NetopsMigrationGraphTests(SimpleTestCase):
+    def test_core_migrations_have_single_leaf(self):
+        from django.db.migrations.loader import MigrationLoader
+
+        graph = MigrationLoader(None, ignore_no_migrations=True).graph
+        self.assertEqual(len(graph.leaf_nodes('netops_core')), 1)

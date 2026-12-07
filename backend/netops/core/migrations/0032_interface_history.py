@@ -44,6 +44,6 @@ DROP TABLE IF EXISTS interface_status_history;
 
 
 class Migration(migrations.Migration):
-    dependencies = [('netops_core', '0020_netops_user_notifications')]
+    dependencies = [('netops_core', '0031_ai_memory_tables')]
 
     operations = [migrations.RunSQL(FORWARD_SQL, REVERSE_SQL)]
