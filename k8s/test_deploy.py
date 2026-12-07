@@ -35,7 +35,7 @@ def template(database='postgresql'):
     resources += [resource('PersistentVolumeClaim', name, spec={'resources': {'requests': {'storage': '10Gi'}}})
                   for name in (f'{database_name}-data', 'redis-data')]
     for name in (database_name, 'redis', *deploy.APPLICATIONS):
-        image = 'registry.example.com/sxdevops/sxdevops:v2.1.4' if name in deploy.APPLICATIONS else f'{name}:test'
+        image = 'registry.example.com/sxdevops/sxdevops:v2.1.5' if name in deploy.APPLICATIONS else f'{name}:test'
         pod = {'containers': [{'name': name, 'image': image}]}
         if name in ('cmdb-sync-scheduler', 'aiops-chat-worker'):
             pod['initContainers'] = [{'name': 'wait-for-dependencies', 'image': 'busybox:1.36.1'},
