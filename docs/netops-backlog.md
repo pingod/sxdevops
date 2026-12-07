@@ -45,7 +45,7 @@
 
 ## .guac 录像画面回放（pam/sessions/{id}/recording-stream）
 
-- [x] **.guac 录像画面回放** — 已完成（提交 8a66639）：新增 `GET /api/netops/pam/sessions/{id}/recording-stream/`（`netops.pam.view`），与录像下载同权限并以 `inline`、`no-store` 返回录像字节，单独审计 `pam.session.recording.stream`；回放弹窗在 guacamole 格式下用仓库内置 Guacamole 客户端把录像 Blob 在浏览器本地渲染为画面，支持播放/暂停、拖动进度与重播，加载失败回退到脱敏时间线并提示。3 个新用例、`netops.pam.tests` 93 个用例、`manage.py check`、`npm run build` 通过；本地无真实 .guac 录像，未做浏览器画面抽查。
+- [x] **.guac 录像画面回放** — 已完成（提交 8a66639）：新增 `GET /api/netops/pam/sessions/{id}/recording-stream/`（`netops.pam.view`），与录像下载同权限并以 `inline`、`no-store` 返回录像字节，单独审计 `pam.session.recording.stream`；回放弹窗在 guacamole 格式下用仓库内置 Guacamole 客户端把录像 Blob 在浏览器本地渲染为画面，支持播放/暂停、拖动进度与重播，加载失败回退到脱敏时间线并提示。3 个新用例、`netops.pam.tests` 93 个用例、`manage.py check`、`npm run build` 通过；回放进度随播放刷新，加载中关闭弹窗会中止解析（修复提交 75dd0b2）；本地无真实 .guac 录像，未做浏览器画面抽查。
   范围：`.guac` 录像此前只展示协议时间线，不渲染桌面画面。补齐：服务端提供与下载同权限、可审计的内联字节接口；前端用仓库已内置的 Guacamole 客户端解析录像并在本地渲染，不连接目标主机。
   验收：回放不连接目标主机、不新增凭据字段；接口带 `Cache-Control: no-store` 与 `X-Content-Type-Options: nosniff`；录像不存在 404、未完成 400；读取失败时页面提示并回退时间线。
   备注：录像原文复用与下载相同的权限与审计通道，不新增匿名或旁路入口。
