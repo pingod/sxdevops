@@ -86,6 +86,33 @@ EXTRA_MODULE_COPIES = [
     # FastAPI 模块里；原样 vendored 后由 DRF 视图与 worker 直接调用。
     ('api/configs.py', 'config_backup_runner.py'),
 ]
+# 上游增量 schema 迁移随引擎 vendored，由 Django 迁移 0033 按顺序执行。
+# 完整基线仍由 backend/netops/schema/nexora_schema.sql 承载。
+MIGRATION_FILES = [
+    'm0348_user_ai_copilot_grant',
+    'm0349_ai_message_scope_fingerprint',
+    'm0350_ai_provider_proxy_auth',
+    'm0351_spatial_locations_foundation',
+    'm0352_spatial_plans_and_layouts',
+    'm0353_fiber_resources_and_tracing',
+    'm0354_spatial_layout_facility_types',
+    'm0355_spatial_layout_fiber_tray',
+    'm0356_snmp_collection_timeout',
+    'm0357_stack_member_rack_placements',
+    'm0358_pam_access_endpoints',
+    'm0359_outbound_probe_packet_counts',
+    'm0360_wan_endpoint_role_context',
+    'm0361_wan_endpoint_measurement_samples',
+    'm0362_wan_probe_executor_context',
+    'm0363_wan_logical_services',
+    'm0364_wan_service_schema_repair',
+    'm0365_recover_renamed_default_site',
+    'm0366_outbound_probe_unknown_measurements',
+    'm0367_wan_probe_queue',
+    'm0368_wan_nqa_results',
+    'm0369_wan_nqa_h3c_adapter',
+    'm0370_wan_circuit_archived_at',
+]
 # (相对 backend/netops/engine 的路径, 原文, 替换)；锚点缺失时直接失败。
 TEXT_PATCHES = [
     (
@@ -271,6 +298,8 @@ def main() -> int:
         '--source', default=os.environ.get('NETOPS_SOURCE_DIR', str(REPO_ROOT.parent / 'Release-netops')),
     )
     parser.add_argument('--keep', action='store_true', help='保留目标目录，仅覆盖文件')
+    parser.add_argument('--commit', default='', help='源码压缩包没有 .git 时指定上游 commit')
+    parser.add_argument('--describe', default='', help='源码压缩包没有 .git 时指定上游版本标识')
     args = parser.parse_args()
 
     source = Path(args.source).expanduser().resolve()
@@ -292,6 +321,25 @@ def main() -> int:
         if not src.is_file():
             raise SystemExit(f'缺少引擎模块: {src}')
         shutil.copy2(src, DEST / dst_name)
+
+    migration_dst = DEST / 'database' / 'migrations'
+    migration_dst.mkdir(parents=True, exist_ok=True)
+    (migration_dst / '__init__.py').touch()
+    for name in MIGRATION_FILES:
+        src = source / 'backend' / 'database' / 'migrations' / f'{name}.py'
+        if not src.is_file():
+            raise SystemExit(f'缺少上游 schema 迁移: {src}')
+        shutil.copy2(src, migration_dst / f'{name}.py')
+    print(f'  copied schema migrations: {len(MIGRATION_FILES)}')
+
+    # LibreNMS 规则/MIB 运行时数据随引擎一起 vendored（路径为 engine/vendor/librenms）。
+    vendor_src = source / 'backend' / 'vendor'
+    if vendor_src.is_dir():
+        shutil.copytree(
+            vendor_src, DEST / 'vendor', dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns('__pycache__', '*.pyc'),
+        )
+        print(f'  copied vendor assets: {vendor_src}')
 
     if not (DEST / 'ai' / 'api').exists():
         # ai/api 是 FastAPI 路由层，不随引擎进入吸收部署；保留空包避免相对导入报错。
@@ -318,6 +366,17 @@ def main() -> int:
     patch_pg_version(DEST / 'database' / 'schema.py')
     apply_text_patches()
 
+    local_patch = REPO_ROOT / 'integrations' / 'nexora' / 'local-engine.patch'
+    if local_patch.is_file():
+        applied = subprocess.run(
+            ['patch', '-p1', '--batch', '--forward', '-d', str(DEST)],
+            input=local_patch.read_text(encoding='utf-8'),
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+        if applied.returncode != 0:
+            raise SystemExit(f'本地引擎补丁应用失败: {applied.stdout[-2000:]}')
+        print(f'  applied local engine patch: {local_patch.relative_to(REPO_ROOT)}')
+
     for rel_src, rel_dst in ASSET_COPIES:
         src = source / rel_src
         dst = REPO_ROOT / rel_dst
@@ -334,7 +393,8 @@ def main() -> int:
         commit = run(['git', '-C', str(source), 'rev-parse', 'HEAD'])
         describe = run(['git', '-C', str(source), 'describe', '--tags', '--always'])
     except (subprocess.CalledProcessError, FileNotFoundError):
-        commit, describe = 'unknown', 'unknown'
+        commit = args.commit or os.environ.get('NETOPS_SOURCE_COMMIT', 'unknown')
+        describe = args.describe or os.environ.get('NETOPS_SOURCE_DESCRIBE', commit[:8])
 
     MANIFEST.parent.mkdir(parents=True, exist_ok=True)
     MANIFEST.write_text(json.dumps({
@@ -357,6 +417,8 @@ def main() -> int:
             'database/schema.py: NETOPS_SCHEMA_MANAGED 时跳过 init_db',
             'services/ip_locator_service.py: 移除 import 期 init_db 调用',
             'services/storage_service.py: 本地 Provider 允许空凭据',
+            'database/migrations/m0348-m0370: 随引擎 vendored，由 Django 迁移 0033 执行',
+            'integrations/nexora/local-engine.patch: sxdevops 本地引擎补丁',
         ],
     }, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 

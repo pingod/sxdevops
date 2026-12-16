@@ -508,6 +508,9 @@ class RackCreate(BaseModel):
     mount_policy: Optional[str] = None
 
     site_id: Optional[str] = None
+    location_id: Optional[str] = None
+    mount_form: Optional[str] = None
+    ip_rating: Optional[str] = ''
     rack_code: Optional[str] = ''
     rack_name: Optional[str] = ''
     room_name: Optional[str] = ''
@@ -578,6 +581,9 @@ class RackUpdate(BaseModel):
     mount_policy: Optional[str] = None
 
     site_id: Optional[str] = None
+    location_id: Optional[str] = None
+    mount_form: Optional[str] = None
+    ip_rating: Optional[str] = None
     rack_code: Optional[str] = None
     rack_name: Optional[str] = None
     room_name: Optional[str] = None
@@ -797,6 +803,7 @@ class RackDeviceCreate(BaseModel):
     status: str = 'active'
     serial_number: str = ''
     asset_id: str = ''
+    stack_member_id: Optional[str] = None
 
     @field_validator('name')
     @classmethod
@@ -882,6 +889,7 @@ class RackPlacementValidate(BaseModel):
     location_note: str = ''
     model_key: str = ''
     asset_id: str = ''
+    stack_member_id: Optional[str] = None
     exclude_placement_id: str = ''
 
     @field_validator('device_type_id')
@@ -958,6 +966,7 @@ class RackDeviceUpdate(BaseModel):
     status: Optional[str] = None
     serial_number: Optional[str] = None
     asset_id: Optional[str] = None
+    stack_member_id: Optional[str] = None
 
     @field_validator('start_u')
     @classmethod
@@ -1007,6 +1016,59 @@ class RackDeviceUpdate(BaseModel):
         if v is not None and v not in _RACK_DIMENSION_STATUSES:
             raise ValueError(f'dimension_status must be one of {_RACK_DIMENSION_STATUSES}')
         return v
+
+
+_STACK_MEMBER_ROLES = {'master', 'standby', 'member', 'unknown'}
+_STACK_MEMBER_IDENTITY_STATUSES = {'confirmed', 'pending_verification', 'sn_conflict'}
+
+
+class StackMemberCreate(BaseModel):
+    member_number: Optional[int] = Field(default=None, ge=1, le=64)
+    serial_number: str = Field(default='', max_length=128)
+    physical_asset_tag: str = Field(default='', max_length=128)
+    model: str = Field(default='', max_length=128)
+    u_height: int = Field(default=1, ge=1, le=48)
+    role: str = Field(default='unknown', max_length=32)
+    notes: str = Field(default='', max_length=500)
+
+    @field_validator('role')
+    @classmethod
+    def validate_role(cls, v: str) -> str:
+        normalized = (v or 'unknown').strip().lower() or 'unknown'
+        if normalized not in _STACK_MEMBER_ROLES:
+            raise ValueError(f'role must be one of {sorted(_STACK_MEMBER_ROLES)}')
+        return normalized
+
+
+class StackMemberUpdate(BaseModel):
+    member_number: Optional[int] = Field(default=None, ge=1, le=64)
+    serial_number: Optional[str] = Field(default=None, max_length=128)
+    physical_asset_tag: Optional[str] = Field(default=None, max_length=128)
+    model: Optional[str] = Field(default=None, max_length=128)
+    u_height: Optional[int] = Field(default=None, ge=1, le=48)
+    role: Optional[str] = Field(default=None, max_length=32)
+    notes: Optional[str] = Field(default=None, max_length=500)
+    identity_status: Optional[str] = Field(default=None, max_length=32)
+
+    @field_validator('role')
+    @classmethod
+    def validate_role(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        normalized = v.strip().lower()
+        if normalized not in _STACK_MEMBER_ROLES:
+            raise ValueError(f'role must be one of {sorted(_STACK_MEMBER_ROLES)}')
+        return normalized
+
+    @field_validator('identity_status')
+    @classmethod
+    def validate_identity_status(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        normalized = v.strip().lower()
+        if normalized not in _STACK_MEMBER_IDENTITY_STATUSES:
+            raise ValueError(f'identity_status must be one of {sorted(_STACK_MEMBER_IDENTITY_STATUSES)}')
+        return normalized
 
 
 class PathDiagnoseRequest(BaseModel):
@@ -1257,9 +1319,9 @@ class SiteCreate(BaseModel):
     state_province: str = ''
     city: str = ''
     district: str = ''
-    contact_name: str
-    contact_phone: str
-    contact_email: str
+    contact_name: str = ''
+    contact_phone: str = ''
+    contact_email: str = ''
     timezone: str = 'Asia/Shanghai'
     address: str = ''
     status: str = 'active'
@@ -1288,25 +1350,23 @@ class SiteCreate(BaseModel):
     @field_validator('contact_name')
     @classmethod
     def validate_contact_name(cls, v: str) -> str:
-        return _contact_name(v, required=True) or ''
+        return _contact_name(v, required=False) or ''
 
     @field_validator('contact_phone')
     @classmethod
     def validate_contact_phone(cls, v: str) -> str:
-        return _contact_phone(v, required=True) or ''
+        return _contact_phone(v, required=False) or ''
 
     @field_validator('contact_email')
     @classmethod
     def validate_contact_email(cls, v: str) -> str:
-        return _contact_email(v, required=True) or ''
+        return _contact_email(v, required=False) or ''
 
     @model_validator(mode='after')
     def validate_phone_for_country(self):
-        # When the site country is China, an international value must contain
-        # the complete +86 prefix plus an 11-digit mobile number.  The
-        # generic E.164 validator intentionally remains broader for other
-        # countries, but must not admit a truncated +86 number here.
-        if self.country in _CHINA_COUNTRY_VALUES and not _re.fullmatch(r'^(?:1[3-9]\d{9}|0\d{2,3}-?\d{7,8}|\+861[3-9]\d{9})$', self.contact_phone):
+        # When the site country is China and a phone number is provided, validate
+        # it as a Chinese mobile, landline, or +86 international number.
+        if self.contact_phone and self.country in _CHINA_COUNTRY_VALUES and not _re.fullmatch(r'^(?:1[3-9]\d{9}|0\d{2,3}-?\d{7,8}|\+861[3-9]\d{9})$', self.contact_phone):
             raise ValueError('contact_phone must be a valid +86 Chinese mobile, landline, or international number')
         return self
 

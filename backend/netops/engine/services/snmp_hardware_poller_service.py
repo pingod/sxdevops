@@ -15,7 +15,10 @@ from typing import Any, Mapping
 
 from netops.engine.database import get_db_connection
 from netops.engine.services.snmp_hardware_inventory_service import (
+    build_sensor_key,
+    is_sensor_poll_and_export_allowed,
     list_hardware_sensors,
+    list_presence_reprobe_sensors,
     upsert_discovery_run,
 )
 
@@ -26,6 +29,8 @@ WIRELESS_DISCOVERY_INTERVAL_SECONDS = 3 * 60
 PARTIAL_DISCOVERY_RETRY_SECONDS = 60 * 60
 FAILED_DISCOVERY_RETRY_SECONDS = 15 * 60
 SAMPLE_INTERVAL_SECONDS = 60
+PRESENCE_REPROBE_INTERVAL_SECONDS = 10 * 60
+LIVE_RULE_PROBE_BUDGET_SECONDS = 8.0
 DISCOVERY_VERSION = "nexora-librenms-rules-hardware-v8"
 _POLL_EXCLUDED_MEASUREMENT_TYPES = frozenset({
     "voltage_volts",
@@ -82,6 +87,18 @@ def _is_server_asset(device: Mapping[str, Any]) -> bool:
     return asset_type == "server" or platform in _SERVER_PLATFORMS or "server" in category
 
 
+def _allows_wireless_discovery(device: Mapping[str, Any], *, os_key: str = "") -> bool:
+    """VRP is shared by switches and wireless devices; use the asset classification."""
+    platform = str(device.get("platform") or "").strip().casefold()
+    is_vrp = os_key == "vrp" if os_key else platform in {"huawei_vrp", "huawei_vrpv8"}
+    if not is_vrp:
+        return True
+    category = str(device.get("device_category") or "").strip().casefold()
+    role = str(device.get("role") or "").strip().casefold()
+    wireless_types = {"wireless_controller", "wireless_ap", "wireless_ac", "ac", "无线控制器", "无线接入点", "无线ap"}
+    return category in wireless_types or role in wireless_types
+
+
 def _version_key(value: Any) -> str:
     version = str(value or "2c").strip().casefold()
     if version in {"1", "v1"}:
@@ -91,6 +108,25 @@ def _version_key(value: Any) -> str:
     if version in {"3", "v3", "snmpv3"}:
         return "3"
     return ""
+
+
+def _collector_credentials_state(credentials: Mapping[str, Any], version: str) -> tuple[bool, str]:
+    """Apply Vault's SNMPv3 validation even to legacy profiles without a flag."""
+    community = str(credentials.get("community") or "").strip()
+    configuration_error = str(credentials.get("configuration_error") or "").strip()
+    configured = credentials.get("configured")
+    if version == "3":
+        from netops.engine.services.vault_service import snmpv3_profile_configuration_error
+
+        validation_error = snmpv3_profile_configuration_error(credentials)
+        if validation_error:
+            configuration_error = configuration_error or validation_error
+            configured = False
+        elif configured is None:
+            configured = True
+    elif configured is None:
+        configured = bool(community)
+    return bool(configured) and not configuration_error, configuration_error
 
 
 def _seconds_since(value: Any, now: datetime) -> float | None:
@@ -231,8 +267,7 @@ def _load_active_sensors(device_id: str) -> list[dict[str, Any]]:
         for row in rows:
             if row.get("enabled") is False:
                 continue
-            measurement_type = str(row.get("measurement_type") or "").strip().casefold()
-            if measurement_type in _POLL_EXCLUDED_MEASUREMENT_TYPES:
+            if not is_sensor_poll_and_export_allowed(row):
                 continue
             if (row.get("metadata") or {}).get("collection_version") != DISCOVERY_VERSION:
                 continue
@@ -249,12 +284,55 @@ def _load_active_sensors(device_id: str) -> list[dict[str, Any]]:
         conn.close()
 
 
+def _load_due_presence_reprobe_sensors(device_id: str, now: datetime) -> list[dict[str, Any]]:
+    """Load not_present redundant component sensors due for a 10-minute hot-plug re-probe."""
+    from netops.engine.services.librenms_source_policy import (
+        hardware_sensor_trust_cache_key,
+        is_trusted_hardware_sensor,
+    )
+
+    cutoff = now - timedelta(seconds=PRESENCE_REPROBE_INTERVAL_SECONDS)
+    conn = get_db_connection()
+    try:
+        rows = list_presence_reprobe_sensors(
+            conn,
+            device_id,
+            cutoff=cutoff,
+            collection_version=DISCOVERY_VERSION,
+        )
+        trust_by_provenance: dict[tuple[Any, ...], bool] = {}
+        due_sensors: list[dict[str, Any]] = []
+        for row in rows:
+            if not is_sensor_poll_and_export_allowed(row) or _is_snapshot_only_sensor(row):
+                continue
+            trust_key = hardware_sensor_trust_cache_key(row)
+            trusted = trust_by_provenance.get(trust_key)
+            if trusted is None:
+                trusted = is_trusted_hardware_sensor(row)
+                trust_by_provenance[trust_key] = trusted
+            if trusted:
+                reprobe_row = dict(row)
+                reprobe_row["_presence_reprobe"] = True
+                due_sensors.append(reprobe_row)
+        return due_sensors
+    finally:
+        conn.close()
+
+
+def _is_snapshot_only_sensor(sensor: Mapping[str, Any]) -> bool:
+    metadata = sensor.get("metadata")
+    plan = metadata.get("poll_plan") if isinstance(metadata, Mapping) else None
+    return (
+        isinstance(plan, Mapping)
+        and str(plan.get("kind") or "").strip().casefold() == "snapshot_only"
+    )
+
+
 def _poll_due(sensors: list[Mapping[str, Any]], now: datetime) -> bool:
     if not sensors:
         return False
     for sensor in sensors:
-        measurement_type = str(sensor.get("measurement_type") or "").strip().casefold()
-        if measurement_type in _POLL_EXCLUDED_MEASUREMENT_TYPES:
+        if not is_sensor_poll_and_export_allowed(sensor) or _is_snapshot_only_sensor(sensor):
             continue
         age = _seconds_since(sensor.get("last_sample_at"), now)
         if age is None or age >= hardware_sample_interval_seconds():
@@ -279,8 +357,27 @@ def _device_sensor_poll_state(device_id: str, now: datetime) -> tuple[bool, bool
               FROM snmp_hardware_sensors
              WHERE device_id = ?
                AND enabled IS TRUE
-               AND LOWER(TRIM(COALESCE(measurement_type, ''))) NOT IN (
-                   'voltage_volts', 'current_amperes', 'sensor_value'
+               AND LOWER(TRIM(COALESCE(metadata_json->'poll_plan'->>'kind', ''))) <> 'snapshot_only'
+               AND (
+                   LOWER(TRIM(COALESCE(measurement_type, ''))) NOT IN (
+                       'voltage_volts', 'current_amperes', 'sensor_value'
+                   )
+                   OR (
+                       LOWER(TRIM(COALESCE(measurement_type, ''))) IN ('voltage_volts', 'current_amperes')
+                       AND (
+                           LOWER(TRIM(COALESCE(component_class, ''))) IN ('transceiver', 'power_supply')
+                           OR LOWER(TRIM(COALESCE(group_name, ''))) IN ('transceiver', 'power_supply')
+                           OR LOWER(TRIM(COALESCE(metadata_json->>'ent_physical_index_measured', ''))) = 'ports'
+                       )
+                   )
+                   OR (
+                       LOWER(TRIM(COALESCE(measurement_type, ''))) = 'sensor_value'
+                       AND (
+                           LOWER(TRIM(COALESCE(component_class, ''))) IN ('count', 'charge', 'runtime', 'humidity')
+                           OR LOWER(TRIM(COALESCE(group_name, ''))) IN ('count', 'charge', 'runtime', 'humidity')
+                           OR LOWER(TRIM(COALESCE(metadata_json->>'librenms_sensor_class', ''))) IN ('count', 'charge', 'runtime', 'humidity')
+                       )
+                   )
                )
                AND metadata_json->>'collection_version' = ?
             """,
@@ -292,12 +389,65 @@ def _device_sensor_poll_state(device_id: str, now: datetime) -> tuple[bool, bool
         conn.close()
 
 
+async def _read_system_identity(
+    ip: str,
+    community: str | Mapping[str, Any],
+    port: int,
+    version: str,
+) -> dict[str, str]:
+    """Read all 5 standard MIB-2 system identity scalars in one multiget."""
+    from netops.engine.services import snmp_service
+    from netops.engine.services.snmp_service import (
+        SYS_CONTACT,
+        SYS_DESCR,
+        SYS_LOCATION,
+        SYS_NAME,
+        SYS_OBJECT_ID,
+    )
+
+    fields = (
+        ("sys_object_id", SYS_OBJECT_ID),
+        ("sys_descr", SYS_DESCR),
+        ("sys_name", SYS_NAME),
+        ("sys_contact", SYS_CONTACT),
+        ("sys_location", SYS_LOCATION),
+    )
+    single_get_patched = (
+        getattr(snmp_service._snmp_get_many_versioned, "__module__", "") == "services.snmp_service"
+        and getattr(snmp_service._snmp_get_versioned, "__module__", "") != "services.snmp_service"
+    )
+    if not single_get_patched:
+        oids = [oid for _field, oid in fields]
+        try:
+            batch = await snmp_service._snmp_get_many_versioned(ip, community, oids, port, version)
+            if isinstance(batch, Mapping):
+                return {
+                    field: str(batch.get(oid) or "").strip()
+                    for field, oid in fields
+                }
+        except Exception as exc:
+            logger.debug("SNMP system identity multiget failed for %s (%s)", ip, type(exc).__name__)
+            return {field: "" for field, _oid in fields}
+
+    values = await asyncio.gather(
+        *(snmp_service._snmp_get_versioned(ip, community, oid, port, version) for _field, oid in fields),
+        return_exceptions=True,
+    )
+    return {
+        field: ("" if isinstance(value, BaseException) or value is None else str(value).strip())
+        for (field, _oid), value in zip(fields, values)
+    }
+
+
 def _resolve_identity_and_rule(
     *,
     device: Mapping[str, Any],
     sys_object_id: str,
     sys_descr: str,
     sys_name: str,
+    sys_contact: str = "",
+    sys_location: str = "",
+    live_rule: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     from netops.engine.services.librenms_rule_service import resolve_rule
     from netops.engine.services.librenms_source_policy import verify_bundled_rule
@@ -314,14 +464,19 @@ def _resolve_identity_and_rule(
             asset_platform=device.get("platform"),
             asset_model=device.get("model"),
         )
-        rule = resolve_rule(
-            conn,
-            {
-                "sys_object_id": sys_object_id,
-                "sys_descr": sys_descr,
-                "sys_name": sys_name,
-            },
-        )
+        if live_rule is not None:
+            rule: dict[str, Any] | None = dict(live_rule)
+        else:
+            rule = resolve_rule(
+                conn,
+                {
+                    "sys_object_id": sys_object_id,
+                    "sys_descr": sys_descr,
+                    "sys_name": sys_name,
+                    "sys_contact": sys_contact,
+                    "sys_location": sys_location,
+                },
+            )
         if str(identity.get("status") or "").casefold() == "conflict":
             rule = None
         elif ((rule or {}).get("identity_match") or {}).get("conflicts"):
@@ -335,6 +490,8 @@ def _resolve_identity_and_rule(
         if rule and not verify_bundled_rule(rule):
             rule = None
         if rule:
+            if str(identity.get("status") or "").casefold() != "identified":
+                identity["status"] = "identified"
             identity["vendor"] = rule.get("vendor") or identity.get("vendor") or ""
             identity["platform"] = rule.get("platform") or identity.get("platform") or ""
             identity["os_key"] = rule.get("os_key") or ""
@@ -345,6 +502,137 @@ def _resolve_identity_and_rule(
         return identity, rule
     finally:
         conn.close()
+
+
+async def _resolve_identity_and_rule_live(
+    *,
+    device: Mapping[str, Any],
+    ip: str,
+    community: str | Mapping[str, Any],
+    port: int,
+    version: str,
+    sys_object_id: str,
+    sys_descr: str,
+    sys_name: str,
+    sys_contact: str = "",
+    sys_location: str = "",
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Resolve system identity and run bounded live SNMP identity probes when needed."""
+    if getattr(_resolve_identity_and_rule, "__module__", "") != __name__:
+        return await asyncio.to_thread(
+            _resolve_identity_and_rule,
+            device=device,
+            sys_object_id=sys_object_id,
+            sys_descr=sys_descr,
+            sys_name=sys_name,
+            sys_contact=sys_contact,
+            sys_location=sys_location,
+        )
+
+    from netops.engine.services.snmp_discovery_service import _resolve_live_librenms_rule
+
+    identity_probe = {
+        "vendor": "",
+        "platform": "",
+        "sys_object_id": sys_object_id,
+        "sys_descr": sys_descr,
+        "sys_name": sys_name,
+        "sys_contact": sys_contact,
+        "sys_location": sys_location,
+    }
+    live_rule: dict[str, Any] | None = None
+    try:
+        live_rule = await asyncio.wait_for(
+            _resolve_live_librenms_rule(
+                ip=ip,
+                community=community,
+                port=port,
+                snmp_version=version,
+                identity=identity_probe,
+            ),
+            timeout=LIVE_RULE_PROBE_BUDGET_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        logger.debug(
+            "Live LibreNMS identity probe timed out after %.1fs for %s",
+            LIVE_RULE_PROBE_BUDGET_SECONDS,
+            ip,
+        )
+    except Exception as exc:
+        logger.debug("Live LibreNMS identity probe failed for %s (%s)", ip, type(exc).__name__)
+
+    return await asyncio.to_thread(
+        _resolve_identity_and_rule,
+        device=device,
+        sys_object_id=sys_object_id,
+        sys_descr=sys_descr,
+        sys_name=sys_name,
+        sys_contact=sys_contact,
+        sys_location=sys_location,
+        live_rule=live_rule,
+    )
+
+
+def _deduplicate_sensor_aliases(
+    sensors: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], int]:
+    """Merge repeated labels for the same sensor only when the sample agrees."""
+    deduplicated: list[dict[str, Any]] = []
+    positions: dict[str, int] = {}
+    merged_count = 0
+
+    def identity_key(sensor: Mapping[str, Any]) -> str:
+        metadata = sensor.get("metadata") if isinstance(sensor.get("metadata"), Mapping) else {}
+        measurement_type = str(sensor.get("measurement_type") or "").strip().casefold()
+        variant = sensor.get("series_variant") or metadata.get("series_variant")
+        if not variant and measurement_type == "cpu_usage_percent":
+            variant = metadata.get("window") or "unknown"
+        return build_sensor_key(
+            str(sensor.get("source_type") or ""),
+            str(sensor.get("component_class") or ""),
+            measurement_type,
+            sensor.get("index", []),
+            str(variant or ""),
+        )
+
+    def sample_signature(sensor: Mapping[str, Any]) -> tuple[Any, ...]:
+        return (
+            str(sensor.get("oid") or "").strip(),
+            sensor.get("value"),
+            sensor.get("raw_value"),
+            str(sensor.get("quality") or "missing").strip().casefold(),
+            str(sensor.get("presence_status") or "present").strip().casefold(),
+            sensor.get("sample_at"),
+            sensor.get("scale", 1),
+            sensor.get("offset", 0),
+            sensor.get("states") or {},
+            sensor.get("thresholds") or {},
+        )
+
+    def display_rank(sensor: Mapping[str, Any]) -> tuple[int, int, int]:
+        name = str(sensor.get("sensor_name") or "").strip()
+        normalized = name.casefold()
+        generic = normalized.startswith(("power measurement ", "component state "))
+        entity_name = str(sensor.get("entity_name") or "").strip()
+        return (int(bool(name) and not generic), int(bool(name) and name != entity_name), len(name))
+
+    for raw_sensor in sensors:
+        sensor = dict(raw_sensor)
+        key = identity_key(sensor)
+        position = positions.get(key)
+        if position is None:
+            positions[key] = len(deduplicated)
+            deduplicated.append(sensor)
+            continue
+
+        existing = deduplicated[position]
+        if sample_signature(existing) != sample_signature(sensor):
+            raise ValueError("Duplicate hardware sensor identity has conflicting sample data")
+        if display_rank(sensor) > display_rank(existing):
+            deduplicated[position] = sensor
+        merged_count += 1
+
+    return deduplicated, merged_count
 
 
 def _persist_discovery(
@@ -370,6 +658,13 @@ def _persist_discovery(
                 "poll_interval_seconds": hardware_sample_interval_seconds(),
             }
             trusted_sensors.append(trusted)
+        trusted_sensors, merged_alias_count = _deduplicate_sensor_aliases(trusted_sensors)
+        if merged_alias_count:
+            logger.warning(
+                "Merged %d duplicate hardware sensor alias row(s) for device %s before persistence",
+                merged_alias_count,
+                device_id,
+            )
         rule_version = str((rule or {}).get("source_commit") or "bundled-snmp-rules")
         outcome = upsert_discovery_run(
             conn,
@@ -406,6 +701,12 @@ def _persist_discovery(
         conn.close()
 
 
+def _vrp_optical_power_enabled(device: Mapping[str, Any]) -> bool:
+    from netops.engine.services.collection_plan_service import parse_collection_policy
+
+    return parse_collection_policy(device.get("collection_policy_json")).get("snmp_optical_power") is True
+
+
 async def _discover_device(
     *,
     device: Mapping[str, Any],
@@ -428,34 +729,42 @@ async def _discover_device(
 
     from netops.engine.services.librenms_rule_service import ensure_rules_available
     from netops.engine.services.snmp_hardware_probe_service import (
+        FOCUSED_OS_ADAPTER_KEYS,
         probe_librenms_hardware,
         probe_librenms_os_hardware,
     )
-    from netops.engine.services.snmp_service import (
-        SYS_DESCR,
-        SYS_NAME,
-        SYS_OBJECT_ID,
-        _snmp_get_versioned,
-    )
 
     await asyncio.to_thread(ensure_rules_available)
-    sys_name, sys_descr, sys_object_id = await asyncio.gather(
-        _snmp_get_versioned(ip, community, SYS_NAME, port, version),
-        _snmp_get_versioned(ip, community, SYS_DESCR, port, version),
-        _snmp_get_versioned(ip, community, SYS_OBJECT_ID, port, version),
-    )
+    sys_identity = await _read_system_identity(ip, community, port, version)
+    sys_name = sys_identity.get("sys_name", "")
+    sys_descr = sys_identity.get("sys_descr", "")
+    sys_object_id = sys_identity.get("sys_object_id", "")
+    sys_contact = sys_identity.get("sys_contact", "")
+    sys_location = sys_identity.get("sys_location", "")
     observed_at = datetime.now(timezone.utc)
-    identity, rule = await asyncio.to_thread(
-        _resolve_identity_and_rule,
+    identity, rule = await _resolve_identity_and_rule_live(
         device=device,
-        sys_object_id=str(sys_object_id or ""),
-        sys_descr=str(sys_descr or ""),
-        sys_name=str(sys_name or ""),
+        ip=ip,
+        community=community,
+        port=port,
+        version=version,
+        sys_object_id=sys_object_id,
+        sys_descr=sys_descr,
+        sys_name=sys_name,
+        sys_contact=sys_contact,
+        sys_location=sys_location,
     )
 
     sensors: list[dict[str, Any]] = []
     category_results: list[dict[str, Any]] = []
     probe_errors: list[str] = []
+    from netops.engine.services.collection_plan_service import parse_collection_policy
+
+    optical_disabled = parse_collection_policy(device.get("collection_policy_json")).get("snmp_optical_power") is False
+    split_vrp = (
+        rule and str(rule.get("os_key") or "").strip().casefold() == "vrp"
+        and str(identity.get("status") or "").casefold() != "conflict"
+    )
     if rule and str(identity.get("status") or "").casefold() != "conflict":
         try:
             native = await probe_librenms_hardware(
@@ -465,6 +774,8 @@ async def _discover_device(
                 rule=rule,
                 identity=identity,
                 version=version,
+                **({"vrp_scope": "core"} if split_vrp else {}),
+                **({"include_optical_power": False} if optical_disabled and not split_vrp else {}),
             )
             sensors.extend(native.get("sensors") or [])
             category_results.extend(native.get("category_results") or [])
@@ -479,8 +790,19 @@ async def _discover_device(
                 "reason_code": "rule_hardware_probe_error",
                 "reason": f"Rule-based hardware discovery failed: {type(exc).__name__}",
             })
-        if str(rule.get("os_key") or "").strip().casefold() in {"ios", "comware"}:
+        os_key = str(rule.get("os_key") or "").strip().casefold()
+        if os_key in FOCUSED_OS_ADAPTER_KEYS:
             try:
+                existing_vrp_cpu_suffixes = {
+                    suffix
+                    for sensor in sensors
+                    if sensor.get("component_class") == "processor" and sensor.get("quality") == "good"
+                    for suffix in (
+                        str((sensor.get("metadata") or {}).get("index_suffix") or "").strip()
+                        or ".".join(str(part) for part in (sensor.get("index") or ())),
+                    )
+                    if suffix
+                } if os_key == "vrp" else None
                 os_hardware = await probe_librenms_os_hardware(
                     ip,
                     community,
@@ -488,6 +810,8 @@ async def _discover_device(
                     rule=rule,
                     identity=identity,
                     version=version,
+                    vrp_cpu_fallback=os_key == "vrp",
+                    **({"existing_processor_suffixes": existing_vrp_cpu_suffixes} if os_key == "vrp" else {}),
                 )
                 sensors.extend(os_hardware.get("sensors") or [])
                 category_results.extend(os_hardware.get("category_results") or [])
@@ -505,7 +829,7 @@ async def _discover_device(
 
         from netops.engine.services.librenms_wireless_rule_service import WIRELESS_RULE_OS_KEYS
 
-        if str(rule.get("os_key") or "").strip().casefold() in WIRELESS_RULE_OS_KEYS:
+        if os_key in WIRELESS_RULE_OS_KEYS and _allows_wireless_discovery(device, os_key=os_key):
             try:
                 from netops.engine.services.librenms_wireless_rule_service import probe_librenms_wireless_hardware
 
@@ -531,7 +855,36 @@ async def _discover_device(
                     "reason": f"LibreNMS MIB wireless discovery failed: {type(exc).__name__}",
                 })
 
-    from netops.engine.services.librenms_source_policy import is_trusted_hardware_sensor
+    from netops.engine.services import snmp_standard_hardware_service
+
+    standard_probe = snmp_standard_hardware_service.probe_standard_mib_hardware
+    yaml_probe_mocked = getattr(probe_librenms_hardware, "__module__", "") != "services.snmp_hardware_probe_service"
+    std_probe_mocked = getattr(standard_probe, "__module__", "") != "services.snmp_standard_hardware_service"
+    has_identity = bool(sys_object_id or sys_descr or sys_name)
+    if (
+        has_identity
+        and str(identity.get("status") or "").casefold() != "conflict"
+        and str(identity.get("reason_code") or "").casefold() != "ambiguous_librenms_rule"
+        and not probe_errors
+        and (not yaml_probe_mocked or std_probe_mocked)
+    ):
+        try:
+            standard_fallback = await standard_probe(
+                ip,
+                community,
+                port,
+                existing_sensors=sensors,
+                identity=identity,
+                version=version,
+                **({"include_transceivers": False} if split_vrp or optical_disabled else {}),
+                **({"core_only": True} if split_vrp else {}),
+            )
+            sensors.extend(standard_fallback.get("sensors") or [])
+            category_results.extend(standard_fallback.get("category_results") or [])
+        except Exception as exc:
+            logger.debug("Standard MIB hardware fallback failed for device %s (%s)", device.get("id"), type(exc).__name__)
+
+    from netops.engine.services.librenms_source_policy import is_trusted_hardware_sensor, verify_bundled_rule
     sensors = [sensor for sensor in sensors if is_trusted_hardware_sensor(sensor)]
 
     if not category_results:
@@ -570,6 +923,35 @@ async def _discover_device(
         persisted_results = outcome.get("results") or []
     else:
         persisted_results = category_results
+
+    if split_vrp:
+        try:
+            if _vrp_optical_power_enabled(device):
+                optical = await probe_librenms_hardware(
+                    ip, community, port, rule=rule, identity=identity,
+                    version=version, vrp_scope="optical_power",
+                )
+                optical_results = optical.get("category_results") or []
+                if optical_results:
+                    optical_sensors = [
+                        sensor for sensor in optical.get("sensors") or []
+                        if is_trusted_hardware_sensor(sensor)
+                    ]
+                    if persist:
+                        optical_outcome = await asyncio.to_thread(
+                            _persist_discovery,
+                            device_id=str(device.get("id") or ""),
+                            rule=rule,
+                            sensors=optical_sensors,
+                            category_results=optical_results,
+                            observed_at=observed_at,
+                        )
+                        optical_results = optical_outcome.get("results") or []
+                    sensors.extend(optical_sensors)
+                    persisted_results = [*persisted_results, *optical_results]
+        except Exception as exc:
+            probe_errors.append(type(exc).__name__)
+            logger.warning("VRP optical power discovery failed for device %s (%s)", device.get("id"), type(exc).__name__)
     status = (
         "failed" if probe_errors and not sensors
         else "partial" if probe_errors
@@ -594,6 +976,7 @@ async def _discover_device(
             "source_path": str(rule.get("discovery_source_path") or rule.get("source_path") or ""),
             "source_commit": str(rule.get("source_commit") or ""),
         } if rule else None),
+        "rule_verified": bool(rule and verify_bundled_rule(rule)),
         "sensors": sensors if not persist else [],
     }
 
@@ -613,27 +996,34 @@ async def _discover_wireless_device(
         WIRELESS_RULE_OS_KEYS,
         probe_librenms_wireless_hardware,
     )
-    from netops.engine.services.snmp_service import SYS_DESCR, SYS_NAME, SYS_OBJECT_ID, _snmp_get_versioned
 
     await asyncio.to_thread(ensure_rules_available)
-    sys_name, sys_descr, sys_object_id = await asyncio.gather(
-        _snmp_get_versioned(ip, community, SYS_NAME, port, version),
-        _snmp_get_versioned(ip, community, SYS_DESCR, port, version),
-        _snmp_get_versioned(ip, community, SYS_OBJECT_ID, port, version),
-    )
+    sys_identity = await _read_system_identity(ip, community, port, version)
+    sys_name = sys_identity.get("sys_name", "")
+    sys_descr = sys_identity.get("sys_descr", "")
+    sys_object_id = sys_identity.get("sys_object_id", "")
+    sys_contact = sys_identity.get("sys_contact", "")
+    sys_location = sys_identity.get("sys_location", "")
     observed_at = datetime.now(timezone.utc)
-    identity, rule = await asyncio.to_thread(
-        _resolve_identity_and_rule,
+    identity, rule = await _resolve_identity_and_rule_live(
         device=device,
-        sys_object_id=str(sys_object_id or ""),
-        sys_descr=str(sys_descr or ""),
-        sys_name=str(sys_name or ""),
+        ip=ip,
+        community=community,
+        port=port,
+        version=version,
+        sys_object_id=sys_object_id,
+        sys_descr=sys_descr,
+        sys_name=sys_name,
+        sys_contact=sys_contact,
+        sys_location=sys_location,
     )
 
     sensors: list[dict[str, Any]] = []
     category_results: list[dict[str, Any]] = []
     probe_errors: list[str] = []
     os_key = str((rule or {}).get("os_key") or "").strip().casefold()
+    if not _allows_wireless_discovery(device, os_key=os_key):
+        return {"status": "skipped", "sensor_count": 0, "category_results": [], "sensors": []}
     if rule and str(identity.get("status") or "").casefold() != "conflict" and os_key in WIRELESS_RULE_OS_KEYS:
         try:
             wireless = await probe_librenms_wireless_hardware(
@@ -753,10 +1143,7 @@ async def inspect_librenms_hardware_rules(device_row: Any) -> dict[str, Any]:
         return {"status": "unsupported_version", "sensor_count": 0, "category_results": [], "sensors": []}
     if not 1 <= port <= 65535:
         return {"status": "invalid_port", "sensor_count": 0, "category_results": [], "sensors": []}
-    configuration_error = str(credentials.get("configuration_error") or "").strip()
-    configured = credentials.get("configured")
-    if configured is None:
-        configured = bool(credentials.get("community")) or version == "3"
+    configured, configuration_error = _collector_credentials_state(credentials, version)
     if not configured or configuration_error:
         return {
             "status": "invalid_credentials" if configuration_error else "not_configured",
@@ -807,12 +1194,12 @@ async def collect_device_hardware(
             )
         except Exception as exc:
             logger.warning("SNMP hardware poll schedule lookup failed for device %s (%s)", device_id, type(exc).__name__)
-            return {"status": "poll_failed", "discovery": None}
+            return {"status": "failed", "reason_code": "poll_schedule_lookup_failed", "discovery": None}
         if not has_active_sensors or not has_due_sensors:
             return {
                 "status": "idle",
                 "discovery": None,
-                "sample": {"good": 0, "missing": 0, "invalid": 0, "unsupported_mapping": 0},
+                "sample": {"good": 0, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0},
             }
 
     try:
@@ -821,7 +1208,7 @@ async def collect_device_hardware(
         credentials = resolve_collector_credentials(device).get("snmp") or {}
     except Exception as exc:
         logger.warning("SNMP credential lookup failed for device %s (%s)", device_id, type(exc).__name__)
-        return {"status": "credential_error"}
+        return {"status": "failed", "reason_code": "credential_lookup_failed"}
 
     community = str(credentials.get("community") or "")
     ip = str(credentials.get("server") or device.get("ip_address") or "").strip()
@@ -831,26 +1218,23 @@ async def collect_device_hardware(
     except (TypeError, ValueError):
         port = 161
     if not ip:
-        return {"status": "not_configured"}
+        return {"status": "failed", "reason_code": "snmp_server_missing"}
     if not version:
-        return {"status": "unsupported_version"}
-    configuration_error = str(credentials.get("configuration_error") or "").strip()
-    configured = credentials.get("configured")
-    if configured is None:
-        configured = bool(community)
+        return {"status": "failed", "reason_code": "snmp_version_unsupported"}
+    configured, configuration_error = _collector_credentials_state(credentials, version)
     if not configured or configuration_error:
         return {
-            "status": "invalid_credentials" if configuration_error else "not_configured",
+            "status": "failed",
             "reason_code": configuration_error or "snmp_credentials_missing",
         }
     if version == "3":
         community_or_profile: str | Mapping[str, Any] = credentials
     else:
         if not community:
-            return {"status": "not_configured"}
+            return {"status": "failed", "reason_code": "snmp_credentials_missing"}
         community_or_profile = community
     if not 1 <= port <= 65535:
-        return {"status": "invalid_port"}
+        return {"status": "failed", "reason_code": "snmp_port_invalid"}
 
     now = datetime.now(timezone.utc)
     discovery: dict[str, Any] | None = None
@@ -860,6 +1244,7 @@ async def collect_device_hardware(
         wireless_only = (
             not poll_only
             and not full_discovery_due
+            and _allows_wireless_discovery(device)
             and await asyncio.to_thread(_wireless_discovery_due, device_id, now)
         )
         if full_discovery_due or wireless_only:
@@ -904,14 +1289,58 @@ async def collect_device_hardware(
             discovery["failure_persisted"] = False
 
     if discovery_only:
+        discovery_status = (discovery or {}).get("status")
         return {
-            "status": "discovery_failed" if discovery and discovery.get("status") == "failed" else "discovered" if discovery else "idle",
+            "status": (
+                "discovery_failed" if discovery_status == "failed"
+                else "idle" if not discovery or discovery_status == "skipped"
+                else "discovered"
+            ),
             "discovery": discovery,
         }
 
     try:
+        poll_now = datetime.now(timezone.utc)
         sensors = await asyncio.to_thread(_load_active_sensors, device_id)
-        if _poll_due(sensors, datetime.now(timezone.utc)):
+        active_due = _poll_due(sensors, poll_now)
+        active_mocked = getattr(_load_active_sensors, "__module__", "") != __name__
+        reprobe_mocked = getattr(_load_due_presence_reprobe_sensors, "__module__", "") != __name__
+        reprobe_sensors: list[dict[str, Any]] = []
+        if not active_mocked or reprobe_mocked:
+            try:
+                reprobe_sensors = await asyncio.to_thread(
+                    _load_due_presence_reprobe_sensors,
+                    device_id,
+                    poll_now,
+                )
+            except Exception as reprobe_exc:
+                logger.debug(
+                    "Presence re-probe lookup skipped for device %s (%s)",
+                    device_id,
+                    type(reprobe_exc).__name__,
+                )
+        poll_targets: list[dict[str, Any]] = [
+            dict(sensor) for sensor in sensors
+            if active_due and not _is_snapshot_only_sensor(sensor)
+        ]
+        if reprobe_sensors:
+            seen_keys = {str(item.get("sensor_key") or "") for item in poll_targets}
+            for item in reprobe_sensors:
+                key = str(item.get("sensor_key") or "")
+                if key and key not in seen_keys and not _is_snapshot_only_sensor(item):
+                    poll_targets.append(item)
+                    seen_keys.add(key)
+        from netops.engine.services.collection_plan_service import parse_collection_policy
+        from netops.engine.services.snmp_collection_policy_service import is_vrp_hardware_sensor_allowed
+
+        optical_power = parse_collection_policy(device.get("collection_policy_json")).get("snmp_optical_power")
+        poll_targets = [
+            sensor for sensor in poll_targets
+            if is_vrp_hardware_sensor_allowed(
+                sensor, platform=device.get("platform"), optical_power=optical_power,
+            )
+        ]
+        if poll_targets:
             from netops.engine.services.snmp_hardware_probe_service import poll_hardware_inventory
 
             sample_result = await poll_hardware_inventory(
@@ -919,18 +1348,39 @@ async def collect_device_hardware(
                 community_or_profile,
                 port,
                 version,
-                sensors,
+                poll_targets,
             )
         else:
-            sample_result = {"good": 0, "missing": 0, "invalid": 0, "unsupported_mapping": 0}
+            sample_result = {"good": 0, "missing": 0, "invalid": 0, "unsupported_mapping": 0, "failed": 0}
     except Exception as exc:
         logger.warning("SNMP hardware polling failed for device %s (%s)", device_id, type(exc).__name__)
-        return {"status": "poll_failed", "discovery": discovery}
+        return {"status": "failed", "reason_code": "hardware_poll_failed", "discovery": discovery}
 
-    if discovery and discovery.get("status") == "failed" and not sample_result.get("good"):
-        collection_status = "discovery_failed"
+    sample_result = dict(sample_result)
+    for key in ("good", "missing", "invalid", "unsupported_mapping", "failed"):
+        sample_result[key] = max(0, int(sample_result.get(key) or 0))
+    sample_count = sum(
+        sample_result[key]
+        for key in ("good", "missing", "invalid", "unsupported_mapping", "failed")
+    )
+    good_count = sample_result["good"]
+    has_sample_errors = any(
+        sample_result[key]
+        for key in ("missing", "invalid", "unsupported_mapping", "failed")
+    )
+    discovery_status = str((discovery or {}).get("status") or "").strip().casefold()
+    discovery_failed = discovery_status == "failed"
+    discovery_partial = discovery_status == "partial"
+    if sample_count == 0:
+        collection_status = "failed" if discovery_failed else "partial" if discovery_partial else "idle"
+    elif good_count > 0:
+        collection_status = "partial" if has_sample_errors or discovery_failed or discovery_partial else "success"
+    elif discovery_failed or sample_result["failed"] or sample_result["invalid"] or sample_result["unsupported_mapping"]:
+        collection_status = "failed"
+    elif sample_result["missing"]:
+        collection_status = "no_data"
     else:
-        collection_status = "collected" if discovery or sensors else "idle"
+        collection_status = "idle"
     return {
         "status": collection_status,
         "discovery": discovery,

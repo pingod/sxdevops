@@ -102,6 +102,17 @@ def _normalize_status(value: Any) -> str:
     raw = str(value or "").strip().lower()
     if not raw:
         return "unknown"
+    normalized_if_mib = {
+        "up": "up",
+        "down": "down",
+        "testing": "testing",
+        "unknown": "unknown",
+        "dormant": "dormant",
+        "notpresent": "notPresent",
+        "lowerlayerdown": "lowerLayerDown",
+    }.get(re.sub(r"[^a-z]", "", raw))
+    if normalized_if_mib is not None:
+        return normalized_if_mib
     if raw in {"--", "-", "*down", "none"}:
         return "down"
     if any(token in raw for token in ("administratively down", "admin down", "adm", "disabled", "inactive")):
@@ -115,8 +126,8 @@ def _normalize_status(value: Any) -> str:
 
 _INTERFACE_PREFIXES = (
     "ge", "gigabitethernet", "gi", "eth", "ethernet", "et", "fa", "fastethernet",
-    "xge", "tengige", "10ge", "25ge", "40ge", "100ge", "hge", "fge",
-    # Long IF-MIB ifName spellings (H3C/Comware, Cisco). Without these the
+    "xge", "xgigabitethernet", "tengige", "10ge", "25ge", "40ge", "100ge", "hge", "fge",
+    # Long IF-MIB ifName spellings (Huawei, H3C/Comware, Cisco). Without these the
     # SNMP status/MAC of 10G/25G/40G/100G ports was silently skipped.
     "ten-gigabitethernet", "tengigabitethernet", "twenty-fivegige", "twentyfivegige",
     "twenty-five-gigabitethernet", "twentyfivegigabitethernet", "fortygige",
@@ -461,6 +472,7 @@ def _collect_snmp_interface_domains(
     *,
     collect_interfaces: bool,
     collect_vlans: bool,
+    collect_carrier_capacity: bool = False,
 ) -> dict[str, Any]:
     """Collect independent IF-MIB, IP-MIB, and Q-BRIDGE-MIB fact domains."""
     result: dict[str, Any] = {
@@ -479,7 +491,10 @@ def _collect_snmp_interface_domains(
         "errors": {},
         "version": None,
     }
-    from netops.engine.services.snmp_collection_policy_service import is_snmp_collection_enabled
+    from netops.engine.services.snmp_collection_policy_service import (
+        SNMP_COLLECTION_TIMEOUT_SECONDS,
+        is_snmp_collection_enabled,
+    )
 
     if not is_snmp_collection_enabled(device):
         return result
@@ -520,7 +535,7 @@ def _collect_snmp_interface_domains(
                     community=community_or_profile,
                     port=port,
                     version=version,
-                    timeout=8,
+                    timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
                 ))
                 if not isinstance(collected, list) or not collected:
                     raise RuntimeError("IF-MIB returned no interface rows")
@@ -549,6 +564,20 @@ def _collect_snmp_interface_domains(
             except Exception as exc:
                 result["errors"]["interface_status"] = type(exc).__name__
 
+        if collect_carrier_capacity and interfaces:
+            from netops.engine.services.interface_carrier_capacity import has_vlan_interface, refresh_svi_carrier_capacity
+
+            if has_vlan_interface(interfaces):
+                try:
+                    result["carrier_capacity"] = refresh_svi_carrier_capacity(
+                        device, creds, interfaces, target_ip, community_or_profile, port, version,
+                        run_async=_run_async,
+                    )
+                except Exception as exc:
+                    result["errors"]["carrier_capacity"] = type(exc).__name__
+                    result["carrier_capacity"] = {"status": "failed", "error_code": type(exc).__name__}
+                    logger.warning("SNMP carrier capacity unavailable for %s (%s)", device["id"], type(exc).__name__)
+
         if collect_interfaces:
             try:
                 addresses = _run_async(collect_interface_ip_addresses(
@@ -557,7 +586,7 @@ def _collect_snmp_interface_domains(
                     interface_names_by_index,
                     port,
                     version=version,
-                    timeout=8,
+                    timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
                 ))
                 if not isinstance(addresses, list) or not addresses:
                     raise RuntimeError("IP-MIB returned no usable interface addresses")
@@ -574,7 +603,7 @@ def _collect_snmp_interface_domains(
                     interface_names_by_index or None,
                     port,
                     version=version,
-                    timeout=8,
+                    timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
                 ))
                 if not isinstance(vlan_data, dict) or not vlan_data.get("vlans") or not vlan_data.get("interfaces"):
                     raise RuntimeError("Q-BRIDGE returned no complete VLAN membership rows")
@@ -594,7 +623,10 @@ def _collect_snmp_interface_domains(
 
 def _collect_snmp_interfaces(device: dict[str, Any]) -> list[dict[str, Any]] | None:
     """Collect the lightweight IF-MIB interface snapshot when SNMP is configured."""
-    from netops.engine.services.snmp_collection_policy_service import is_snmp_collection_enabled
+    from netops.engine.services.snmp_collection_policy_service import (
+        SNMP_COLLECTION_TIMEOUT_SECONDS,
+        is_snmp_collection_enabled,
+    )
 
     if not is_snmp_collection_enabled(device):
         return None
@@ -622,7 +654,7 @@ def _collect_snmp_interfaces(device: dict[str, Any]) -> list[dict[str, Any]] | N
             community=community_or_profile,
             port=port,
             version=version,
-            timeout=8,
+            timeout=SNMP_COLLECTION_TIMEOUT_SECONDS,
         ))
         return interfaces if isinstance(interfaces, list) and interfaces else None
     except Exception as exc:
@@ -697,6 +729,28 @@ def refresh_snmp_interface_inventory(device_id: str) -> dict[str, Any]:
             "读取设备端口失败，请检查 SNMP 连通性和只读权限。",
         ) from exc
 
+    collection_status = str(
+        getattr(collected, "collection_status", getattr(collected, "status", "success")) or "unknown"
+    ).strip().lower()
+    if not bool(getattr(collected, "complete", True)) or collection_status != "success":
+        raise InterfaceInventorySyncError(
+            "snmp_interface_walk_incomplete",
+            "SNMP 接口表读取不完整，已保留现有设备接口清单；请稍后重试。",
+        )
+
+    coverage_status = str(getattr(collected, "coverage_status", "") or "").strip().lower()
+    expected_interface_count = getattr(collected, "expected_interface_count", None)
+    observed_interface_count = getattr(collected, "observed_interface_count", None)
+    if coverage_status and coverage_status != "verified":
+        expected_text = str(expected_interface_count) if expected_interface_count is not None else "unknown"
+        observed_text = str(observed_interface_count) if observed_interface_count is not None else "unknown"
+        raise InterfaceInventorySyncError(
+            "snmp_interface_coverage_unverified",
+            "SNMP 接口清单覆盖未验证 "
+            f"(coverage_status={coverage_status}, ifNumber={expected_text}, observed={observed_text})；"
+            "已保留现有设备接口清单。",
+        )
+
     _log_skipped_interface_names(device, collected, "SNMP interface inventory")
     valid_interfaces = []
     for item in collected or []:
@@ -726,23 +780,31 @@ def refresh_snmp_interface_inventory(device_id: str) -> dict[str, Any]:
         "device_id": device_id,
         "interface_count": len(valid_interfaces),
         "updated_count": updated_count,
+        "coverage_status": coverage_status or "unknown",
+        "expected_interface_count": expected_interface_count,
+        "observed_interface_count": (
+            observed_interface_count
+            if observed_interface_count is not None
+            else len({item["if_index"] for item in valid_interfaces})
+        ),
     }
 
 
 def refresh_snmp_interface_status(device_id: str) -> dict[str, Any]:
     """Read one device's IF-MIB status table (name, status, MAC, MTU) on demand.
 
-    Read-only towards the device (SNMP GET/WALK). Only the shared ``interfaces``
-    rows are refreshed; CLI snapshots, ip_inventory, VLANs and IPAM records are
-    left untouched. Unlike ``refresh_snmp_interface_inventory`` (names/indexes
-    only) this also stores ``ifPhysAddress`` so IPAM can show interface MACs.
+    Read-only towards the device (SNMP GET/WALK). Refreshes the shared
+    ``interfaces`` rows and, where available, SNMP evidence for SVI capacity.
+    Also stores ``ifPhysAddress`` so IPAM can show interface MACs.
     """
     device = _load_device(device_id)
     from netops.engine.services.snmp_collection_policy_service import is_snmp_collection_enabled
 
     if not is_snmp_collection_enabled(device):
         raise InterfaceInventorySyncError("snmp_collection_disabled", "该设备已关闭 SNMP 采集。")
-    domains = _collect_snmp_interface_domains(device, collect_interfaces=True, collect_vlans=False)
+    domains = _collect_snmp_interface_domains(
+        device, collect_interfaces=True, collect_vlans=False, collect_carrier_capacity=True,
+    )
     errors = domains.get("errors") or {}
     if not domains.get("configured"):
         reason = str(errors.get("credentials") or "")
@@ -772,6 +834,7 @@ def refresh_snmp_interface_status(device_id: str) -> dict[str, Any]:
         "mac_count": with_mac,
         "mac_complete": bool(domains["complete"].get("interface_mac")),
         "skipped_interfaces": skipped,
+        "carrier_capacity": domains.get("carrier_capacity"),
     }
 
 
@@ -802,10 +865,8 @@ def _upsert_snmp_interfaces(device: dict[str, Any], snmp_interfaces: list[dict[s
             if not key:
                 continue
 
-            admin_stat = _normalize_status(item.get("admin_status") or item.get("status"))
+            admin_stat = _normalize_status(item.get("admin_status"))
             oper_stat = _normalize_status(item.get("status") or item.get("oper_status"))
-            if oper_stat == "unknown" and admin_stat in ("up", "down"):
-                oper_stat = admin_stat
             complete_state = admin_stat != "unknown" and oper_stat != "unknown"
             partial_state = not complete_state and (
                 admin_stat != "unknown" or oper_stat != "unknown"
@@ -1154,6 +1215,12 @@ def _upsert_interfaces(
     interface_rows: list[dict[str, Any]],
     *,
     status_source: str = "snmp",
+    # P0-05 (doc ch.2.1/2.5/7.2): True preserves every existing caller's exact
+    # current behavior. Pass False only when the caller KNOWS this round's
+    # interface list may be an incomplete view of the device (e.g. an SNMP
+    # walk that finished cleanly under a restrictive SNMP View) -- that round
+    # must not be trusted to decide that an absent interface is really gone.
+    coverage_verified: bool = True,
 ) -> int:
     if not interface_rows:
         return 0
@@ -1183,8 +1250,22 @@ def _upsert_interfaces(
         # (SNMP IP-MIB frequently removes down interfaces from operational tables),
         # while still clearing stale IPs from active UP interfaces that genuinely
         # dropped their IP configuration.
+        #
+        # P0-05 safety note: "missing from this round's records" is NOT the same
+        # guarantee for every collection round. A full CLI snapshot (``display
+        # interface brief``-style output) enumerates every interface the device
+        # has, so an interface absent from it really is absent. An SNMP-sourced
+        # round can report walk_status="complete" (collect_interface_status_data
+        # finished cleanly) while an SNMP View restriction still silently hides
+        # a subset of real interfaces -- exactly doc ch.2.1/2.5's canonical risk.
+        # ``coverage_verified`` defaults to True so every existing caller (and
+        # the existing test contract in test_collection_regressions.py) keeps
+        # today's exact behavior unless a caller EXPLICITLY asserts that this
+        # round's completeness is unverified -- the real production call site
+        # in collect_interface_status_target() does this for the SNMP path.
+        safe_to_clear_missing_ips = coverage_verified
         down_states = {"down", "admin_down", "administratively down", "shutdown", "notpresent", "lowerlayerdown"}
-        for row in existing_rows:
+        for row in (existing_rows if safe_to_clear_missing_ips else ()):
             if normalize_interface_name(row["interface_name"]) not in current_keys:
                 row_admin = str(row["admin_status"] or "").strip().lower()
                 row_oper = str(row["oper_status"] or "").strip().lower()
@@ -1347,6 +1428,7 @@ def _collect_interface_status_target(
         # VLAN inventory uses the CMDB CLI snapshot path below, avoiding a
         # duplicate Q-BRIDGE walk during the interface inventory task.
         collect_vlans=False,
+        collect_carrier_capacity=collect_interfaces,
     )
     snmp_interfaces = domains.get("interfaces") if domains["complete"]["interface_status"] else None
     snmp_addresses = domains.get("addresses") if domains["complete"]["interface_addresses"] else None
@@ -1458,7 +1540,17 @@ def _collect_interface_status_target(
         address_snapshot_available=bool(snmp_addresses),
     ) if collect_interfaces else ({}, [])
 
-    updated = _upsert_interfaces(device, rows, status_source=status_source) if collect_interfaces else 0
+    # P0-05: collect_interface_status_data() finishing without raising only
+    # proves the required IF-MIB tables agreed with each other -- it does NOT
+    # independently confirm the device's full interface list was captured (no
+    # ifNumber/CLI cross-check is wired into that path). An SNMP View that
+    # consistently restricts all three tables to the same subset would still
+    # look "complete" here. Only trust IP-clearing-on-absence when this
+    # round's source is the full CLI snapshot.
+    updated = _upsert_interfaces(
+        device, rows, status_source=status_source,
+        coverage_verified=(status_source != "snmp"),
+    ) if collect_interfaces else 0
     description_updated = 0
     if description_category.get("success") and description_category.get("parse_status") == "matched":
         description_updated = _upsert_interface_descriptions(device_id, descriptions)
@@ -1508,6 +1600,7 @@ def _collect_interface_status_target(
             "errors": dict(domains.get("errors") or {}),
         },
         "vlan_transport": "ssh" if collect_vlans and not vlan_cli_error else ("failed" if vlan_cli_error else "disabled"),
+        "carrier_capacity": domains.get("carrier_capacity"),
         "description_updated_count": description_updated,
         "vlan_projection": vlan_projection,
         "unknown_status_count": unknown,

@@ -9,15 +9,22 @@ database or device.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import re
+import shutil
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 import yaml
-from netops.engine.services.snmp_collection_policy_service import is_snmp_collection_enabled
+from netops.engine.services.snmp_collection_policy_service import (
+    SNMP_COLLECTION_TIMEOUT_MS,
+    SNMP_COLLECTION_TIMEOUT_SECONDS,
+    is_snmp_collection_enabled,
+)
 
 from .monitoring_oid_catalog import (
     OID_CATALOG_VERSION,
@@ -39,7 +46,40 @@ _DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([smh]?)\s*$", re.I)
 _NUMERIC_OID_RE = re.compile(r"^\.?\d+(?:\.\d+)+$")
 _MIB_OID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*::[A-Za-z][A-Za-z0-9_-]*(?:\.\d+)*$")
 _METRIC_NAME_RE = re.compile(r"^[a-zA-Z_:][a-zA-Z0-9_:]*$")
-_COMPILER_VERSION = "monitoring-compiler-1.1.0"
+_COMPILER_VERSION = "monitoring-compiler-1.1.1"
+
+
+def _normalize_snmp_port(raw_port: Any) -> int:
+    if raw_port is None or str(raw_port).strip() in {"", "0"}:
+        return 161
+    if isinstance(raw_port, bool) or (isinstance(raw_port, float) and not raw_port.is_integer()):
+        raise CompileError("SNMP_PORT_INVALID")
+    try:
+        port = int(raw_port)
+    except (TypeError, ValueError) as exc:
+        raise CompileError("SNMP_PORT_INVALID") from exc
+    if not 1 <= port <= 65535:
+        raise CompileError("SNMP_PORT_INVALID")
+    return port
+
+
+def _snmp_exporter_target(host: str, port: int) -> str:
+    """Format an SNMP endpoint for the exporter, preserving default-port labels."""
+    target = str(host or "").strip()
+    if not target:
+        return target
+    if port == 161:
+        return target
+
+    try:
+        address = ipaddress.ip_address(target)
+    except ValueError:
+        host_target = target
+    else:
+        host_target = f"[{target}]" if address.version == 6 else target
+    return f"{host_target}:{port}"
+
+
 _LEGACY_LOOKUP_METADATA = {
     "ifName": ("1.3.6.1.2.1.31.1.1.1.1", "DisplayString"),
     "ifDescr": ("1.3.6.1.2.1.2.2.1.2", "DisplayString"),
@@ -59,7 +99,7 @@ _BASELINE_EXPORTER_VARIANTS: dict[str, dict[str, Any]] = {
         "generator_version": f"snmp_exporter-config-v1/{OID_CATALOG_VERSION}",
         "max_repetitions": 25,
         "retries": 2,
-        "request_timeout_ms": 3000,
+        "request_timeout_ms": SNMP_COLLECTION_TIMEOUT_MS,
     },
     "generic_system_std": {
         "id": "variant-generic-system-std",
@@ -69,7 +109,7 @@ _BASELINE_EXPORTER_VARIANTS: dict[str, dict[str, Any]] = {
         "generator_version": f"snmp_exporter-config-v1/{OID_CATALOG_VERSION}",
         "max_repetitions": 10,
         "retries": 2,
-        "request_timeout_ms": 3000,
+        "request_timeout_ms": SNMP_COLLECTION_TIMEOUT_MS,
     },
 }
 
@@ -318,7 +358,7 @@ def render_exporter_modules(
         exporter_config = _parse_variant_oid_config(exporter_config, include_unit=False)
         exporter_config["max_repetitions"] = int(variant.get("max_repetitions") or 25)
         exporter_config["retries"] = int(variant.get("retries") or 2)
-        timeout_ms = int(variant.get("request_timeout_ms") or 3000)
+        timeout_ms = int(variant.get("request_timeout_ms") or SNMP_COLLECTION_TIMEOUT_MS)
         exporter_config["timeout"] = f"{timeout_ms / 1000:g}s"
         output[variant_key] = exporter_config
     return output
@@ -381,6 +421,7 @@ class Assignment:
     id: str
     asset_id: str
     target: str
+    snmp_port: int
     collector_id: str
     module_variant_id: str
     module_key: str
@@ -408,6 +449,7 @@ class Assignment:
             "asset_id": self.asset_id,
             "hostname": self.hostname,
             "target": self.target,
+            "snmp_port": self.snmp_port,
             "collector_id": self.collector_id,
             "module_variant_id": self.module_variant_id,
             "module_key": self.module_key,
@@ -851,11 +893,14 @@ def build_assignments(
                     raise CompileError(f"DUPLICATE_WALK: asset={asset_id} fingerprint={walk_fingerprint}")
                 walk_seen[walk_key] = variant_key
             interval = duration_seconds(entry.get("interval", entry.get("interval_seconds", 60)), field="interval")
-            scrape_timeout = duration_seconds(entry.get("scrape_timeout", entry.get("scrape_timeout_seconds", 20)), field="scrape_timeout")
+            scrape_timeout = duration_seconds(entry.get("scrape_timeout", entry.get("scrape_timeout_seconds", SNMP_COLLECTION_TIMEOUT_SECONDS)), field="scrape_timeout")
             if scrape_timeout >= interval:
                 raise CompileError(f"TIMEOUT_INVALID: scrape_timeout ({scrape_timeout}s) must be less than interval ({interval}s)")
+            snmp_port = _normalize_snmp_port(device.get("snmp_port"))
             assignment_payload = {
                 "asset_id": asset_id,
+                "target": target,
+                "snmp_port": snmp_port,
                 "collector_id": collector_id,
                 "module_variant_id": str(variant.get("id") or ""),
                 "auth_alias": auth_alias,
@@ -880,6 +925,7 @@ def build_assignments(
                 asset_id=asset_id,
                 hostname=hostname,
                 target=target,
+                snmp_port=snmp_port,
                 collector_id=collector_id,
                 module_variant_id=str(variant.get("id") or ""),
                 module_key=str(module.get("module_key") or module_key),
@@ -918,12 +964,24 @@ def render_target_snapshot(assignments: Iterable[Mapping[str, Any]], *, collecto
             continue
         if collector_id and str(assignment.get("collector_id")) != collector_id:
             continue
-        interval = int(assignment.get("interval_seconds") or 60)
-        timeout = int(assignment.get("scrape_timeout_seconds") or 20)
+        interval_value = assignment.get("interval_seconds")
+        timeout_value = assignment.get("scrape_timeout_seconds")
+        interval = duration_seconds(
+            60 if interval_value is None else interval_value,
+            field="interval",
+        )
+        timeout = duration_seconds(
+            SNMP_COLLECTION_TIMEOUT_SECONDS if timeout_value is None else timeout_value,
+            field="scrape_timeout",
+        )
         if timeout >= interval:
             raise CompileError("TIMEOUT_INVALID: scrape timeout must be less than interval")
         hostname = str(assignment.get("hostname") or "").strip()
         target = str(assignment.get("target") or "").strip()
+        exporter_target = _snmp_exporter_target(
+            target,
+            _normalize_snmp_port(assignment.get("snmp_port")),
+        )
         labels = {
             "nexora_asset_id": str(assignment.get("asset_id") or ""),
             "nexora_hostname": hostname or target,
@@ -940,7 +998,7 @@ def render_target_snapshot(assignments: Iterable[Mapping[str, Any]], *, collecto
         }
         if not labels["nexora_auth"].startswith("auth_"):
             raise CompileError("AUTH_ALIAS_INVALID")
-        output.append({"targets": [str(assignment.get("target") or "")], "labels": labels})
+        output.append({"targets": [exporter_target], "labels": labels})
     return sorted(output, key=lambda item: (item["labels"].get("nexora_asset_id", ""), item["labels"].get("nexora_module", "")))
 
 
@@ -963,7 +1021,10 @@ def render_server_targets(servers: Iterable[Mapping[str, Any]] = ()) -> tuple[li
 
         is_windows = "windows" in platform or "win" in platform
         port = 9182 if is_windows else 9100
-        target_addr = f"{ip}:{port}"
+        ip_host = ip
+        if ":" in ip and not (ip.startswith("[") and ip.endswith("]")):
+            ip_host = f"[{ip}]"
+        target_addr = f"{ip_host}:{port}"
 
         labels: dict[str, str] = {
             "instance": target_addr,
@@ -988,6 +1049,18 @@ def render_server_targets(servers: Iterable[Mapping[str, Any]] = ()) -> tuple[li
         priority = (status_rank, tenant_rank, asset_id)
         targets_by_addr = windows_targets_by_addr if is_windows else linux_targets_by_addr
         existing = targets_by_addr.get(target_addr)
+        if existing is not None:
+            existing_labels = existing[1].get("labels") or {}
+            existing_asset = str(existing_labels.get("asset_id") or "").strip()
+            same_asset = bool(asset_id and existing_asset and asset_id == existing_asset)
+            conflicting_scope = any(
+                existing_labels.get(scope_label)
+                and labels.get(scope_label)
+                and existing_labels[scope_label] != labels[scope_label]
+                for scope_label in ("tenant_id", "site_id")
+            )
+            if conflicting_scope and not same_asset:
+                raise CompileError("SERVER_TARGET_SCOPE_CONFLICT: duplicate address has conflicting scope")
         if existing is None or priority > existing[0]:
             targets_by_addr[target_addr] = (priority, entry)
 
@@ -1029,12 +1102,12 @@ def _profile_metric_relabel_configs(interface_profiles: Iterable[Mapping[str, An
     """Attach CMDB interface profile labels after SNMP exporter lookup labels exist."""
     default_rules = [
         {
-            "source_labels": ["ifName"], "regex": ".+", "target_label": "interface_role",
+            "source_labels": ["__name__"], "regex": "^ifName$", "target_label": "interface_role",
             "replacement": "unclassified", "action": "replace",
         },
         *[
             {
-                "source_labels": ["ifName"], "regex": ".+", "target_label": label,
+                "source_labels": ["__name__"], "regex": "^ifName$", "target_label": label,
                 "replacement": value, "action": "replace",
             }
             for label, value in (
@@ -1044,13 +1117,27 @@ def _profile_metric_relabel_configs(interface_profiles: Iterable[Mapping[str, An
             )
         ],
     ]
-    grouped: dict[tuple[str, str, str, str], list[tuple[str, str]]] = {}
+    profiles_by_identity: dict[tuple[str, str, int], set[tuple[str, str, str, str]]] = {}
     for value in interface_profiles:
         profile = _row(value)
+        tenant_id = str(profile.get("tenant_id") or "").strip()
         asset_id = str(profile.get("asset_id") or "").strip()
-        interface_name = str(profile.get("interface_name") or "").strip()
-        if not asset_id or not interface_name:
+        if_index_value = profile.get("if_index")
+        if isinstance(if_index_value, bool):
             continue
+        if isinstance(if_index_value, int):
+            if_index = int(if_index_value)
+        elif isinstance(if_index_value, float) and if_index_value.is_integer():
+            if_index = int(if_index_value)
+        elif isinstance(if_index_value, str) and re.fullmatch(r"\+?\d+", if_index_value.strip()):
+            if_index = int(if_index_value.strip())
+        else:
+            continue
+        if if_index <= 0:
+            continue
+        if not tenant_id or not asset_id or ";" in tenant_id or ";" in asset_id:
+            continue
+
         role = str(profile.get("interface_role") or "unclassified").strip().lower() or "unclassified"
         try:
             warn = f"{float(profile.get('utilization_warn_pct', 60)):g}"
@@ -1058,13 +1145,23 @@ def _profile_metric_relabel_configs(interface_profiles: Iterable[Mapping[str, An
             critical = f"{float(profile.get('utilization_critical_pct', 90)):g}"
         except (TypeError, ValueError):
             warn, high, critical = "60", "75", "90"
-        grouped.setdefault((role, warn, high, critical), []).append((asset_id, interface_name))
+        identity = (tenant_id, asset_id, if_index)
+        profiles_by_identity.setdefault(identity, set()).add((role, warn, high, critical))
+
+    grouped: dict[tuple[str, str, str, str], list[tuple[str, str, int]]] = {}
+    for identity, profiles in profiles_by_identity.items():
+        # Duplicate CMDB rows with different policy are ambiguous.  Leave the
+        # ifName metadata series on the existing default labels in that case.
+        if len(profiles) != 1:
+            continue
+        profile = next(iter(profiles))
+        grouped.setdefault(profile, []).append(identity)
 
     configured_rules: list[dict[str, Any]] = []
     for (role, warn, high, critical), identities in sorted(grouped.items()):
         alternatives = [
-            f"{re.escape(asset_id)};{re.escape(interface_name)}"
-            for asset_id, interface_name in sorted(set(identities))
+            f"ifName;{re.escape(tenant_id)};{re.escape(asset_id)};{if_index}"
+            for tenant_id, asset_id, if_index in sorted(set(identities))
         ]
         # Bound each RE2 expression while reducing relabel rule count for common profiles.
         for offset in range(0, len(alternatives), 128):
@@ -1076,7 +1173,7 @@ def _profile_metric_relabel_configs(interface_profiles: Iterable[Mapping[str, An
                 ("utilization_critical_pct", critical),
             ):
                 configured_rules.append({
-                    "source_labels": ["asset_id", "ifName"],
+                    "source_labels": ["__name__", "tenant_id", "asset_id", "ifIndex"],
                     "separator": ";",
                     "regex": regex,
                     "target_label": label,
@@ -1094,6 +1191,7 @@ def render_vmagent_config(
     scrape_configs = [
         {
             "job_name": "network_snmp",
+            "scrape_timeout": f"{SNMP_COLLECTION_TIMEOUT_SECONDS}s",
             "file_sd_configs": [{"files": [snapshot_path]}],
             "metrics_path": "/snmp",
             "relabel_configs": [
@@ -1170,6 +1268,47 @@ def render_vmagent_config(
 
 
 
+_SNMPV3_AUTH_PROTOCOL_MAP: dict[str, str] = {
+    "md5": "MD5",
+    "sha": "SHA",
+    "sha1": "SHA",
+    "sha224": "SHA224",
+    "sha256": "SHA256",
+    "sha384": "SHA384",
+    "sha512": "SHA512",
+}
+
+_SNMPV3_PRIV_PROTOCOL_MAP: dict[str, str] = {
+    "des": "DES",
+    "aes": "AES",
+    "aes128": "AES",
+    "aes192": "AES192",
+    "aes192c": "AES192C",
+    "aes192blumenthal": "AES192C",
+    "aes256": "AES256",
+    "aes256c": "AES256C",
+    "aes256blumenthal": "AES256C",
+}
+
+
+def _normalize_snmpv3_auth_protocol(value: Any, *, alias: str) -> str:
+    raw = str(value or "SHA").strip()
+    compact = re.sub(r"[^a-z0-9]+", "", raw.lower())
+    mapped = _SNMPV3_AUTH_PROTOCOL_MAP.get(compact)
+    if not mapped:
+        raise CompileError(f"AUTH_INVALID: {alias} has unsupported SNMPv3 auth_protocol {raw!r}")
+    return mapped
+
+
+def _normalize_snmpv3_priv_protocol(value: Any, *, alias: str) -> str:
+    raw = str(value or "AES").strip()
+    compact = re.sub(r"[^a-z0-9]+", "", raw.lower())
+    mapped = _SNMPV3_PRIV_PROTOCOL_MAP.get(compact)
+    if not mapped:
+        raise CompileError(f"AUTH_INVALID: {alias} has unsupported SNMPv3 priv_protocol {raw!r}")
+    return mapped
+
+
 def render_auth_aliases(credentials: Iterable[Mapping[str, Any]], aliases: Mapping[str, str] | None = None) -> dict[str, Any]:
     """Render exporter auth config from internal records without exposing secrets in labels."""
     output: dict[str, Any] = {}
@@ -1184,19 +1323,21 @@ def render_auth_aliases(credentials: Iterable[Mapping[str, Any]], aliases: Mappi
             raise CompileError("AUTH_ALIAS_INVALID")
         credential_type = str(credential.get("credential_type") or "snmpv2").lower()
         if credential_type in {"snmpv3", "snmp_v3"}:
-            auth: dict[str, Any] = {"version": 3}
-            auth.update({
-                "username": credential.get("username") or "",
-                "security_level": credential.get("security_level") or "authPriv",
-                "auth_protocol": credential.get("auth_protocol") or "SHA",
+            security_level_raw = str(credential.get("security_level") or "authPriv").strip()
+            security_level = security_level_raw.lower()
+            username = credential.get("username") or ""
+            if not username or security_level not in {"noauthnopriv", "authnopriv", "authpriv"}:
+                raise CompileError(f"AUTH_INVALID: {alias} has an invalid SNMPv3 security level or username")
+            auth: dict[str, Any] = {
+                "version": 3,
+                "username": username,
+                "security_level": security_level_raw,
+                "auth_protocol": _normalize_snmpv3_auth_protocol(credential.get("auth_protocol") or "SHA", alias=alias),
                 "password": credential.get("password") or credential.get("decrypted_password") or "",
-                "priv_protocol": credential.get("priv_protocol") or "AES",
+                "priv_protocol": _normalize_snmpv3_priv_protocol(credential.get("priv_protocol") or "AES", alias=alias),
                 "priv_password": credential.get("priv_password") or "",
                 "context_name": credential.get("context_name") or "",
-            })
-            security_level = str(auth["security_level"]).lower()
-            if not auth["username"] or security_level not in {"noauthnopriv", "authnopriv", "authpriv"}:
-                raise CompileError(f"AUTH_INVALID: {alias} has an invalid SNMPv3 security level or username")
+            }
             if security_level != "noauthnopriv" and not auth["password"]:
                 raise CompileError(f"AUTH_INVALID: {alias} requires an SNMPv3 auth password")
             if security_level == "authpriv" and not auth["priv_password"]:
@@ -1221,6 +1362,7 @@ def compile_artifact(
     servers: Iterable[Mapping[str, Any]] = (),
     interface_profiles: Iterable[Mapping[str, Any]] = (),
     output_root: str | Path | None = None,
+    use_version_subdir: bool = False,
     compiler_version: str = _COMPILER_VERSION,
 ) -> dict[str, Any]:
     """Build a versioned artifact; writes atomically only when ``output_root`` is supplied."""
@@ -1345,31 +1487,31 @@ def compile_artifact(
     files["manifest.json"] = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
     artifact_path = None
     if output_root is not None:
-        root = Path(output_root) / f"artifact-v{int(config_version):08d}"
-        temp = root.with_name(root.name + ".tmp")
-        if temp.exists():
-            for child in sorted(temp.rglob("*"), reverse=True):
-                if child.is_file(): child.unlink()
-                elif child.is_dir(): child.rmdir()
-            temp.rmdir()
-        for name, content in files.items():
-            destination = temp / name
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_text(content, encoding="utf-8")
-            if name.endswith("auth.yml") or name.endswith("snmp.yml"):
-                try:
-                    destination.chmod(0o600)
-                except OSError:
-                    # Windows ACLs are managed by the deployment service; do
-                    # not make artifact publication fail on chmod semantics.
-                    pass
+        if use_version_subdir:
+            root = Path(output_root) / "versions" / f"{int(config_version):08d}"
+        else:
+            root = Path(output_root) / f"artifact-v{int(config_version):08d}"
         root.parent.mkdir(parents=True, exist_ok=True)
-        if root.exists():
-            for child in sorted(root.rglob("*"), reverse=True):
-                if child.is_file(): child.unlink()
-                elif child.is_dir(): child.rmdir()
-            root.rmdir()
-        temp.replace(root)
+        temp = root.with_name(f".{root.name}.tmp-{uuid.uuid4().hex[:10]}")
+        try:
+            for name, content in files.items():
+                destination = temp / name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_text(content, encoding="utf-8")
+                if name.endswith("auth.yml") or name.endswith("snmp.yml"):
+                    try:
+                        destination.chmod(0o600)
+                    except OSError:
+                        # Windows ACLs are managed by the deployment service; do
+                        # not make artifact publication fail on chmod semantics.
+                        pass
+            if root.exists():
+                shutil.rmtree(root)
+            temp.replace(root)
+        except Exception:
+            if temp.exists():
+                shutil.rmtree(temp, ignore_errors=True)
+            raise
         artifact_path = str(root)
     return {"manifest": manifest, "files": files, "artifact_path": artifact_path, "snapshot": snapshot}
 

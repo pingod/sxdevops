@@ -29,6 +29,88 @@ def _collector_user(device: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _collect_config_interface_addresses(
+    device: dict[str, Any], session, *, parser_platform: str = "",
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Capture configured primary and secondary interface IPs when supported."""
+    from netops.engine.services.interface_config_parser import (
+        interface_config_command_for_platform,
+        parse_interface_config_blocks,
+    )
+
+    platform = str(
+        parser_platform
+        or device.get("profile_parser_platform")
+        or device.get("parser_platform")
+        or device.get("platform")
+        or ""
+    )
+    command = interface_config_command_for_platform(platform)
+    send_command = getattr(session, "send_command", None)
+    if not command or not callable(send_command):
+        return [], {}
+
+    try:
+        command_result = send_command(command)
+    except Exception as exc:
+        raise RuntimeError(
+            f"接口配置地址补充失败 ({type(exc).__name__})"
+        ) from exc
+    if isinstance(command_result, str):
+        raw_text = command_result
+    else:
+        if getattr(command_result, "success", True) is False:
+            raise RuntimeError("接口配置地址补充命令执行失败")
+        raw_text = str(getattr(command_result, "output", "") or "")
+    if not raw_text.strip() or _has_truncation_marker(raw_text):
+        raise RuntimeError("接口配置地址补充结果为空、分页或已截断")
+
+    parsed = parse_interface_config_blocks(raw_text)
+    interface_blocks = parsed.get("interfaces") or []
+    if not interface_blocks:
+        raise RuntimeError("接口配置地址补充没有可确认的接口块")
+
+    addresses: list[dict[str, Any]] = []
+    for source in parsed.get("addresses") or []:
+        interface_name = str(source.get("interface") or "").strip()
+        ip_address = str(source.get("ip_address") or "").strip()
+        prefix_length = source.get("prefix_length")
+        if (
+            not interface_name
+            or not ip_address
+            or prefix_length is None
+            or not _looks_like_cmdb_ip_interface_name(interface_name)
+        ):
+            raise RuntimeError("接口配置地址补充包含无效接口、地址或掩码")
+
+        raw_context = str(
+            source.get("local_context_key")
+            or source.get("vrf_name")
+            or ""
+        ).strip()
+        context_type, local_context_key, local_context_name = _cli_interface_context(
+            device, raw_context, parser_platform=platform,
+        )
+        addresses.append({
+            "interface": interface_name,
+            "ip_address": ip_address,
+            "prefix_length": prefix_length,
+            "context_source": "cli",
+            "context_type": context_type,
+            "local_context_key": local_context_key,
+            "local_context_name": local_context_name,
+            "is_secondary": bool(source.get("is_secondary")),
+        })
+
+    return addresses, {
+        "command": command,
+        "parser": "interface_config_parser",
+        "interface_count": len(interface_blocks),
+        "address_count": len(addresses),
+        "secondary_address_count": sum(bool(item.get("is_secondary")) for item in addresses),
+    }
+
+
 def _action_record_limit(action_code: str) -> int:
     conn = get_db_connection()
     try:
@@ -76,6 +158,40 @@ def _validate_cli_category(category: dict[str, Any], action_code: str, *, allow_
     if any(not isinstance(item, dict) for item in records):
         raise RuntimeError(f"{action_code} CLI记录格式无效")
     return list(records)
+
+
+def _merge_huawei_vrp5_vlan_table_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Join Huawei VRP5 VLAN membership and detail tables on VLAN ID."""
+    by_vlan: dict[str, dict[str, Any]] = {}
+    for record in records:
+        if not isinstance(record, dict):
+            raise RuntimeError("华为 VRP5 VLAN 解析记录格式无效")
+        vlan_id = _cmdb_record_value(record, "vlan_id", "vid")
+        if not vlan_id:
+            raise RuntimeError("华为 VRP5 VLAN 记录缺少 VLAN ID")
+        row = by_vlan.setdefault(vlan_id, {
+            "VLAN_ID": vlan_id,
+            "VLAN_NAME": "",
+            "VLAN_STATUS": "",
+            "PORT_LINES": [],
+        })
+        vlan_name = _cmdb_record_value(record, "vlan_name", "description")
+        if vlan_name:
+            row["VLAN_NAME"] = vlan_name
+        vlan_status = _cmdb_record_value(record, "vlan_status", "status")
+        if vlan_status:
+            row["VLAN_STATUS"] = vlan_status
+        row["PORT_LINES"].extend(_cmdb_record_values(record, "ports"))
+
+    return [
+        {
+            "VLAN_ID": vlan_id,
+            "VLAN_NAME": str(row["VLAN_NAME"] or "").strip(),
+            "VLAN_STATUS": str(row["VLAN_STATUS"] or "").strip(),
+            "PORTS": " ".join(str(value).strip() for value in row["PORT_LINES"] if str(value).strip()),
+        }
+        for vlan_id, row in sorted(by_vlan.items(), key=lambda item: int(item[0]))
+    ]
 
 
 def _collect_cli_ip_addresses(
@@ -182,6 +298,34 @@ def _collect_cli_ip_addresses(
             })
             interface_addresses[address_identity] = address_row
 
+    config_addresses, config_metadata = _collect_config_interface_addresses(
+        device, session, parser_platform=str(result.get("parser_platform") or ""),
+    )
+    for address in config_addresses:
+        interface_name = str(address["interface"])
+        interface_key = normalize_interface_name(interface_name)
+        interface_addresses = by_interface.setdefault(interface_key, {})
+        ip_address = str(address["ip_address"])
+        prefix_length = int(address["prefix_length"])
+        context_type = str(address.get("context_type") or "unknown")
+        local_context_key = str(address.get("local_context_key") or "")
+        address_identity = (ip_address, prefix_length, context_type, local_context_key)
+
+        # Config blocks can resolve the VRF for an IP-MIB/brief row whose
+        # context was unknown. Prefer the authoritative interface config row
+        # for the same address and prefix instead of projecting both copies.
+        if context_type != "unknown":
+            for existing_identity in list(interface_addresses):
+                if (
+                    existing_identity[0] == ip_address
+                    and existing_identity[1] == prefix_length
+                    and existing_identity[2] == "unknown"
+                ):
+                    interface_addresses.pop(existing_identity, None)
+        interface_addresses.setdefault(address_identity, {
+            key: value for key, value in address.items() if key != "is_secondary"
+        })
+
     address_count = sum(len(items) for items in by_interface.values())
     if address_count >= _action_record_limit("get_ip_interfaces"):
         raise RuntimeError("接口IP CLI结果触及记录上限，不能确认快照完整")
@@ -198,6 +342,8 @@ def _collect_cli_ip_addresses(
         )
         if result.get(key) not in (None, "")
     }
+    if config_metadata:
+        action_metadata["interface_config_addresses"] = config_metadata
     return [
         address
         for interface_key in sorted(by_interface)
@@ -783,6 +929,9 @@ def collect_cmdb_interface_status_target(
             vlan_category = by_category.get("vlan") or {}
             try:
                 vlan_records = _validate_cli_category(vlan_category, "get_vlan_table")
+                template_name = str(vlan_category.get("template") or "").replace("\\", "/").rsplit("/", 1)[-1].casefold()
+                if template_name == "huawei_vrp5_display_vlan.textfsm":
+                    vlan_records = _merge_huawei_vrp5_vlan_table_records(vlan_records)
                 results["vlans"] = _persist_vlan_snapshot(
                     device_id,
                     vlan_records,

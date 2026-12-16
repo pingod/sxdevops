@@ -6,10 +6,8 @@ import asyncio
 from collections.abc import Mapping
 from typing import Any
 
+from netops.engine.services.snmp_collection_policy_service import SNMP_COLLECTION_TIMEOUT_SECONDS
 from netops.engine.services.vault_service import resolve_collector_credentials
-
-
-ROUTING_NEIGHBOR_SNMP_TIMEOUT_SECONDS = 8.0
 
 
 def _snmp_transport(device: Mapping[str, Any], credentials: Mapping[str, Any] | None = None) -> tuple[str, str | Mapping[str, Any], int, str]:
@@ -47,7 +45,7 @@ def collect_device_routing_neighbors_snmp(
     protocol: str,
     *,
     snmp_credentials: Mapping[str, Any] | None = None,
-    timeout: float = ROUTING_NEIGHBOR_SNMP_TIMEOUT_SECONDS,
+    timeout: float = SNMP_COLLECTION_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """Return one complete BGP/OSPF SNMP snapshot or raise without partial rows.
 
@@ -70,10 +68,15 @@ def collect_device_routing_neighbors_snmp(
         port,
         version=version,
         timeout=max(1.0, float(timeout)),
+        **({"platform": str(device.get("platform") or device.get("vendor") or "")}
+           if normalized_protocol == "bgp" else {}),
     ))
     if not isinstance(records, list):
         raise RuntimeError("SNMP routing-neighbor collector returned an invalid result")
+    collection_status = str(getattr(records, "collection_status", "success") or "success")
     if not records:
+        if collection_status != "no_neighbors":
+            raise RuntimeError("SNMP routing-neighbor collector returned an empty unverified snapshot")
         return {"protocol": normalized_protocol, "status": "no_neighbors", "records": []}
     if any(not isinstance(record, dict) for record in records):
         raise RuntimeError("SNMP routing-neighbor snapshot contains invalid rows")

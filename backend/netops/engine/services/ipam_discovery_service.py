@@ -117,9 +117,9 @@ def _recent_minutes() -> int:
     except ValueError:
         pass
     try:
-        arp_interval_seconds = max(300, int(os.getenv("ARP_SWEEP_INTERVAL_SECONDS", "3600")))
+        arp_interval_seconds = max(300, int(os.getenv("ARP_SWEEP_INTERVAL_SECONDS", "600")))
     except ValueError:
-        arp_interval_seconds = 3600
+        arp_interval_seconds = 600
     # Two collection intervals plus two minutes of scheduler/device jitter.
     return min(max((arp_interval_seconds * 2 + 120 + 59) // 60, 1), 1440)
 
@@ -132,9 +132,17 @@ def _mac_recent_minutes() -> int:
     except ValueError:
         pass
     try:
-        endpoint_interval_seconds = max(300, int(os.getenv("ENDPOINT_FACT_INTERVAL_SECONDS", "3600")))
+        arp_interval_seconds = max(300, int(os.getenv("ARP_SWEEP_INTERVAL_SECONDS", "600")))
     except ValueError:
-        endpoint_interval_seconds = 3600
+        arp_interval_seconds = 600
+    try:
+        endpoint_interval_seconds = max(
+            300,
+            int(os.getenv("ENDPOINT_FACT_INTERVAL_SECONDS", str(arp_interval_seconds))),
+        )
+    except ValueError:
+        endpoint_interval_seconds = arp_interval_seconds
+    endpoint_interval_seconds = min(endpoint_interval_seconds, arp_interval_seconds)
     # Match the paired ARP/FDB schedule: tolerate one missed cycle plus jitter.
     return min(max((endpoint_interval_seconds * 2 + 120 + 59) // 60, 1), 10080)
 
@@ -2618,6 +2626,29 @@ def _classify_current_endpoint_rows(
         item['endpoint_class_reason'] = reason
 
 
+def _endpoint_inventory_observations(
+    items: list[dict[str, Any]], terminal_device_ids: set[str],
+) -> list[dict[str, Any]]:
+    """Keep L3 IP evidence and only current, proven edge MAC-only evidence."""
+    visible: list[dict[str, Any]] = []
+    for item in items:
+        source_type = str(item.get('source_type') or '').strip().lower()
+        source_device_id = str(item.get('source_device_id') or '')
+        if source_type in {'arp', 'ndp'} and item.get('ip'):
+            visible.append(item)
+        elif (
+            source_type == 'mac'
+            and source_device_id in terminal_device_ids
+            and item.get('path_classification') == 'access_edge'
+            and not item.get('path_ambiguity')
+            and item.get('evidence_status') == 'recent'
+            and item.get('coverage_complete')
+            and item.get('switch_port')
+        ):
+            visible.append(item)
+    return visible
+
+
 def _current_endpoint_identity(item: dict[str, Any]) -> tuple[str, ...]:
     space = str(item.get('address_space_id') or '')
     context = space or ':'.join(str(item.get(key) or '') for key in (
@@ -2627,6 +2658,103 @@ def _current_endpoint_identity(item: dict[str, Any]) -> tuple[str, ...]:
         str(item.get('tenant_id') or DEFAULT_TENANT_ID),
         str(item.get('site_id') or ''), context, str(item.get('ip') or ''),
     )
+
+
+def _collapse_pending_current_endpoint_duplicates(
+    items: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Merge identical current ARP identities from multiple devices, keeping all sources."""
+    grouped: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+    collapsed: list[dict[str, Any]] = []
+    for item in items:
+        address = _normalized_ip(item.get("ip"))
+        mac = _normalized_mac(item.get("mac"))
+        vlan = _normalize_vlan_number(item.get("vlan"))
+        tenant_id = str(item.get("tenant_id") or DEFAULT_TENANT_ID)
+        site_id = str(item.get("site_id") or "")
+        scope_status = str(item.get("scope_status") or "")
+        address_space_id = str(item.get("address_space_id") or "")
+        resolved_scope = scope_status == "resolved" and bool(address_space_id)
+        pending_scope = scope_status == "scope_pending" and not address_space_id
+        if (
+            item.get("source_type") != "arp"
+            or not (resolved_scope or pending_scope)
+            or not site_id or not address or not mac or not vlan
+            or not item.get("source_device_id")
+        ):
+            collapsed.append(item)
+            continue
+        if resolved_scope:
+            identity = (
+                "resolved", *_current_endpoint_identity(item), mac, vlan,
+            )
+        else:
+            identity = (
+                "pending", tenant_id, site_id, str(item.get("vrf_id") or ""),
+                str(item.get("context_type") or ""), address, mac, vlan,
+            )
+        grouped.setdefault(identity, []).append(item)
+
+    for group in grouped.values():
+        source_device_ids = [str(item.get("source_device_id") or "") for item in group]
+        if len(group) < 2 or len(set(source_device_ids)) != len(group):
+            collapsed.extend(group)
+            continue
+
+        group.sort(
+            key=lambda item: (
+                str(item.get("observed_at") or item.get("projected_at") or ""),
+                str(item.get("id") or ""),
+            ),
+            reverse=True,
+        )
+        representative = dict(group[0])
+        source_devices = {
+            str(item.get("source_device_id") or ""): str(
+                item.get("source_device_name") or item.get("source_device_id") or ""
+            )
+            for item in group
+        }
+        ordered_device_ids = sorted(source_devices)
+        representative["source_device_ids"] = ordered_device_ids
+        representative["source_device_names"] = [source_devices[key] for key in ordered_device_ids]
+        representative["coverage_complete"] = all(item.get("coverage_complete") for item in group)
+        class_rank = {"candidate": 0, "access_host": 1, "infrastructure": 2}
+        strongest_class = max(group, key=lambda item: class_rank.get(str(item.get("endpoint_class") or ""), -1))
+        representative["endpoint_class"] = strongest_class.get("endpoint_class")
+        representative["endpoint_class_reason"] = strongest_class.get("endpoint_class_reason")
+
+        paths = {
+            (str(item.get("switch_id") or item.get("switch_name") or ""), str(item.get("switch_port") or ""))
+            for item in group if item.get("switch_port")
+        }
+        if len(paths) > 1:
+            representative.update({
+                "switch_id": "",
+                "switch_name": "",
+                "switch_port": "",
+                "path_ambiguity": True,
+                "path_ambiguity_reason": "current_endpoint_sources_report_different_access_paths",
+                "path_classification": "",
+                "path_evidence": "",
+                "endpoint_class": "candidate",
+                "endpoint_class_reason": "current_endpoint_sources_report_different_access_paths",
+            })
+        elif paths:
+            path_device, switch_port = next(iter(paths))
+            path = next(
+                item for item in group
+                if str(item.get("switch_id") or item.get("switch_name") or "") == path_device
+                and str(item.get("switch_port") or "") == switch_port
+            )
+            representative.update({
+                "switch_id": path.get("switch_id") or "",
+                "switch_name": path.get("switch_name") or "",
+                "switch_port": switch_port,
+            })
+        collapsed.append(representative)
+
+    return collapsed
 
 
 def list_current_discovered_endpoints(
@@ -2651,10 +2779,11 @@ def list_current_discovered_endpoints(
         )
         fdb_projection = _current_fdb_endpoint_projection(conn)
         all_items = [*arp_projection, *ndp_projection, *fdb_projection]
-        # The terminal inventory is sourced only from explicitly classified
-        # access switches and APs. Keep other devices' observations in storage
-        # for IP locator/reconciliation, but do not present them as endpoint
-        # collection results here. Generic "switch" is not an access role.
+        # IP-to-MAC observations belong to the L3 device that answered ARP/ND,
+        # which is often a core gateway. Keep those IP observations visible;
+        # only MAC-only rows need an explicitly classified access/AP source.
+        # This prevents core gateway ARP rows from disappearing from endpoint
+        # discovery while avoiding uplink-only FDB rows as terminal inventory.
         source_device_ids = sorted({
             str(item.get("source_device_id") or "") for item in all_items
             if item.get("source_device_id")
@@ -2677,10 +2806,7 @@ def list_current_discovered_endpoints(
                     "wireless-ap", "无线ap", "无线接入点",
                 }
             }
-            all_items = [
-                item for item in all_items
-                if str(item.get("source_device_id") or "") in terminal_role_ids
-            ]
+            all_items = _endpoint_inventory_observations(all_items, set(terminal_role_ids))
         if visible_scopes is not None:
             all_items = [
                 item for item in all_items
@@ -2741,9 +2867,10 @@ def list_current_discovered_endpoints(
                 registration_status=registration_status,
             )
         ]
+        summary_items = _collapse_pending_current_endpoint_duplicates(scope_filtered_items)
         terminal_classes = {'access_host', 'candidate', 'mac_only'}
         filtered_source_items = [
-            item for item in scope_filtered_items
+            item for item in summary_items
             if endpoint_class == 'all'
             or (endpoint_class == 'terminal' and item.get('endpoint_class') in terminal_classes)
             or item.get('endpoint_class') == endpoint_class
@@ -2775,8 +2902,8 @@ def list_current_discovered_endpoints(
             and (not site_id.strip() or str(item.get("site_id") or "") == site_id.strip())
         }
         device_options = [{"id": key, "name": devices_by_id[key]} for key in sorted(devices_by_id)]
-        arp_items = [item for item in scope_filtered_items if item.get("ip")]
-        mac_items = [item for item in scope_filtered_items if not item.get("ip") and item.get("mac")]
+        arp_items = [item for item in summary_items if item.get("ip")]
+        mac_items = [item for item in summary_items if not item.get("ip") and item.get("mac")]
         distinct_ips: dict[tuple[str, ...], str] = {}
         class_rank = {'candidate': 0, 'access_host': 1, 'infrastructure': 2}
         for item in arp_items:
@@ -2785,9 +2912,9 @@ def list_current_discovered_endpoints(
             proposed = str(item.get('endpoint_class') or 'candidate')
             if class_rank.get(proposed, 0) >= class_rank.get(current, 0):
                 distinct_ips[key] = proposed
-        complete = bool(scope_filtered_items) and all(
+        complete = bool(summary_items) and all(
             item.get("coverage_complete") and item.get("scope_status") == "resolved"
-            and item.get("evidence_status") == "recent" for item in scope_filtered_items
+            and item.get("evidence_status") == "recent" for item in summary_items
         )
         summary = {
             "discovered_ip_count": len(arp_items),
@@ -2799,10 +2926,10 @@ def list_current_discovered_endpoints(
             "mac_only_count": len(mac_items),
             "registered_count": sum(item.get("registration_status") == "registered" for item in arp_items),
             "unregistered_count": sum(item.get("registration_status") == "unregistered" for item in arp_items),
-            "scope_pending_count": sum(item.get("scope_status") != "resolved" for item in scope_filtered_items),
-            "conflict_count": sum(bool(item.get("ip_mac_conflict")) for item in scope_filtered_items),
-            "path_ambiguity_count": sum(bool(item.get("path_ambiguity")) for item in scope_filtered_items),
-            "coverage_status": "complete" if complete else "partial" if scope_filtered_items else "unavailable",
+            "scope_pending_count": sum(item.get("scope_status") != "resolved" for item in summary_items),
+            "conflict_count": sum(bool(item.get("ip_mac_conflict")) for item in summary_items),
+            "path_ambiguity_count": sum(bool(item.get("path_ambiguity")) for item in summary_items),
+            "coverage_status": "complete" if complete else "partial" if summary_items else "unavailable",
             "coverage_reason": "仅使用最新成功的当前 ARP/FDB 上下文行；未成功的最新尝试可能保留上一成功代次。",
             "source_last_success_at": max((str(item.get("last_success_at") or "") for item in visible_items), default=""),
         }
@@ -3436,6 +3563,66 @@ def _reconciliation_address_is_stale_eligible(item: dict[str, Any]) -> bool:
     return not interface_name.startswith("loopback") and not (interface_name.startswith("lo") and not interface_name.startswith("local"))
 
 
+def _current_endpoint_observation_metadata(observation: dict[str, Any]) -> dict[str, Any]:
+    metadata = observation.get("metadata_json", observation.get("metadata"))
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except (TypeError, ValueError):
+            return {}
+    return metadata if isinstance(metadata, dict) else {}
+
+
+def _current_neighbor_projection_activity(
+    observation: dict[str, Any], *, recent: bool,
+) -> dict[str, Any]:
+    """Separate location freshness from current neighbor liveness."""
+    source = str(observation.get("observation_source") or "arp").strip().lower()
+    latest_status = str(observation.get("latest_status") or "").strip().lower()
+    latest_attempt_generation = int(observation.get("latest_attempt_generation") or 0)
+    last_success_generation = int(observation.get("last_success_generation") or 0)
+    latest_success_is_current_attempt = (
+        latest_attempt_generation > 0
+        and latest_attempt_generation == last_success_generation
+        and latest_status in {"complete", "scope_unknown"}
+    )
+    metadata = _current_endpoint_observation_metadata(observation)
+    neighbor_state = str(metadata.get("neighbor_state") or "").strip().lower()
+    evidence_status = (
+        "recent" if recent else "outside_recent_window"
+    ) if latest_success_is_current_attempt else "latest_attempt_incomplete"
+    explicitly_active = source != "ndp" or neighbor_state in {"active", "reachable"}
+    return {
+        "latest_success_is_current_attempt": latest_success_is_current_attempt,
+        "evidence_status": evidence_status,
+        "is_active": bool(latest_success_is_current_attempt and recent and explicitly_active),
+        "neighbor_state": neighbor_state,
+        "if_index": metadata.get("if_index"),
+        "zone_index": metadata.get("zone_index"),
+    }
+
+
+def _endpoint_source_identity(source: dict[str, Any]) -> tuple[str, ...]:
+    """Deduplicate only the same source position within one explicit scope."""
+    from netops.engine.core.interface_utils import normalize_interface_name
+
+    normalized_interface = normalize_interface_name(str(source.get("interface_name") or ""))
+    zone_index = source.get("zone_index")
+    return (
+        str(source.get("tenant_id") or ""),
+        str(source.get("site_id") or ""),
+        str(source.get("address_space_id") or ""),
+        str(source.get("ip") or ""),
+        _normalized_mac(source.get("mac")),
+        str(source.get("vlan") or ""),
+        str(source.get("source_device_id") or ""),
+        normalized_interface.strip().lower(),
+        str(source.get("local_context_key") or ""),
+        str(source.get("if_index") or ""),
+        "" if zone_index is None else str(zone_index),
+    )
+
+
 def build_ipam_reconciliation(
     conn, *, active_tab: str = "", q: str = "", page: int | None = None,
     page_size: int = 20, visible_scopes: set[tuple[str, str]] | None = None,
@@ -3452,7 +3639,6 @@ def build_ipam_reconciliation(
         get_current_endpoint_collection_states,
         list_current_endpoint_observations,
     )
-    from netops.engine.core.interface_utils import normalize_interface_name
 
     prefix_catalog, _prefix_sites, _prefix_vrfs = load_inventory_catalog(conn)
     _ipam_by_scope, ipam_records = _ipam_address_index(conn)
@@ -3560,21 +3746,6 @@ def build_ipam_reconciliation(
             return resolved, "", str(resolved.get("reason") or "routing_context_mapping_invalid")
         return resolved, context_type, ""
 
-    def endpoint_source_identity(source: dict[str, Any]) -> tuple[str, ...]:
-        """Deduplicate only the same source position within one explicit scope."""
-        normalized_interface = normalize_interface_name(str(source.get("interface_name") or ""))
-        return (
-            str(source.get("tenant_id") or ""),
-            str(source.get("site_id") or ""),
-            str(source.get("address_space_id") or ""),
-            str(source.get("ip") or ""),
-            _normalized_mac(source.get("mac")),
-            str(source.get("vlan") or ""),
-            str(source.get("source_device_id") or ""),
-            normalized_interface.strip().lower(),
-            str(source.get("local_context_key") or ""),
-        )
-
     unscoped: dict[tuple[Any, ...], dict[str, Any]] = {}
     unresolved_by_tenant_ip: set[tuple[str, str]] = set()
     unresolved_by_tenant_site_ip: set[tuple[str, str, str]] = set()
@@ -3657,7 +3828,7 @@ def build_ipam_reconciliation(
         if observed_at and time_state == "valid":
             endpoint_times.append(observed_at)
         if recent:
-            source_identity = endpoint_source_identity(source)
+            source_identity = _endpoint_source_identity(source)
             if source_identity not in endpoint_count_identities:
                 endpoint_count_identities.add(source_identity)
                 active_endpoint_count += 1
@@ -3708,6 +3879,9 @@ def build_ipam_reconciliation(
             observed_time and time_state == "valid" and observed_time <= now
             and now - observed_time <= timedelta(minutes=_recent_minutes())
         )
+        activity = _current_neighbor_projection_activity(observation, recent=recent)
+        if not activity["latest_success_is_current_attempt"]:
+            current_neighbor_coverage_incomplete = True
 
         address_space_id = str(observation.get("address_space_id") or "")
         resolved = scope_for_device(device_id, address_space_id) if address_space_id else {
@@ -3732,11 +3906,14 @@ def build_ipam_reconciliation(
                 "vrf_id": "", "address_space_id": "",
                 "scope_status": "scope_pending",
                 "observed_at": str(observed_at or ""),
-                "evidence_status": f"current_successful_{observation_source}_observation",
+                "evidence_status": activity["evidence_status"],
                 "context_source": str(observation.get("context_source") or ""),
                 "context_type": str(observation.get("context_type") or "unknown"),
                 "local_context_key": str(observation.get("local_context_key") or ""),
                 "generation": int(observation.get("generation") or 0),
+                "neighbor_state": activity["neighbor_state"],
+                "if_index": activity["if_index"],
+                "zone_index": activity["zone_index"],
                 "source_kind": source_kind,
             }
             reason = str(resolved.get("reason") or "routing_context_mapping_missing")
@@ -3758,13 +3935,7 @@ def build_ipam_reconciliation(
 
         space_id = str(resolved.get("address_space_id") or "")
         current_status = str(observation.get("latest_status") or "")
-        latest_success_is_current_attempt = (
-            int(observation.get("latest_attempt_generation") or 0)
-            == int(observation.get("last_success_generation") or 0)
-            and current_status in {"complete", "scope_unknown"}
-        )
-        if not latest_success_is_current_attempt:
-            current_neighbor_coverage_incomplete = True
+        latest_success_is_current_attempt = activity["latest_success_is_current_attempt"]
         source = {
             "id": _current_endpoint_observation_id(observation),
             "ip": ip, "address": ip,
@@ -3784,7 +3955,7 @@ def build_ipam_reconciliation(
             "address_space_id": space_id,
             "scope_status": "resolved",
             "observed_at": str(observed_at or ""),
-            "evidence_status": "recent" if recent else "outside_recent_window",
+            "evidence_status": activity["evidence_status"],
             "context_source": str(observation.get("context_source") or ""),
             "context_type": context_type or "unknown",
             "local_context_key": str(observation.get("local_context_key") or ""),
@@ -3792,10 +3963,13 @@ def build_ipam_reconciliation(
             "last_success_at": str(observation.get("last_success_at") or ""),
             "collection_status": current_status,
             "coverage_complete": latest_success_is_current_attempt,
+            "neighbor_state": activity["neighbor_state"],
+            "if_index": activity["if_index"],
+            "zone_index": activity["zone_index"],
             "source_kind": source_kind,
         }
-        identity = endpoint_source_identity(source)
-        if recent and identity not in endpoint_count_identities:
+        identity = _endpoint_source_identity(source)
+        if activity["is_active"] and identity not in endpoint_count_identities:
             endpoint_count_identities.add(identity)
             active_endpoint_count += 1
             recent_endpoint_times.append(observed_time)
@@ -3815,10 +3989,10 @@ def build_ipam_reconciliation(
         if last_success_time and last_success_time_state == "valid":
             current_neighbor_last_success_times.append(last_success_time)
 
-    current_neighbor_identities = {endpoint_source_identity(item) for item in current_neighbor_sources}
+    current_neighbor_identities = {_endpoint_source_identity(item) for item in current_neighbor_sources}
     current_endpoint_sources = [
         item for item in current_endpoint_sources
-        if endpoint_source_identity(item) not in current_neighbor_identities
+        if _endpoint_source_identity(item) not in current_neighbor_identities
     ] + current_neighbor_sources
 
     current_interface_rows = _current_cmdb_interface_ip_observations(conn)

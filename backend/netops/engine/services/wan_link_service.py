@@ -1,8 +1,8 @@
-"""P0 internet egress link monitoring service.
+"""WAN circuit monitoring with endpoint-scoped IF-MIB samples.
 
-This service stores raw counters and derived values together so a failed
-collection never turns a valid previous rate into a misleading zero. It does
-not poll interface OIDs until a pinned LibreNMS YAML rule supports them.
+Raw counters and derived rates are stored together so a failed collection
+never turns a valid previous rate into a misleading zero. Managed endpoints
+share one IF-MIB snapshot per device and require a current CMDB binding.
 """
 
 from __future__ import annotations
@@ -19,7 +19,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from netops.engine.database import _USE_PG, get_db_connection
-from netops.engine.services.snmp_counter_service import calculate_counter_delta
+from netops.engine.services.rack_scope_service import RackScope, device_scope_predicate
+from netops.engine.services.snmp_counter_service import calculate_counter_delta, parse_counter_value
 
 
 logger = logging.getLogger(__name__)
@@ -33,6 +34,14 @@ def _iso(value: datetime | None = None) -> str:
     return (value or _now()).isoformat()
 
 
+def _sample_time(value: Any) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
 def _num(value: Any) -> float | None:
     try:
         return None if value is None or value == "" else float(value)
@@ -43,6 +52,16 @@ def _num(value: Any) -> float | None:
 def _bps(value: Any) -> int | None:
     number = _num(value)
     return None if number is None else max(0, int(round(number)))
+
+
+def _counter_width(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        width = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return width if width in (32, 64) else None
 
 
 def _measurement_scope(item: dict[str, Any] | None) -> str:
@@ -68,14 +87,24 @@ def _measurement_scope(item: dict[str, Any] | None) -> str:
     return "shared_interface"
 
 
-def _apply_contract_utilization(item: dict[str, Any]) -> dict[str, Any]:
+def _apply_contract_utilization(
+    item: dict[str, Any],
+    *,
+    preserve_observed_utilization: bool = False,
+) -> dict[str, Any]:
     """Calculate circuit utilization only for an explicitly dedicated A port."""
+    if "health_status" in item and str(item.get("transport_status") or "unknown").lower() == "unknown":
+        item["health_status"] = "unknown"
     if _measurement_scope(item) != "dedicated":
         item["download_util_pct"] = None
         item["upload_util_pct"] = None
         item["measurement_scope"] = _measurement_scope(item)
-        if "health_status" in item:
-            item["health_status"] = "unavailable" if str(item.get("oper_status") or "").lower() == "down" else "unknown"
+        return item
+    item["measurement_scope"] = "dedicated"
+    if preserve_observed_utilization:
+        # History rows already carry utilization calculated with the contract
+        # version active at sample time. They do not include the contract
+        # bandwidth columns, so recalculating here would erase valid values.
         return item
     for direction in ("download", "upload"):
         rate = _num(item.get(f"{direction}_bps"))
@@ -106,8 +135,15 @@ def _required_samples(duration_sec: int, interval_sec: int) -> int:
     return max(1, math.ceil(max(0, duration_sec) / max(1, interval_sec)))
 
 
-_WAN_DEVICE_ROLES = ("core", "edge", "border", "gateway", "router", "firewall", "sd-wan")
-_WAN_DEVICE_CATEGORIES = ("router", "firewall", "gateway", "edge", "security-gateway", "sd-wan")
+_WAN_RECOMMENDED_ROLES = (
+    "core", "distribution", "access", "edge", "border", "gateway", "router", "firewall", "sd-wan",
+    "wan_edge", "internet_edge", "ce", "pe", "cpe", "dc_edge", "sdwan_edge", "security_edge", "cloud_gateway",
+)
+# Kept as an import-compatible alias; roles now only affect recommendation order.
+_WAN_DEVICE_ROLES = _WAN_RECOMMENDED_ROLES
+_WAN_DEVICE_CATEGORIES = (
+    "network", "router", "firewall", "gateway", "edge", "security-gateway", "sd-wan",
+)
 
 
 def _normalize_interface_name(value: Any) -> str:
@@ -149,6 +185,7 @@ def _directional_counters(link: dict[str, Any], current: dict[str, Any]) -> dict
     """Apply the configured logical direction without changing raw evidence."""
     if str(link.get("direction_mode") or "normal") == "reversed":
         return {
+            **current,
             "in_octets": current.get("out_octets"),
             "out_octets": current.get("in_octets"),
             "in_octets_hc": current.get("out_octets_hc"),
@@ -160,15 +197,17 @@ def _directional_counters(link: dict[str, Any], current: dict[str, Any]) -> dict
 
 
 def _match_interface(link: dict[str, Any], items: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Match only after the caller has verified the stable CMDB binding."""
+    if not str(link.get("device_id") or "").strip() or not str(link.get("interface_id") or "").strip():
+        return None
     wanted_index = str(link.get("if_index") or "").strip()
-    wanted_name = str(link.get("interface_name") or "").strip().lower()
-    for item in items:
-        if wanted_index and str(item.get("if_index") or "") == wanted_index:
-            return item
-    for item in items:
-        if str(item.get("name") or "").strip().lower() == wanted_name:
-            return item
-    return None
+    if not wanted_index.isdigit() or int(wanted_index) <= 0:
+        return None
+    matches = [
+        item for item in items
+        if str(item.get("if_index", item.get("index")) or "").strip() == wanted_index
+    ]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _calculate_rates(link: dict[str, Any], current: dict[str, Any], previous: dict[str, Any] | None, sampled_at: datetime) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -193,37 +232,68 @@ def _calculate_rates(link: dict[str, Any], current: dict[str, Any], previous: di
         flags["interval_abnormal"] = True
         return {"download_bps": None, "upload_bps": None, "download_util_pct": None, "upload_util_pct": None}, flags
 
+    current_width = _counter_width(current.get("counter_width"))
+    previous_width = _counter_width(previous.get("counter_width"))
+    if current_width is None or previous_width is None:
+        flags["counter_width_unknown"] = True
+        flags["baseline"] = True
+        return {"download_bps": None, "upload_bps": None, "download_util_pct": None, "upload_util_pct": None}, flags
+    if current_width != previous_width:
+        flags["counter_width_changed"] = True
+        flags["baseline"] = True
+        return {"download_bps": None, "upload_bps": None, "download_util_pct": None, "upload_util_pct": None}, flags
+
+    current_discontinuity_time = parse_counter_value(current.get("counter_discontinuity_time"), 32)
+    previous_discontinuity_time = parse_counter_value(
+        _json_object(previous.get("quality_flags")).get("counter_discontinuity_time"),
+        32,
+    )
+    if current_discontinuity_time is None or previous_discontinuity_time is None:
+        flags["counter_discontinuity_unknown"] = True
+
     values: dict[str, Any] = {}
     current = _directional_counters(link, current)
     previous = _directional_counters(link, previous)
-    counter_width = int(current.get("counter_width") or previous.get("counter_width") or 64)
+    counter_width = current_width
     for direction, column in (("download", "in_octets"), ("upload", "out_octets")):
-        now_counter = _num(current.get(column))
-        old_counter = _num(previous.get(column))
-        if now_counter is None or old_counter is None:
+        raw_now = current.get(column)
+        raw_old = previous.get(column)
+        if raw_now is None or raw_old is None:
             flags[f"{direction}_counter_missing"] = True
             values[f"{direction}_bps"] = None
             values[f"{direction}_util_pct"] = None
             continue
-        if counter_width not in (32, 64):
-            flags[f"{direction}_counter_width_unknown"] = True
+        now_counter = parse_counter_value(raw_now, counter_width)
+        old_counter = parse_counter_value(raw_old, counter_width)
+        if now_counter is None or old_counter is None:
+            flags[f"{direction}_counter_invalid"] = True
             values[f"{direction}_bps"] = None
             values[f"{direction}_util_pct"] = None
             continue
         speed_bps = max(0.0, (_num(current.get("speed_mbps")) or 0.0) * 1_000_000)
+        max_counter_rate = speed_bps / 8 if counter_width == 32 and speed_bps > 0 else None
         delta_result = calculate_counter_delta(
             now_counter,
             old_counter,
             elapsed,
             counter_width,
-            # WAN telemetry keeps measured rates above the reported IF-MIB
-            # speed and records that mismatch below as a quality flag.  A
-            # stale/virtual speed must not erase otherwise valid counters.
-            max_rate_per_sec=None,
+        # The reported interface capacity is used only to detect ambiguous
+        # multiple wraps of Counter32. Counter64 rates remain uncapped; a
+        # missing speed cannot prove that a Counter32 increment was unique.
+            max_rate_per_sec=max_counter_rate,
             current_uptime_cs=int(_num(current.get("device_uptime_cs")) or 0) or None,
             previous_uptime_cs=int(_num(previous.get("device_uptime_cs")) or 0) or None,
+            current_discontinuity_time=current_discontinuity_time,
+            previous_discontinuity_time=previous_discontinuity_time,
         )
         counter_status = str(delta_result.get("status") or "invalid")
+        if delta_result.get("counter_discontinuity_quality") == "unknown":
+            flags["counter_discontinuity_unknown"] = True
+        if counter_status == "counter_discontinuity":
+            flags[f"{direction}_counter_discontinuity_changed"] = True
+            values[f"{direction}_bps"] = None
+            values[f"{direction}_util_pct"] = None
+            continue
         if counter_status == "wrapped":
             flags[f"{direction}_counter_wrap"] = True
         elif counter_status in {"ambiguous_wrap_or_reset", "device_restart"}:
@@ -259,9 +329,104 @@ def _calculate_rates(link: dict[str, Any], current: dict[str, Any], previous: di
     return values, flags
 
 
+def _derive_interface_link_state(
+    endpoints: list[dict[str, Any]],
+    samples: list[dict[str, Any]],
+) -> tuple[str, str, str]:
+    """Derive transport health from fresh interface state and dedicated traffic."""
+    by_side = {
+        str(sample.get("side") or "").upper(): sample
+        for sample in samples
+        if str(sample.get("side") or "").upper() in {"A", "Z"}
+    }
+    endpoint_sides = {
+        str(endpoint.get("side") or "").upper()
+        for endpoint in endpoints
+        if str(endpoint.get("endpoint_type") or "managed").lower() == "managed"
+    }
+
+    # An explicit, successfully collected DOWN at either endpoint is enough
+    # to report the circuit unavailable, even if the other poll failed.
+    for side in ("A", "Z"):
+        sample = by_side.get(side)
+        if not sample or str(sample.get("collection_status") or "").lower() != "success":
+            continue
+        admin = str(sample.get("admin_status") or "unknown").strip().lower().replace(" ", "_").replace("-", "_")
+        oper = str(sample.get("oper_status") or "unknown").strip().lower()
+        if admin in {"down", "administratively_down"} or oper == "down":
+            reason = "interface_admin_down" if admin in {"down", "administratively_down"} else "interface_oper_down"
+            return "unavailable", "down", reason
+
+    if endpoint_sides != {"A", "Z"}:
+        return "unknown", "unknown", "endpoint_pair_incomplete"
+    dedicated_sides = {
+        str(endpoint.get("side") or "").upper()
+        for endpoint in endpoints if endpoint.get("measurement_scope") == "dedicated"
+    }
+    if any(
+        side in dedicated_sides and str(sample.get("collection_status") or "").lower() == "success"
+        and any((_num(sample.get(key)) or 0) > 0 for key in ("download_bps", "upload_bps"))
+        for side, sample in by_side.items()
+    ):
+        return "healthy", "up", "dedicated_traffic_observed"
+    if any(
+        side not in by_side or str(by_side[side].get("collection_status") or "").lower() != "success"
+        for side in ("A", "Z")
+    ):
+        return "unknown", "unknown", "endpoint_collection_incomplete"
+
+    states = []
+    for side in ("A", "Z"):
+        sample = by_side[side]
+        admin = str(sample.get("admin_status") or "unknown").strip().lower().replace(" ", "_").replace("-", "_")
+        oper = str(sample.get("oper_status") or "unknown").strip().lower()
+        states.append(admin in {"up", "1"} and oper in {"up", "1"})
+    if all(states):
+        return "healthy", "up", ""
+    return "unknown", "unknown", "interface_state_unknown"
+
+
+def _compare_endpoint_traffic(samples: list[dict[str, Any]]) -> dict[str, Any]:
+    """Describe comparable traffic windows without assigning service health."""
+    by_side = {sample.get("side"): sample for sample in samples}
+    a, z = by_side.get("A"), by_side.get("Z")
+    if not a or not z or any(s.get("collection_status") != "success" for s in (a, z)):
+        return {"status": "unknown", "reason": "endpoint_collection_incomplete"}
+    a_flags, z_flags = (_json_object(s.get("quality_flags")) for s in (a, z))
+    if any(flags.get("measurement_scope") != "dedicated" for flags in (a_flags, z_flags)):
+        return {"status": "unknown", "reason": "measurement_scope_not_comparable"}
+    a_start, a_end = (_sample_time(a_flags.get(key)) for key in ("rate_window_started_at", "observed_at"))
+    z_start, z_end = (_sample_time(z_flags.get(key)) for key in ("rate_window_started_at", "observed_at"))
+    if not (a_start and a_end and z_start and z_end and a_start < a_end and z_start < z_end):
+        return {"status": "unknown", "reason": "rate_window_unknown"}
+    max_skew = max(abs((a_start - z_start).total_seconds()), abs((a_end - z_end).total_seconds()))
+    overlap = max(0.0, (min(a_end, z_end) - max(a_start, z_start)).total_seconds())
+    overlap /= max((a_end - a_start).total_seconds(), (z_end - z_start).total_seconds())
+    timing = {"max_skew_seconds": round(max_skew, 3), "overlap_ratio": round(overlap, 3)}
+    if max_skew > 5 or overlap < 0.9:
+        return {"status": "unknown", "reason": "rate_windows_misaligned", **timing}
+
+    # Undo presentation orientation before comparing physical egress with peer ingress.
+    def physical_rates(sample: dict, flags: dict) -> tuple[int | None, int | None]:
+        download, upload = sample.get("download_bps"), sample.get("upload_bps")
+        return (upload, download) if flags.get("counter_orientation") == "reversed" else (download, upload)
+
+    a_in, a_out = physical_rates(a, a_flags)
+    z_in, z_out = physical_rates(z, z_flags)
+    directions = {
+        key: {"egress_bps": egress, "ingress_bps": ingress, "difference_bps": abs(egress - ingress)}
+        for key, egress, ingress in (("a_to_z", a_out, z_in), ("z_to_a", z_out, a_in))
+        if egress is not None and ingress is not None
+    }
+    if not directions:
+        return {"status": "unknown", "reason": "rate_evidence_incomplete", **timing}
+    return {"status": "comparable", "directions": directions, **timing}
+
+
 def _ensure_alert_rules(conn, link: dict[str, Any], now: str) -> None:
     defaults = [
         ("interface_down", "critical", None, 180, None, 120),
+        ("zero_traffic", "warning", 0, 0, 0, 60),
         ("util_70", "info", 70, 600, 60, 300),
         ("util_85", "warning", 85, 300, 70, 300),
         ("util_95", "critical", 95, 120, 85, 300),
@@ -283,6 +448,16 @@ def _sample_value(sample: dict[str, Any], metric: str) -> float | bool | None:
         # observation.  ``unknown``/``testing``/partial walks and transport
         # failures must never be promoted to an interface-down alarm.
         return str(sample.get("oper_status") or "unknown").lower() == "down" and str(sample.get("collection_status")) == "success"
+    if metric == "zero_traffic":
+        if _measurement_scope(sample) != "dedicated":
+            return None
+        if str(sample.get("collection_status") or "").lower() != "success":
+            return None
+        download = _num(sample.get("download_bps"))
+        upload = _num(sample.get("upload_bps"))
+        if download is None or upload is None:
+            return None
+        return download <= 0 and upload <= 0
     if metric.startswith("util_"):
         if _measurement_scope(sample) == "shared_interface":
             return None
@@ -307,11 +482,11 @@ def _evaluate_alerts(conn, link: dict[str, Any], now: str) -> int:
     in_maintenance = is_wan_link_in_maintenance(conn, str(link["id"]), str(link.get("site_id") or ""), now)
     shared_scope = _measurement_scope(link) == "shared_interface"
     if shared_scope:
-        # Utilization events raised under a previous dedicated binding are no
-        # longer actionable once the source counter is known to aggregate
-        # multiple circuits.
+        # Traffic-derived circuit events raised under a previous dedicated
+        # binding are no longer actionable once the source counter is known to
+        # aggregate multiple circuits.
         active_util_events = conn.execute(
-            "SELECT id, details FROM wan_alert_events WHERE link_id = ? AND metric LIKE 'util_%' AND status IN ('firing', 'acknowledged')",
+            "SELECT id, details FROM wan_alert_events WHERE link_id = ? AND (metric LIKE 'util_%' OR metric = 'zero_traffic') AND status IN ('firing', 'acknowledged')",
             (link["id"],),
         ).fetchall()
         for event_row in active_util_events:
@@ -325,7 +500,7 @@ def _evaluate_alerts(conn, link: dict[str, Any], now: str) -> int:
     for rule_row in rules:
         rule = dict(rule_row)
         metric = str(rule["metric"])
-        if shared_scope and metric.startswith("util_"):
+        if shared_scope and (metric.startswith("util_") or metric == "zero_traffic"):
             continue
         trigger_value = _num(rule.get("threshold_value"))
         recovery_value = _num(rule.get("recovery_threshold"))
@@ -378,14 +553,28 @@ def _evaluate_alerts(conn, link: dict[str, Any], now: str) -> int:
                 details = _json_object(event_dict.get("details"))
                 if in_maintenance:
                     details.update({"suppressed": True, "reason": "maintenance_window"})
+                event_metric_value = 0 if metric == "zero_traffic" and current_value is True else current_value if not isinstance(current_value, bool) else None
                 conn.execute(
-                    "UPDATE wan_alert_events SET last_seen_at = ?, metric_value = ?, details = ?, updated_at = ? WHERE id = ?",
-                    (now, current_value if not isinstance(current_value, bool) else None, json.dumps(details, ensure_ascii=False), now, event_dict["id"]),
+                    "UPDATE wan_alert_events SET last_seen_at = ?, metric_value = COALESCE(?, metric_value), details = ?, updated_at = ? WHERE id = ?",
+                    (now, event_metric_value, json.dumps(details, ensure_ascii=False), now, event_dict["id"]),
                 )
                 active_count += 1
         elif triggered >= trigger_required:
-            title = "接口 Down" if metric == "interface_down" else f"出口带宽利用率达到 {int(trigger_value or 0)}%"
-            direction = ""
+            if metric == "interface_down":
+                title = "接口 Down"
+                message = "成功采集到接口运行状态为 DOWN"
+                direction = ""
+                metric_value = None
+            elif metric == "zero_traffic":
+                title = "专线零流量"
+                message = "成功采集到上下行速率均为 0，已触发告警"
+                direction = "both"
+                metric_value = 0
+            else:
+                title = f"出口带宽利用率达到 {int(trigger_value or 0)}%"
+                message = "达到持续时间阈值，已生成出口链路告警"
+                direction = ""
+                metric_value = current_value if not isinstance(current_value, bool) else None
             if metric.startswith("util_"):
                 down = _num(latest.get("download_util_pct"))
                 up = _num(latest.get("upload_util_pct"))
@@ -400,14 +589,103 @@ def _evaluate_alerts(conn, link: dict[str, Any], now: str) -> int:
                      metric_value, threshold_value, direction, started_at, last_seen_at, details, created_at, updated_at)
                    VALUES (?, ?, ?, ?, ?, 'firing', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (f"wan-event-{uuid.uuid4().hex}", event_key, link["id"], metric, rule["severity"], title,
-                 "达到持续时间阈值，已生成出口链路告警", current_value if not isinstance(current_value, bool) else None,
+                 message, metric_value,
                  trigger_value, direction, now, now, json.dumps(details, ensure_ascii=False), now, now),
             )
             active_count += 1
     return active_count
 
 
-async def _collect_link(link: dict[str, Any], collected: dict[str, Any] | None = None, sampled_dt: datetime | None = None) -> dict[str, Any]:
+async def _collect_wan_device_snapshot(
+    device: dict[str, Any],
+    semaphore: asyncio.Semaphore,
+) -> dict[str, Any]:
+    """Collect one standard IF-MIB snapshot without persisting inventory."""
+    from netops.engine.services.snmp_collection_policy_service import is_snmp_collection_enabled
+    from netops.engine.services.vault_service import resolve_collector_credentials
+
+    device_id = str(device.get("id") or "")
+    try:
+        if not is_snmp_collection_enabled(device):
+            return {"status": "disabled", "error_code": "snmp_collection_disabled", "items": []}
+    except Exception as exc:
+        logger.warning("WAN SNMP policy lookup failed for device %s (%s)", device_id, type(exc).__name__)
+        return {"status": "policy_error", "error_code": "snmp_policy_unavailable", "items": []}
+
+    try:
+        resolved = resolve_collector_credentials(device) or {}
+    except Exception as exc:
+        logger.warning("WAN SNMP credential resolution failed for device %s (%s)", device_id, type(exc).__name__)
+        return {"status": "credentials_unavailable", "error_code": "snmp_credentials_unavailable", "items": []}
+
+    profile = dict(resolved.get("snmp") or {})
+    if not profile.get("configured"):
+        return {"status": "not_configured", "error_code": "snmp_not_configured", "items": []}
+    target = str(profile.get("server") or device.get("ip_address") or "").strip()
+    if not target:
+        return {"status": "device_ip_missing", "error_code": "device_ip_missing", "items": []}
+    try:
+        port = int(profile.get("port") or 161)
+    except (TypeError, ValueError, OverflowError):
+        return {"status": "invalid_configuration", "error_code": "snmp_port_invalid", "items": []}
+    if not 1 <= port <= 65535:
+        return {"status": "invalid_configuration", "error_code": "snmp_port_invalid", "items": []}
+
+    version = str(profile.get("version") or "2c").strip().casefold()
+    is_v3 = version in {"3", "v3", "snmpv3"}
+    community_or_profile: str | dict[str, Any]
+    if is_v3:
+        community_or_profile = profile
+    else:
+        community_or_profile = str(profile.get("community") or "")
+        if not community_or_profile:
+            return {"status": "not_configured", "error_code": "snmp_community_missing", "items": []}
+
+    from netops.engine.services import snmp_service
+
+    try:
+        async with semaphore:
+            return await snmp_service.collect_interface_data_detailed(
+                target,
+                community=community_or_profile,
+                port=port,
+                version=version,
+                cache_scope={
+                    "collector": "wan_link_service",
+                    "tenant_id": str(device.get("tenant_id") or "tenant-default"),
+                    "device_id": device_id,
+                    "collector_profile": str(
+                        device.get("snmp_metric_profile_id")
+                        or device.get("snmp_credential_id")
+                        or profile.get("credential_type")
+                        or "snmp-default"
+                    ),
+                },
+            )
+    except Exception as exc:
+        logger.warning("WAN IF-MIB collection failed for device %s (%s)", device_id, type(exc).__name__)
+        return {"status": "collection_failed", "error_code": "snmp_collection_failed", "items": []}
+
+
+async def _collect_link(
+    link: dict[str, Any],
+    collected: dict[str, Any] | None = None,
+    sampled_dt: datetime | None = None,
+    endpoint_snapshots: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    link = dict(link)
+    endpoints = [dict(endpoint) for endpoint in link.get("endpoints", []) if isinstance(endpoint, dict)]
+    a_endpoint = next((endpoint for endpoint in endpoints if str(endpoint.get("side") or "").upper() == "A"), None)
+    if a_endpoint:
+        link.update({
+            "device_id": a_endpoint.get("device_id"),
+            "interface_id": a_endpoint.get("interface_id"),
+            "if_index": a_endpoint.get("if_index"),
+            "interface_name": a_endpoint.get("endpoint_name") or link.get("interface_name"),
+            "direction_mode": a_endpoint.get("counter_orientation") or "normal",
+            "measurement_scope": a_endpoint.get("measurement_scope") or "shared_interface",
+            "measurement_scope_version": a_endpoint.get("measurement_binding_version") or a_endpoint.get("binding_version"),
+        })
     started = time.monotonic()
     sampled_dt = (sampled_dt or _now()).replace(second=0, microsecond=0)
     sampled_at = _iso(sampled_dt)
@@ -424,18 +702,27 @@ async def _collect_link(link: dict[str, Any], collected: dict[str, Any] | None =
             quality_flags["measurement_scope_shared_interface"] = True
         if link.get("measurement_scope_version") not in (None, ""):
             quality_flags["measurement_scope_version"] = link.get("measurement_scope_version")
-        detail = collected or {
+        snapshot_map = endpoint_snapshots or {}
+        if a_endpoint and snapshot_map:
+            detail = snapshot_map.get(str(a_endpoint.get("device_id") or ""))
+        else:
+            detail = collected
+        detail = detail or {
             "status": "unsupported",
             "error_code": "librenms_interface_rule_unsupported",
-            "error_message": "No supported interface rule exists in the pinned LibreNMS YAML bundle; profile-derived OIDs are not polled.",
+            "error_message": "No interface snapshot was available for this managed endpoint.",
             "items": [],
         }
         collection_status = str(detail.get("status") or "unsupported")
         items = detail.get("items") or []
-        item = _match_interface(link, items)
+        binding_valid = a_endpoint is None or bool(a_endpoint.get("binding_valid", True))
+        item = _match_interface(link, items) if binding_valid else None
+        if not binding_valid:
+            collection_status = "binding_mismatch"
+            quality_flags["reason"] = "Configured endpoint no longer matches the current CMDB interface identity and ifIndex"
         if collection_status == "success" and not item:
             collection_status = "interface_not_found"
-            quality_flags["reason"] = "Configured interface was not returned by the supplied LibreNMS collection"
+            quality_flags["reason"] = "Configured stable interface binding was not returned by the IF-MIB snapshot"
         if detail.get("error_code"):
             quality_flags["error_code"] = detail.get("error_code")
         if detail.get("error_message"):
@@ -454,12 +741,20 @@ async def _collect_link(link: dict[str, Any], collected: dict[str, Any] | None =
             "in_octets_32": item.get("in_octets_32") if item else None,
             "out_octets_32": item.get("out_octets_32") if item else None,
             "counter_width": item.get("counter_width") if item else None,
+            "counter_discontinuity_time": item.get("counter_discontinuity_time") if item else None,
             "counter_source": item.get("counter_source") if item else "unknown",
             "counter_quality": item.get("counter_quality") if item else "unknown",
             "admin_status": item.get("admin_status") if item else "unknown",
             "oper_status": item.get("status") if item else "unknown",
             "device_uptime_cs": item.get("device_uptime_cs") if item else None,
         }
+        counter_discontinuity_time = parse_counter_value(current.get("counter_discontinuity_time"), 32)
+        if counter_discontinuity_time is not None:
+            quality_flags["counter_discontinuity_time"] = counter_discontinuity_time
+        elif current.get("counter_discontinuity_time") is not None:
+            quality_flags["counter_discontinuity_quality"] = "invalid"
+        else:
+            quality_flags["counter_discontinuity_quality"] = "unknown"
         status = _interface_status(item or {})
         derived: dict[str, Any] = {"download_bps": None, "upload_bps": None, "download_util_pct": None, "upload_util_pct": None}
         if collection_status == "success":
@@ -467,9 +762,12 @@ async def _collect_link(link: dict[str, Any], collected: dict[str, Any] | None =
             quality_flags.update(rate_flags)
         else:
             status = "unknown"
+            current["admin_status"] = "unknown"
+            current["oper_status"] = "unknown"
 
         error_deltas: dict[str, Any] = {}
         error_rates: dict[str, Any] = {}
+        current_counter_width = _counter_width(current.get("counter_width"))
         error_rate_interval: float | None = None
         if previous:
             try:
@@ -494,8 +792,8 @@ async def _collect_link(link: dict[str, Any], collected: dict[str, Any] | None =
             "out_discards": "out_discard_rate",
         }
         for key, delta_name in delta_names.items():
-            now_counter = _num(current.get(key))
-            old_counter = _num(previous.get(key)) if previous else None
+            now_counter = parse_counter_value(current.get(key), 32)
+            old_counter = parse_counter_value(previous.get(key), 32) if previous else None
             if now_counter is not None and old_counter is not None and now_counter >= old_counter:
                 error_deltas[delta_name] = int(now_counter - old_counter)
             else:
@@ -533,29 +831,73 @@ async def _collect_link(link: dict[str, Any], collected: dict[str, Any] | None =
                  in_octets_32 = excluded.in_octets_32, out_octets_32 = excluded.out_octets_32,
                  counter_width = excluded.counter_width, counter_source = excluded.counter_source,
                  counter_quality = excluded.counter_quality""",
-             (f"wan-sample-{uuid.uuid4().hex}", link["id"], sampled_at, _bps(current.get("in_octets")), _bps(current.get("out_octets")),
-              _bps(current.get("in_errors")), _bps(current.get("out_errors")), _bps(current.get("in_discards")), _bps(current.get("out_discards")),
+             (f"wan-sample-{uuid.uuid4().hex}", link["id"], sampled_at,
+              parse_counter_value(current.get("in_octets"), current_counter_width) if current_counter_width else None,
+              parse_counter_value(current.get("out_octets"), current_counter_width) if current_counter_width else None,
+              parse_counter_value(current.get("in_errors"), 32), parse_counter_value(current.get("out_errors"), 32),
+              parse_counter_value(current.get("in_discards"), 32), parse_counter_value(current.get("out_discards"), 32),
               derived["download_bps"], derived["upload_bps"], derived["download_util_pct"], derived["upload_util_pct"],
               error_deltas["in_error_delta"], error_deltas["out_error_delta"], error_deltas["in_discard_delta"], error_deltas["out_discard_delta"],
               error_rates["in_error_rate"], error_rates["out_error_rate"], error_rates["in_discard_rate"], error_rates["out_discard_rate"],
               current.get("admin_status") or "unknown", current.get("oper_status") or "unknown", collection_status, json.dumps(quality_flags), int((time.monotonic() - started) * 1000), sampled_at,
-             _bps(current.get("in_octets_hc")), _bps(current.get("out_octets_hc")), _bps(current.get("in_octets_32")), _bps(current.get("out_octets_32")), current.get("counter_width"), current.get("counter_source"), current.get("counter_quality")),
+             parse_counter_value(current.get("in_octets_hc"), 64), parse_counter_value(current.get("out_octets_hc"), 64),
+             parse_counter_value(current.get("in_octets_32"), 32), parse_counter_value(current.get("out_octets_32"), 32),
+             current.get("counter_width"), current.get("counter_source"), current.get("counter_quality")),
         )
         values = (values[0].replace("INSERT INTO wan_link_samples_1m", f"INSERT INTO {_sample_table()}"), values[1])
         conn.execute(*values)
+
+        endpoint_samples: list[dict[str, Any]] = []
+        for endpoint in endpoints:
+            if str(endpoint.get("endpoint_type") or "managed").lower() != "managed":
+                continue
+            side = str(endpoint.get("side") or "").upper()
+            endpoint_detail = snapshot_map.get(str(endpoint.get("device_id") or ""))
+            if side == "A" and endpoint_detail is None and not endpoint_snapshots:
+                endpoint_detail = collected
+            endpoint_samples.append(_persist_wan_endpoint_sample(
+                conn,
+                link=link,
+                endpoint=endpoint,
+                detail=endpoint_detail or {"status": "unsupported", "items": []},
+                sampled_dt=sampled_dt,
+                collection_latency_ms=int((time.monotonic() - started) * 1000),
+                previous_compat=previous,
+            ))
+        a_sample = next((sample for sample in endpoint_samples if sample.get("side") == "A"), None)
+        z_sample = next((sample for sample in endpoint_samples if sample.get("side") == "Z"), None)
+        freshness_seconds = max(180, int(_num(link.get("collection_interval_sec")) or 60) * 3)
+        sample_age = (_now() - sampled_dt).total_seconds()
+        if 0 <= sample_age <= freshness_seconds:
+            health, transport_status, health_reason = _derive_interface_link_state(endpoints, endpoint_samples)
+        else:
+            health, transport_status, health_reason = "unknown", "unknown", "interface_status_stale"
+        successful_endpoints = sum(
+            1 for sample in endpoint_samples
+            if str(sample.get("collection_status") or "").lower() == "success"
+        )
+        if endpoints and successful_endpoints == len(endpoints):
+            link_collection_status = "success"
+        elif successful_endpoints:
+            link_collection_status = "partial"
+        else:
+            link_collection_status = str((endpoint_samples[0] if endpoint_samples else {}).get("collection_status") or "failed")
+
         active_alerts = _evaluate_alerts(conn, link, sampled_at)
         previous_current_row = conn.execute(
             "SELECT consecutive_down_count FROM wan_link_current_status WHERE link_id = ?",
             (link["id"],),
         ).fetchone()
         previous_down_count = int((dict(previous_current_row).get("consecutive_down_count") or 0) if previous_current_row else 0)
-        health = "unknown" if collection_status != "success" or status == "unknown" or scope == "shared_interface" else "unavailable" if status == "down" else "critical" if max(_num(derived.get("download_util_pct")) or 0, _num(derived.get("upload_util_pct")) or 0) >= 95 else "degraded" if max(_num(derived.get("download_util_pct")) or 0, _num(derived.get("upload_util_pct")) or 0) >= 85 else "healthy"
+        z_admin_status = str((z_sample or {}).get("admin_status") or "unknown")
+        z_oper_status = str((z_sample or {}).get("oper_status") or "unknown")
         conn.execute(
             """INSERT INTO wan_link_current_status
                 (link_id, sampled_at, download_bps, upload_bps, download_util_pct, upload_util_pct,
                  admin_status, oper_status, collection_status, health_status, active_alert_count,
-                 last_success_at, consecutive_down_count, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 last_success_at, consecutive_down_count, z_admin_status, z_oper_status,
+                 transport_status, application_status, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', ?)
                ON CONFLICT(link_id) DO UPDATE SET
                  sampled_at = excluded.sampled_at,
                  download_bps = COALESCE(excluded.download_bps, wan_link_current_status.download_bps),
@@ -564,15 +906,33 @@ async def _collect_link(link: dict[str, Any], collected: dict[str, Any] | None =
                  upload_util_pct = CASE WHEN ? = 'shared_interface' THEN NULL ELSE COALESCE(excluded.upload_util_pct, wan_link_current_status.upload_util_pct) END,
                  admin_status = excluded.admin_status, oper_status = excluded.oper_status,
                  collection_status = excluded.collection_status, health_status = excluded.health_status,
+                 z_admin_status = excluded.z_admin_status, z_oper_status = excluded.z_oper_status,
+                 transport_status = excluded.transport_status,
                  active_alert_count = excluded.active_alert_count,
                  last_success_at = COALESCE(excluded.last_success_at, wan_link_current_status.last_success_at),
-                 consecutive_down_count = excluded.consecutive_down_count, updated_at = excluded.updated_at""",
+                 consecutive_down_count = excluded.consecutive_down_count, updated_at = excluded.updated_at
+               WHERE wan_link_current_status.sampled_at IS NULL
+                  OR wan_link_current_status.sampled_at <= excluded.sampled_at""",
             (link["id"], sampled_at, derived["download_bps"], derived["upload_bps"], derived["download_util_pct"], derived["upload_util_pct"],
-             current.get("admin_status") or "unknown", status, collection_status, health, active_alerts, sampled_at if collection_status == "success" else None,
-             previous_down_count + 1 if status == "down" else 0, sampled_at, scope, scope),
+             current.get("admin_status") or "unknown", status, link_collection_status, health, active_alerts, sampled_at if link_collection_status == "success" else None,
+             previous_down_count + 1 if transport_status == "down" else 0, z_admin_status, z_oper_status, transport_status, sampled_at, scope, scope),
         )
+        current_health_row = conn.execute(
+            "SELECT health_status, transport_status, application_status FROM wan_link_current_status WHERE link_id = ?",
+            (link["id"],),
+        ).fetchone()
+        current_health = dict(current_health_row or {})
         conn.commit()
-        return {"link_id": link["id"], "collection_status": collection_status, "health_status": health}
+        return {
+            "link_id": link["id"],
+            "collection_status": link_collection_status,
+            "health_status": current_health.get("health_status") or health,
+            "transport_status": current_health.get("transport_status") or transport_status,
+            "application_status": current_health.get("application_status") or "unknown",
+            "health_status_reason": health_reason or None,
+            "endpoint_samples": endpoint_samples,
+            "traffic_comparison": _compare_endpoint_traffic(endpoint_samples),
+        }
     except Exception as exc:
         conn.rollback()
         logger.exception("WAN link collection transaction failed for link %s", link.get("id"))
@@ -584,78 +944,512 @@ async def _collect_link(link: dict[str, Any], collected: dict[str, Any] | None =
         conn.close()
 
 
-def list_wan_link_options(*, site_id: str = "", device_id: str = "", tenant_id: str = "", site_ids: tuple[str, ...] | None = None) -> dict[str, Any]:
+def _endpoint_sample_counter_width(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        width = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return width if width in (32, 64) else None
+
+
+def _persist_wan_endpoint_sample(
+    conn,
+    *,
+    link: dict[str, Any],
+    endpoint: dict[str, Any],
+    detail: dict[str, Any],
+    sampled_dt: datetime,
+    collection_latency_ms: int,
+    previous_compat: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    from netops.engine.services.snmp_counter_service import parse_counter_value as parse_endpoint_counter_value
+
+    side = str(endpoint.get("side") or "").upper()
+    endpoint_type = str(endpoint.get("endpoint_type") or "managed").lower()
+    endpoint_id = str(endpoint.get("id") or f"wan-endpoint-legacy-{side.lower()}-{link['id']}")
+    binding_version = int(_num(endpoint.get("binding_version")) or 1)
+    measurement_binding_version = int(
+        _num(endpoint.get("measurement_binding_version"))
+        or _num(endpoint.get("binding_version"))
+        or 1
+    )
+    measurement_scope = str(endpoint.get("measurement_scope") or "shared_interface")
+    orientation = str(endpoint.get("counter_orientation") or "normal")
+    collection_status = str(detail.get("status") or "unsupported")
+    quality_flags: dict[str, Any] = {
+        "side": side,
+        "endpoint_type": endpoint_type,
+        "binding_version": binding_version,
+        "measurement_binding_version": measurement_binding_version,
+        # The compatibility A sample and rate calculator still use this key.
+        "measurement_scope_version": measurement_binding_version,
+        "measurement_scope": measurement_scope,
+        "counter_orientation": orientation,
+        "scheduled_at": _iso(sampled_dt),
+    }
+    started_at = _sample_time(detail.get("collection_started_at"))
+    finished_at = _sample_time(detail.get("collection_finished_at"))
+    observed_at = None
+    if started_at and finished_at and started_at <= finished_at:
+        observed_at = started_at + (finished_at - started_at) / 2
+        quality_flags.update(
+            collection_started_at=_iso(started_at),
+            collection_finished_at=_iso(finished_at),
+            observed_at=_iso(observed_at),
+        )
+    if measurement_scope == "shared_interface":
+        quality_flags["measurement_scope_shared_interface"] = True
+
+    item: dict[str, Any] | None = None
+    if endpoint_type != "managed":
+        collection_status = "unsupported"
+        quality_flags["error_code"] = "unmanaged_endpoint"
+    elif not endpoint.get("binding_valid", False):
+        collection_status = "binding_mismatch"
+        quality_flags["error_code"] = "endpoint_binding_mismatch"
+    elif collection_status == "success":
+        item = _match_interface(endpoint, detail.get("items") or [])
+        if item is None:
+            collection_status = "interface_not_found"
+            quality_flags["error_code"] = "configured_interface_not_in_snapshot"
+    if detail.get("error_code") and "error_code" not in quality_flags:
+        quality_flags["error_code"] = detail.get("error_code")
+    for key in ("incomplete_oids", "required_incomplete_oids", "truncated_oids"):
+        if detail.get(key):
+            quality_flags[key] = list(detail[key])
+
+    current: dict[str, Any] = {
+        "in_octets": item.get("in_octets") if item else None,
+        "out_octets": item.get("out_octets") if item else None,
+        "speed_mbps": item.get("speed_mbps") if item else None,
+        "in_errors": item.get("in_errors") if item else None,
+        "out_errors": item.get("out_errors") if item else None,
+        "in_discards": item.get("in_discards") if item else None,
+        "out_discards": item.get("out_discards") if item else None,
+        "in_octets_hc": item.get("in_octets_hc") if item else None,
+        "out_octets_hc": item.get("out_octets_hc") if item else None,
+        "in_octets_32": item.get("in_octets_32") if item else None,
+        "out_octets_32": item.get("out_octets_32") if item else None,
+        "counter_width": item.get("counter_width") if item else None,
+        "counter_source": item.get("counter_source") if item else "unknown",
+        "counter_quality": item.get("counter_quality") if item else "unknown",
+        "counter_discontinuity_time": item.get("counter_discontinuity_time") if item else None,
+        "device_uptime_cs": item.get("device_uptime_cs") if item else None,
+    }
+    discontinuity_time = parse_endpoint_counter_value(current["counter_discontinuity_time"], 32)
+    if discontinuity_time is not None:
+        quality_flags["counter_discontinuity_time"] = discontinuity_time
+    else:
+        quality_flags["counter_discontinuity_quality"] = str(
+            (item.get("counter_discontinuity_quality") if item else None) or "not_collected"
+        )
+
+    admin_status = str(item.get("admin_status") or "unknown") if item and collection_status == "success" else "unknown"
+    oper_status = _interface_status(item) if item and collection_status == "success" else "unknown"
+    endpoint_link = {
+        **link,
+        "device_id": endpoint.get("device_id"),
+        "interface_id": endpoint.get("interface_id"),
+        "if_index": endpoint.get("if_index"),
+        "direction_mode": orientation,
+        "measurement_scope": measurement_scope,
+        "measurement_scope_version": measurement_binding_version,
+    }
+    previous = None
+    if endpoint_type == "managed" and endpoint_id:
+        previous = _row_dict(conn.execute(
+            """SELECT * FROM wan_endpoint_samples
+                 WHERE tenant_id = ? AND link_id = ? AND side = ? AND endpoint_id = ?
+                   AND measurement_binding_version = ?
+                 ORDER BY sampled_at DESC LIMIT 1""",
+            (
+                str(endpoint.get("tenant_id") or link.get("tenant_id") or "tenant-default"),
+                link["id"], side, endpoint_id, measurement_binding_version,
+            ),
+        ).fetchone())
+    if previous is None and side == "A" and previous_compat:
+        previous = previous_compat
+
+    derived: dict[str, Any] = {
+        "download_bps": None, "upload_bps": None,
+        "download_util_pct": None, "upload_util_pct": None,
+    }
+    if collection_status == "success" and item:
+        previous_observed_at = _sample_time(_json_object((previous or {}).get("quality_flags")).get("observed_at"))
+        if previous and previous_observed_at and observed_at:
+            derived, rate_flags = _calculate_rates(
+                endpoint_link, current, {**previous, "sampled_at": previous_observed_at}, observed_at,
+            )
+            if derived["download_bps"] is not None or derived["upload_bps"] is not None:
+                quality_flags["rate_window_started_at"] = _iso(previous_observed_at)
+        else:
+            derived, rate_flags = _calculate_rates(endpoint_link, current, previous, sampled_dt)
+        quality_flags.update(rate_flags)
+    values = {
+        "id": f"wan-endpoint-sample-{uuid.uuid4().hex}",
+        "tenant_id": str(endpoint.get("tenant_id") or link.get("tenant_id") or "tenant-default"),
+        "link_id": str(link["id"]),
+        "side": side,
+        "endpoint_id": endpoint_id,
+        "binding_version": binding_version,
+        "measurement_binding_version": measurement_binding_version,
+        "device_id": endpoint.get("device_id"),
+        "interface_id": endpoint.get("interface_id"),
+        "if_index": int(_num(endpoint.get("if_index")) or 0) or None,
+        "counter_orientation": orientation,
+        "measurement_scope": measurement_scope,
+        "sampled_at": _iso(sampled_dt),
+        "in_octets": parse_endpoint_counter_value(current.get("in_octets"), _endpoint_sample_counter_width(current.get("counter_width"))) if _endpoint_sample_counter_width(current.get("counter_width")) else None,
+        "out_octets": parse_endpoint_counter_value(current.get("out_octets"), _endpoint_sample_counter_width(current.get("counter_width"))) if _endpoint_sample_counter_width(current.get("counter_width")) else None,
+        "in_octets_hc": parse_endpoint_counter_value(current.get("in_octets_hc"), 64),
+        "out_octets_hc": parse_endpoint_counter_value(current.get("out_octets_hc"), 64),
+        "in_octets_32": parse_endpoint_counter_value(current.get("in_octets_32"), 32),
+        "out_octets_32": parse_endpoint_counter_value(current.get("out_octets_32"), 32),
+        "counter_width": _endpoint_sample_counter_width(current.get("counter_width")),
+        "counter_source": current.get("counter_source") or "unknown",
+        "counter_quality": current.get("counter_quality") or "unknown",
+        "counter_discontinuity_time": discontinuity_time,
+        "device_uptime_cs": int(_num(current.get("device_uptime_cs")) or 0) or None,
+        "speed_mbps": _num(current.get("speed_mbps")),
+        "in_errors": parse_endpoint_counter_value(current.get("in_errors"), 32),
+        "out_errors": parse_endpoint_counter_value(current.get("out_errors"), 32),
+        "in_discards": parse_endpoint_counter_value(current.get("in_discards"), 32),
+        "out_discards": parse_endpoint_counter_value(current.get("out_discards"), 32),
+        "download_bps": derived["download_bps"],
+        "upload_bps": derived["upload_bps"],
+        "download_util_pct": derived["download_util_pct"],
+        "upload_util_pct": derived["upload_util_pct"],
+        "admin_status": admin_status,
+        "oper_status": oper_status,
+        "collection_status": collection_status,
+        "quality_flags": json.dumps(quality_flags, ensure_ascii=False),
+        "collection_latency_ms": (
+            round((finished_at - started_at).total_seconds() * 1000)
+            if observed_at else max(0, int(collection_latency_ms))
+        ),
+        "created_at": _iso(),
+    }
+    columns = list(values)
+    placeholders = ", ".join("?::jsonb" if column == "quality_flags" else "?" for column in columns)
+    updates = ", ".join(
+        f"{column} = excluded.{column}"
+        for column in columns
+        if column not in {"id", "tenant_id", "link_id", "side", "endpoint_id", "measurement_binding_version", "sampled_at", "created_at"}
+    )
+    conn.execute(
+        f"""INSERT INTO wan_endpoint_samples ({', '.join(columns)}) VALUES ({placeholders})
+             ON CONFLICT (tenant_id, link_id, side, endpoint_id, measurement_binding_version, sampled_at)
+             DO UPDATE SET {updates}""",
+        tuple(values[column] for column in columns),
+    )
+    return {
+        "side": side,
+        "endpoint_id": endpoint_id,
+        "admin_status": admin_status,
+        "oper_status": oper_status,
+        "collection_status": collection_status,
+        "download_bps": derived["download_bps"],
+        "upload_bps": derived["upload_bps"],
+        "download_util_pct": derived["download_util_pct"],
+        "upload_util_pct": derived["upload_util_pct"],
+        "sampled_at": _iso(sampled_dt),
+        "quality_flags": quality_flags,
+    }
+
+
+def list_wan_link_options(
+    *,
+    site_id: str = "",
+    device_id: str = "",
+    tenant_id: str = "",
+    site_ids: tuple[str, ...] | None = None,
+    mode: str = "legacy",
+    page: int = 1,
+    page_size: int = 50,
+    keyword: str = "",
+    service_type: str = "unknown",
+    recommended_only: bool = False,
+    device_scopes: tuple[RackScope, ...] | None = None,
+) -> dict[str, Any]:
+    """Return server-scoped site, device, or single-device interface options.
+
+    ``legacy`` retains the historical all-in-one payload for old callers.
+    New callers should use the segmented modes so a device search never loads
+    interfaces for every visible device.
+    """
+    normalized_mode = str(mode or "legacy").strip().lower()
+    if normalized_mode not in {"legacy", "sites", "devices", "interfaces"}:
+        raise ValueError("mode must be legacy, sites, devices or interfaces")
+    try:
+        page = int(page)
+        page_size = int(page_size)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("page and page_size must be integers") from exc
+    if page < 1 or page_size < 1 or page_size > 100:
+        raise ValueError("page must be positive and page_size must be between 1 and 100")
+    if normalized_mode == "interfaces" and not str(device_id or "").strip():
+        raise ValueError("device_id is required for interfaces mode")
+
+    normalized_tenant = str(tenant_id or "").strip()
+    scopes = tuple(device_scopes) if device_scopes is not None else None
+    if scopes is not None and not scopes:
+        return _empty_wan_options(normalized_mode, page, page_size)
+    if scopes is not None:
+        if any(not isinstance(scope, RackScope) for scope in scopes):
+            raise ValueError("device_scopes must contain server-derived RackScope values")
+        scoped_tenants = {str(scope.tenant_id).strip() for scope in scopes if scope.tenant_id}
+        if len(scoped_tenants) > 1 or (normalized_tenant and scoped_tenants and normalized_tenant not in scoped_tenants):
+            return _empty_wan_options(normalized_mode, page, page_size)
+        if not normalized_tenant and scoped_tenants:
+            normalized_tenant = next(iter(scoped_tenants))
+
+    normalized_site_ids = None
+    if site_ids is not None:
+        normalized_site_ids = tuple(sorted({str(value).strip() for value in site_ids if str(value).strip()}))
+        if not normalized_site_ids:
+            return _empty_wan_options(normalized_mode, page, page_size)
+    if normalized_mode == "sites":
+        device_id = ""
+
+    device_clauses: list[str] = []
+    device_params: list[Any] = []
+    if normalized_tenant:
+        device_clauses.append("COALESCE(NULLIF(d.tenant_id, ''), 'tenant-default') = ?")
+        device_params.append(normalized_tenant)
+    if scopes is not None:
+        for scope in scopes:
+            predicate, params = device_scope_predicate(scope, device_alias="d")
+            if predicate:
+                device_clauses.append(predicate)
+                device_params.extend(params)
+    if normalized_site_ids is not None:
+        placeholders = ",".join("?" for _ in normalized_site_ids)
+        device_clauses.append(
+            f"COALESCE(NULLIF(d.site_id, ''), NULLIF(d.site, '')) IN ({placeholders})"
+        )
+        device_params.extend(normalized_site_ids)
+    if site_id:
+        device_clauses.append("COALESCE(NULLIF(d.site_id, ''), NULLIF(d.site, '')) = ?")
+        device_params.append(str(site_id).strip())
+    if device_id:
+        device_clauses.append("d.id = ?")
+        device_params.append(str(device_id).strip())
+
+    search = str(keyword or "").strip()
+    if search and normalized_mode != "interfaces":
+        # Use ! as the LIKE escape so % and _ in operator input stay literal.
+        escaped_search = search.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        search_pattern = f"%{escaped_search.lower()}%"
+        device_clauses.append(
+            "(LOWER(COALESCE(d.hostname, '')) LIKE ? ESCAPE '!' "
+            "OR LOWER(COALESCE(d.ip_address, '')) LIKE ? ESCAPE '!')"
+        )
+        device_params.extend((search_pattern, search_pattern))
+
+    where_sql = f"WHERE {' AND '.join(device_clauses)}" if device_clauses else ""
+    tenant_join = (
+        "COALESCE(NULLIF(s.tenant_id, ''), 'tenant-default') = "
+        "COALESCE(NULLIF(d.tenant_id, ''), 'tenant-default')"
+    )
+    site_join = (
+        "LEFT JOIN sites s ON s.id = COALESCE(NULLIF(d.site_id, ''), NULLIF(d.site, '')) "
+        f"AND {tenant_join}"
+    )
+    has_interface_sql = (
+        "EXISTS (SELECT 1 FROM interfaces wi WHERE wi.device_id = d.id "
+        "AND wi.if_index IS NOT NULL AND wi.if_index > 0)"
+    )
+    existing_binding_sql = (
+        "EXISTS (SELECT 1 FROM wan_link_endpoints e WHERE e.device_id = d.id "
+        "AND COALESCE(NULLIF(e.tenant_id, ''), 'tenant-default') = "
+        "COALESCE(NULLIF(d.tenant_id, ''), 'tenant-default'))"
+    )
+    category_recommendations = _WAN_DEVICE_CATEGORIES
+    generic_roles = _WAN_RECOMMENDED_ROLES
+    type_roles = {
+        "dia": ("internet_edge", "wan_edge", "edge", "gateway"),
+        "broadband": ("internet_edge", "wan_edge", "edge", "gateway"),
+        "mpls_l3vpn": ("ce", "pe", "cpe", "wan_edge"),
+        "mpls_l2vpn": ("ce", "pe", "cpe", "wan_edge"),
+        "ethernet_private": ("ce", "pe", "wan_edge", "dc_edge"),
+        "cloud_private": ("cloud_gateway", "wan_edge", "dc_edge"),
+    }
+    relevant_roles = type_roles.get(str(service_type or "unknown").strip().lower(), ())
+
+    def placeholders(values: tuple[str, ...]) -> str:
+        return ",".join("?" for _ in values) or "NULL"
+
+    if recommended_only:
+        recommended_clause = (
+            f"({existing_binding_sql} OR LOWER(COALESCE(d.role, '')) IN ({placeholders(generic_roles)}) "
+            f"OR LOWER(COALESCE(d.device_category, '')) IN ({placeholders(category_recommendations)}))"
+        )
+        device_clauses.append(recommended_clause)
+        device_params.extend((*generic_roles, *category_recommendations))
+        where_sql = f"WHERE {' AND '.join(device_clauses)}"
+
+    rank_cases: list[str] = [f"WHEN {existing_binding_sql} THEN 0"]
+    rank_params: list[str] = []
+    if relevant_roles:
+        rank_cases.append(f"WHEN LOWER(COALESCE(d.role, '')) IN ({placeholders(relevant_roles)}) THEN 1")
+        rank_params.extend(relevant_roles)
+    rank_cases.append(
+        f"WHEN LOWER(COALESCE(d.role, '')) IN ({placeholders(generic_roles)}) "
+        f"OR LOWER(COALESCE(d.device_category, '')) IN ({placeholders(category_recommendations)}) THEN 2"
+    )
+    rank_params.extend((*generic_roles, *category_recommendations))
+    rank_sql = "CASE " + " ".join(rank_cases) + " ELSE 3 END"
+    device_select = f"""SELECT d.id, d.hostname, d.ip_address, d.platform,
+                       d.role, d.device_category,
+                       COALESCE(NULLIF(d.site_id, ''), s.id) AS site_id,
+                       COALESCE(s.site_name, NULLIF(d.site, '')) AS site_name,
+                       {has_interface_sql} AS has_monitorable_interfaces,
+                       {existing_binding_sql} AS has_wan_binding,
+                       {rank_sql} AS recommendation_rank
+                  FROM devices d {site_join}
+                 {where_sql}"""
+    order_sql = (
+        "ORDER BY recommendation_rank, d.hostname, d.id"
+        if normalized_mode == "devices"
+        else "ORDER BY d.hostname, d.ip_address, d.id"
+    )
+    site_where_sql = (
+        f"{where_sql} AND s.id IS NOT NULL" if where_sql else "WHERE s.id IS NOT NULL"
+    )
+    site_query = f"""SELECT DISTINCT s.id, s.site_name, s.site_code, s.timezone
+                       FROM devices d {site_join}
+                     {site_where_sql}
+                   ORDER BY s.site_name, s.id"""
+
     conn = get_db_connection()
     try:
-        if site_ids is not None and len(site_ids) == 0:
-            return {"devices": [], "interfaces": [], "sites": []}
-        device_clauses, device_params = [], []
-        if tenant_id:
-            device_clauses.append("COALESCE(NULLIF(d.tenant_id, ''), 'tenant-default') = ?")
-            device_params.append(tenant_id)
-        if site_ids is not None:
-            normalized_site_ids = tuple(str(value).strip() for value in site_ids if str(value).strip())
-            if not normalized_site_ids:
-                return {"devices": [], "interfaces": [], "sites": []}
-            device_clauses.append("COALESCE(NULLIF(d.site_id, ''), s.id, NULLIF(d.site, '')) IN (" + ",".join("?" for _ in normalized_site_ids) + ")")
-            device_params.extend(normalized_site_ids)
-        if site_id:
-            # Devices historically stored the site relation in either `site_id`
-            # or the legacy `site` column. Resolve both forms by stable site ID;
-            # never compare the ID to the display name.
-            device_clauses.append("(d.site_id = ? OR d.site = ? OR s.id = ?)")
-            device_params.extend([site_id, site_id, site_id])
-        if device_id:
-            device_clauses.append("d.id = ?")
-            device_params.append(device_id)
-        device_clauses.append(
-            "(LOWER(COALESCE(d.role, '')) IN ({roles}) OR LOWER(COALESCE(d.device_category, '')) IN ({categories}))".format(
-                roles=','.join('?' for _ in _WAN_DEVICE_ROLES),
-                categories=','.join('?' for _ in _WAN_DEVICE_CATEGORIES),
-            )
-        )
-        device_params.extend([*_WAN_DEVICE_ROLES, *_WAN_DEVICE_CATEGORIES])
-        device_where = f"WHERE {' AND '.join(device_clauses)}" if device_clauses else ""
+        if normalized_mode == "sites":
+            sites = [dict(row) for row in conn.execute(
+                site_query,
+                tuple(device_params),
+            ).fetchall()]
+            return {"devices": [], "interfaces": [], "sites": sites, "total": len(sites), "mode": "sites"}
+
+        device_params_with_rank = [*rank_params, *device_params]
+        if normalized_mode == "devices":
+            total = int(conn.execute(
+                f"SELECT COUNT(*) FROM devices d {site_join} {where_sql}",
+                tuple(device_params),
+            ).fetchone()[0])
+            offset = (page - 1) * page_size
+            devices = [dict(row) for row in conn.execute(
+                f"{device_select} {order_sql} LIMIT ? OFFSET ?",
+                tuple([*device_params_with_rank, page_size, offset]),
+            ).fetchall()]
+            for device in devices:
+                device["has_monitorable_interfaces"] = bool(device.get("has_monitorable_interfaces"))
+                device["has_wan_binding"] = bool(device.get("has_wan_binding"))
+                role = str(device.get("role") or "").strip().lower()
+                category = str(device.get("device_category") or "").strip().lower()
+                if device["has_wan_binding"]:
+                    device["recommendation_reason"] = "already_bound"
+                elif role in relevant_roles:
+                    device["recommendation_reason"] = "service_role"
+                elif role in generic_roles or category in category_recommendations:
+                    device["recommendation_reason"] = "recommended_role_or_category"
+                else:
+                    device["recommendation_reason"] = "authorized_manual_selection"
+                device["recommended"] = int(device.get("recommendation_rank") or 0) < 3
+            return {
+                "sites": [], "devices": devices, "interfaces": [], "mode": "devices",
+                "page": page, "page_size": page_size, "total": total,
+                "has_more": page * page_size < total,
+            }
+
         devices = [dict(row) for row in conn.execute(
-            f"""SELECT d.id, d.hostname, d.ip_address, d.platform,
-                       d.role, d.device_category,
-                       COALESCE(NULLIF(d.site_id, ''), s.id, NULLIF(d.site, '')) AS site_id,
-                       COALESCE(s.site_name, NULLIF(d.site, '')) AS site_name
-                  FROM devices d
-             LEFT JOIN sites s
-                    ON s.id = NULLIF(d.site_id, '')
-                    OR s.id = NULLIF(d.site, '')
-                    OR s.site_name = NULLIF(d.site, '')
-                {device_where}
-              ORDER BY d.hostname, d.ip_address""",
+            f"{device_select} {order_sql}", tuple(device_params_with_rank),
+        ).fetchall()]
+        if normalized_mode == "interfaces" and not devices:
+            raise ValueError("device is outside the authorized scope or does not exist")
+        allowed_device_ids = [str(device.get("id")) for device in devices if device.get("id")]
+        interface_rows: list[dict[str, Any]] = []
+        interface_total = 0
+        if allowed_device_ids:
+            interface_clauses = [
+                "device_id IN (" + ",".join("?" for _ in allowed_device_ids) + ")",
+                "if_index IS NOT NULL AND if_index > 0",
+            ]
+            interface_params: list[Any] = list(allowed_device_ids)
+            if search:
+                escaped_search = search.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+                search_pattern = f"%{escaped_search.lower()}%"
+                interface_clauses.append(
+                    "(LOWER(COALESCE(interface_name, '')) LIKE ? ESCAPE '!' "
+                    "OR LOWER(COALESCE(description, '')) LIKE ? ESCAPE '!')"
+                )
+                interface_params.extend((search_pattern, search_pattern))
+            interface_where = " WHERE " + " AND ".join(interface_clauses)
+            raw_interfaces = [dict(row) for row in conn.execute(
+                "SELECT id, device_id, interface_name, if_index, description, speed, oper_status "
+                f"FROM interfaces{interface_where} ORDER BY device_id, interface_name, id",
+                tuple(interface_params),
+            ).fetchall()]
+            deduplicated = _deduplicate_interface_options(raw_interfaces)
+            interface_total = len(deduplicated)
+            if normalized_mode == "interfaces":
+                start = (page - 1) * page_size
+                interface_rows = deduplicated[start:start + page_size]
+                _add_interface_vrf_options(conn, interface_rows)
+            else:
+                interface_rows = deduplicated
+        interfaces = interface_rows
+
+        sites = [dict(row) for row in conn.execute(
+            site_query,
             tuple(device_params),
         ).fetchall()]
-        allowed_device_ids = [str(device.get("id")) for device in devices if device.get("id")]
-        if allowed_device_ids:
-            interface_rows = [dict(row) for row in conn.execute(
-                "SELECT id, device_id, interface_name, if_index, description, speed, oper_status FROM interfaces WHERE device_id IN (" + ",".join("?" for _ in allowed_device_ids) + ") AND if_index IS NOT NULL AND if_index > 0 ORDER BY device_id, interface_name",
-                tuple(allowed_device_ids),
-            ).fetchall()]
-        else:
-            interface_rows = []
-        interfaces = _deduplicate_interface_options(interface_rows)
-        site_clauses: list[str] = []
-        site_params: list[Any] = []
-        if tenant_id:
-            site_clauses.append("COALESCE(NULLIF(tenant_id, ''), 'tenant-default') = ?")
-            site_params.append(tenant_id)
-        if site_ids is not None:
-            normalized_site_ids = tuple(str(value).strip() for value in site_ids if str(value).strip())
-            site_clauses.append("id IN (" + ",".join("?" for _ in normalized_site_ids) + ")")
-            site_params.extend(normalized_site_ids)
-        elif site_id:
-            site_clauses.append("id = ?")
-            site_params.append(site_id)
-        site_where = "WHERE " + " AND ".join(site_clauses) if site_clauses else ""
-        sites = [dict(row) for row in conn.execute(f"SELECT id, site_name, site_code, timezone FROM sites {site_where} ORDER BY site_name", tuple(site_params)).fetchall()]
-        return {"devices": devices, "interfaces": interfaces, "sites": sites}
+        result = {"devices": devices, "interfaces": interfaces, "sites": sites}
+        if normalized_mode == "interfaces":
+            result.update({
+                "mode": "interfaces", "device": devices[0], "page": page,
+                "page_size": page_size, "total": interface_total,
+                "has_more": page * page_size < interface_total,
+            })
+        return result
     finally:
         conn.close()
+
+
+def _add_interface_vrf_options(conn, interfaces: list[dict[str, Any]]) -> None:
+    """Publish a local VRF only when the current interface evidence agrees."""
+    from netops.engine.core.interface_utils import normalize_interface_name
+    from netops.engine.services.ipam_service import _current_cmdb_interface_ip_observations
+
+    device_ids = sorted({str(row["device_id"]) for row in interfaces})
+    if not device_ids:
+        return
+
+    def interface_key(row):
+        return (str(row["device_id"]), normalize_interface_name(row["interface_name"]).strip().casefold())
+
+    contexts = {}
+    for row in _current_cmdb_interface_ip_observations(conn, device_ids=device_ids):
+        local_vrf = str(row.get("local_context_key") or "").strip()
+        vrf_id = row.get("mapped_vrf_id")
+        context = (vrf_id, local_vrf) if vrf_id and local_vrf and row.get("context_type") == "vrf" else None
+        contexts.setdefault(interface_key(row), set()).add(context)
+    for row in interfaces:
+        matches = contexts.get(interface_key(row), set())
+        if len(matches) == 1:
+            context = next(iter(matches))
+            if context is not None:
+                row["vrf_id"], row["vrf_name"] = context
+
+
+def _empty_wan_options(mode: str, page: int, page_size: int) -> dict[str, Any]:
+    result: dict[str, Any] = {"devices": [], "interfaces": [], "sites": []}
+    if mode != "legacy":
+        result.update({"mode": mode, "total": 0, "page": page, "page_size": page_size, "has_more": False})
+        if mode == "interfaces":
+            result["device"] = None
+    return result
 
 
 def list_wan_links(*, page: int = 1, page_size: int = 20, site_id: str = "", provider: str = "", health_status: str = "", link_role: str = "", group_id: str = "", keyword: str = "", tenant_id: str = "", site_ids: tuple[str, ...] | None = None) -> dict[str, Any]:
@@ -716,7 +1510,7 @@ def list_wan_links(*, page: int = 1, page_size: int = 20, site_id: str = "", pro
         ).fetchone()
         rows = conn.execute(
             f"""SELECT l.*, COALESCE(a.measurement_scope, 'shared_interface') AS measurement_scope,
-                      a.binding_version AS measurement_scope_version,
+                      COALESCE(a.measurement_binding_version, a.binding_version, 1) AS measurement_scope_version,
                       c.sampled_at, c.download_bps, c.upload_bps, c.download_util_pct,
                       c.upload_util_pct, c.admin_status, c.oper_status, c.collection_status,
                       c.health_status, c.active_alert_count, c.last_success_at
@@ -775,6 +1569,56 @@ def _aggregate_history(rows: list[dict[str, Any]], step_seconds: int) -> list[di
     return result
 
 
+def endpoint_packet_rates(sample: dict[str, Any], baseline: dict[str, Any] | None, max_gap: int) -> dict[str, float | None]:
+    elapsed = 0.0
+    if baseline and baseline["collection_status"] == sample["collection_status"] == "success":
+        elapsed = (sample["sampled_at"] - baseline["sampled_at"]).total_seconds()
+        uptime, old_uptime = sample["device_uptime_cs"], baseline["device_uptime_cs"]
+        discontinuity, old_discontinuity = sample["counter_discontinuity_time"], baseline["counter_discontinuity_time"]
+        if (uptime is not None and old_uptime is not None and uptime < old_uptime) or (
+            discontinuity is not None and old_discontinuity is not None and discontinuity != old_discontinuity
+        ):
+            elapsed = 0.0
+    rates = {}
+    for counter in ("in_errors", "out_errors", "in_discards", "out_discards"):
+        value = sample[counter]
+        old = baseline[counter] if baseline else None
+        rates[f"{counter.removesuffix('s')}_rate"] = (
+            float(value - old) / elapsed
+            if 0 < elapsed <= max_gap and value is not None and old is not None and value >= old
+            else None
+        )
+    return rates
+
+
+def _endpoint_history(conn, link: dict[str, Any], cutoff: str, step_seconds: int) -> dict[str, list[dict[str, Any]]]:
+    rows = conn.execute(
+        """SELECT e.side, s.sampled_at, s.download_bps, s.upload_bps, s.collection_status,
+                  s.device_uptime_cs, s.counter_discontinuity_time,
+                  s.in_errors, s.out_errors, s.in_discards, s.out_discards
+             FROM wan_link_endpoints e
+             JOIN wan_endpoint_samples s ON s.link_id = e.link_id AND s.endpoint_id = e.id
+                   AND s.tenant_id = e.tenant_id AND s.side = e.side
+                   AND s.measurement_binding_version = e.measurement_binding_version
+            WHERE e.link_id = ? AND e.tenant_id = ? AND e.endpoint_type = 'managed'
+              AND s.sampled_at >= ?
+            ORDER BY e.side, s.sampled_at""",
+        (link["id"], link.get("tenant_id") or "tenant-default", cutoff),
+    ).fetchall()
+    history: dict[str, list[dict[str, Any]]] = {"A": [], "Z": []}
+    previous: dict[str, dict[str, Any]] = {}
+    max_gap = max(180, int(link.get("collection_interval_sec") or 60) * 3)
+    for row in rows:
+        sample = dict(row)
+        side = sample["side"]
+        baseline = previous.get(side)
+        previous[side] = sample
+        point = {key: sample[key] for key in ("sampled_at", "download_bps", "upload_bps", "collection_status")}
+        point.update(endpoint_packet_rates(sample, baseline, max_gap))
+        history[side].append(point)
+    return {side: _aggregate_history(points, step_seconds) for side, points in history.items()}
+
+
 def get_wan_link_history(link_id: str, history_hours: int = 1, *, history_minutes: int | None = None, tenant_id: str = "", site_ids: tuple[str, ...] | None = None) -> dict[str, Any] | None:
     conn = get_db_connection()
     try:
@@ -793,7 +1637,7 @@ def get_wan_link_history(link_id: str, history_hours: int = 1, *, history_minute
             link_params.extend(normalized_sites)
         link = conn.execute(
             """SELECT l.*, COALESCE(a.measurement_scope, 'shared_interface') AS measurement_scope,
-                      a.binding_version AS measurement_scope_version
+                      COALESCE(a.measurement_binding_version, a.binding_version, 1) AS measurement_scope_version
                  FROM wan_links l LEFT JOIN wan_link_endpoints a ON a.link_id = l.id AND a.side = 'A'
                 WHERE """ + " AND ".join(f"l.{clause}" if clause.startswith("id =") or clause.startswith("tenant_id =") or clause.startswith("site_id IN") else clause for clause in link_clauses),
             tuple(link_params),
@@ -856,11 +1700,13 @@ def get_wan_link_history(link_id: str, history_hours: int = 1, *, history_minute
                               if datetime.fromisoformat(str(version["valid_from"]).replace("Z", "+00:00")) <= sample_time
                               and (version.get("valid_to") is None or sample_time < datetime.fromisoformat(str(version["valid_to"]).replace("Z", "+00:00")))), None)
             sample["measurement_scope"] = str((effective or {}).get("measurement_scope") or "shared_interface")
-            history_rows.append(_apply_contract_utilization(sample))
+            history_rows.append(_apply_contract_utilization(sample, preserve_observed_utilization=True))
+        resolution = _history_resolution(duration_minutes)
         return {
-            "link": link_dict, "history_hours": round(duration_minutes / 60, 4), "history_minutes": duration_minutes, "resolution": _history_resolution(duration_minutes),
+            "link": link_dict, "history_hours": round(duration_minutes / 60, 4), "history_minutes": duration_minutes, "resolution": resolution,
             "start_time": cutoff_dt.isoformat(), "end_time": _iso(),
-            "history": _aggregate_history(history_rows, _history_resolution(duration_minutes)),
+            "history": _aggregate_history(history_rows, resolution),
+            "endpoint_history": _endpoint_history(conn, link_dict, cutoff, resolution),
             "events": [dict(row) for row in events],
         }
     finally:
@@ -885,7 +1731,7 @@ def get_wan_link(link_id: str, *, tenant_id: str = "", site_ids: tuple[str, ...]
             params.extend(normalized_sites)
         row = conn.execute(
             """SELECT l.*, COALESCE(a.measurement_scope, 'shared_interface') AS measurement_scope,
-                      a.binding_version AS measurement_scope_version,
+                      COALESCE(a.measurement_binding_version, a.binding_version, 1) AS measurement_scope_version,
                       c.sampled_at, c.download_bps, c.upload_bps, c.download_util_pct,
                       c.upload_util_pct, c.admin_status, c.oper_status, c.collection_status,
                       c.health_status, c.active_alert_count, c.last_success_at
@@ -1101,7 +1947,7 @@ def upsert_wan_link(payload: dict[str, Any], link_id: str | None = None) -> dict
         ).fetchone())
         if str((a_endpoint or {}).get("measurement_scope") or "shared_interface") != "dedicated":
             conn.execute(
-                "UPDATE wan_link_current_status SET download_util_pct = NULL, upload_util_pct = NULL, health_status = CASE WHEN oper_status = 'down' THEN 'unavailable' ELSE 'unknown' END, updated_at = ? WHERE link_id = ?",
+                "UPDATE wan_link_current_status SET download_util_pct = NULL, upload_util_pct = NULL, health_status = 'unknown', updated_at = ? WHERE link_id = ?",
                 (now, link_id),
             )
         else:
@@ -1169,6 +2015,7 @@ def _delete_wan_link_records(conn, link_id: str) -> None:
     conn.execute("DELETE FROM wan_baselines WHERE link_id = ?", (link_id,))
     conn.execute("DELETE FROM wan_capacity_recommendations WHERE link_id = ?", (link_id,))
     conn.execute("DELETE FROM wan_link_current_status WHERE link_id = ?", (link_id,))
+    conn.execute("DELETE FROM wan_endpoint_samples WHERE link_id = ?", (link_id,))
     conn.execute(f"DELETE FROM {_sample_table()} WHERE link_id = ?", (link_id,))
     if _USE_PG:
         # The unpartitioned table may still contain rows from a pre-partition
@@ -1217,22 +2064,86 @@ def run_wan_collection_once() -> dict[str, Any]:
     try:
         links = [dict(row) for row in conn.execute(
             """SELECT l.*, COALESCE(a.measurement_scope, 'shared_interface') AS measurement_scope,
-                      a.binding_version AS measurement_scope_version
+                      COALESCE(a.measurement_binding_version, a.binding_version, 1) AS measurement_scope_version
                  FROM wan_links l
                  LEFT JOIN wan_link_endpoints a ON a.link_id = l.id AND a.side = 'A'
                 WHERE l.enabled = TRUE ORDER BY l.id"""
         ).fetchall()]
+        endpoints_by_link: dict[str, list[dict[str, Any]]] = {}
+        devices_by_id: dict[str, dict[str, Any]] = {}
+        if links:
+            link_ids = [str(link["id"]) for link in links]
+            placeholders = ",".join("?" for _ in link_ids)
+            endpoint_rows = conn.execute(
+                f"""SELECT e.*, l.tenant_id AS link_tenant_id,
+                           i.id AS cmdb_interface_id, i.device_id AS cmdb_interface_device_id,
+                           i.if_index AS cmdb_if_index,
+                           d.id AS cmdb_device_id, d.tenant_id AS cmdb_device_tenant_id
+                      FROM wan_link_endpoints e
+                      JOIN wan_links l ON l.id = e.link_id
+                      LEFT JOIN interfaces i ON i.id = e.interface_id AND i.device_id = e.device_id
+                      LEFT JOIN devices d ON d.id = e.device_id AND d.tenant_id = e.tenant_id
+                     WHERE e.link_id IN ({placeholders})
+                     ORDER BY e.link_id, e.side""",
+                tuple(link_ids),
+            ).fetchall()
+            for row in endpoint_rows:
+                endpoint = dict(row)
+                expected_index = _num(endpoint.get("if_index"))
+                current_index = _num(endpoint.get("cmdb_if_index"))
+                endpoint["binding_valid"] = bool(
+                    str(endpoint.get("endpoint_type") or "").lower() == "managed"
+                    and str(endpoint.get("tenant_id") or "") == str(endpoint.get("link_tenant_id") or "")
+                    and str(endpoint.get("cmdb_device_id") or "") == str(endpoint.get("device_id") or "")
+                    and str(endpoint.get("cmdb_device_tenant_id") or "") == str(endpoint.get("tenant_id") or "")
+                    and str(endpoint.get("cmdb_interface_id") or "") == str(endpoint.get("interface_id") or "")
+                    and str(endpoint.get("cmdb_interface_device_id") or "") == str(endpoint.get("device_id") or "")
+                    and expected_index is not None and expected_index > 0
+                    and current_index is not None and current_index == expected_index
+                )
+                endpoints_by_link.setdefault(str(endpoint["link_id"]), []).append(endpoint)
+
+            valid_device_ids = sorted({
+                str(endpoint.get("device_id"))
+                for endpoints in endpoints_by_link.values()
+                for endpoint in endpoints
+                if endpoint.get("binding_valid") and endpoint.get("device_id")
+            })
+            if valid_device_ids:
+                devices_by_id = {
+                    str(row["id"]): dict(row)
+                    for row in conn.execute(
+                        f"SELECT * FROM devices WHERE id IN ({','.join('?' for _ in valid_device_ids)})",
+                        tuple(valid_device_ids),
+                    ).fetchall()
+                }
+            for link in links:
+                link["endpoints"] = endpoints_by_link.get(str(link["id"]), [])
     finally:
         conn.close()
     if not links:
         return {"success": True, "total": 0, "results": []}
+
     async def _run() -> list[dict[str, Any]]:
-        unsupported = {
-            "status": "unsupported",
-            "error_code": "librenms_interface_rule_unsupported",
-            "error_message": "No supported interface rule exists in the pinned LibreNMS YAML bundle; profile-derived OIDs are not polled.",
-            "items": [],
-        }
-        return await asyncio.gather(*[_collect_link(link, unsupported) for link in links])
+        sampled_dt = _now().replace(second=0, microsecond=0)
+        semaphore = asyncio.Semaphore(8)
+        device_ids = sorted({
+            str(endpoint.get("device_id"))
+            for link in links
+            for endpoint in link.get("endpoints", [])
+            if endpoint.get("binding_valid") and endpoint.get("device_id")
+        })
+        collected = await asyncio.gather(*(
+            _collect_wan_device_snapshot(devices_by_id[device_id], semaphore)
+            if device_id in devices_by_id
+            else asyncio.sleep(0, result={"status": "device_not_found", "error_code": "device_not_found", "items": []})
+            for device_id in device_ids
+        ))
+        snapshots = dict(zip(device_ids, collected))
+        return await asyncio.gather(*(
+            _collect_link(link, sampled_dt=sampled_dt, endpoint_snapshots=snapshots)
+            for link in links
+        ))
+
     results = asyncio.run(_run())
     return {"success": True, "total": len(results), "results": results}

@@ -1,0 +1,541 @@
+--- a/config_backup_runner.py
++++ b/config_backup_runner.py
+@@ -379,7 +379,19 @@
+                (id, trigger, author, status, started_at, total_devices,
+                 success_count, failed_count, skipped_count, policy_id,
+                 policy_snapshot, created_at)
+-               VALUES (?, ?, ?, 'running', ?, ?, 0, 0, ?, ?, ?, ?)''',
++               VALUES (?, ?, ?, 'running', ?, ?, 0, 0, ?, ?, ?, ?)
++               ON CONFLICT (id) DO UPDATE SET
++                 trigger = excluded.trigger,
++                 author = excluded.author,
++                 status = 'running',
++                 started_at = excluded.started_at,
++                 total_devices = excluded.total_devices,
++                 success_count = 0,
++                 failed_count = 0,
++                 skipped_count = excluded.skipped_count,
++                 policy_id = excluded.policy_id,
++                 policy_snapshot = excluded.policy_snapshot
++            ''',
+             (run_id, trigger, author, now, len(devices),
+              len(devices) - len(eligible_ids), policy_id, policy_snapshot, now),
+         )
+--- a/services/compliance_service.py
++++ b/services/compliance_service.py
+@@ -295,10 +295,12 @@
+         ).fetchall()
+         snapshot_map = {row["device_id"]: int(row["count"]) for row in snapshot_rows}
+ 
+-        open_findings = conn.execute(
+-            "SELECT * FROM compliance_findings WHERE status != 'resolved'"
++        # Include resolved rows: a finding that fails again must reopen its
++        # existing row instead of inserting a duplicate fingerprint.
++        existing_rows = conn.execute(
++            "SELECT * FROM compliance_findings"
+         ).fetchall()
+-        existing_map = {row["fingerprint"]: dict(row) for row in open_findings}
++        existing_map = {row["fingerprint"]: dict(row) for row in existing_rows}
+ 
+         now = utc_now_iso()
+         active_fingerprints: set[str] = set()
+@@ -328,7 +330,11 @@
+ 
+                 existing = existing_map.get(fingerprint)
+                 if existing:
+-                    new_status = existing.get("status") if existing.get("status") == "accepted" else "open"
++                    skipped = {"accepted", "accepted_risk"}
++                    new_status = (
++                        existing.get("status")
++                        if existing.get("status") in skipped else "open"
++                    )
+                     conn.execute(
+                         '''
+                         UPDATE compliance_findings
+@@ -386,6 +392,8 @@
+ 
+         target_device_ids = {d["id"] for d in device_rows}
+         for fingerprint, finding in existing_map.items():
++            if finding.get("status") == "resolved":
++                continue
+             if finding.get("device_id") not in target_device_ids:
+                 continue
+             if fingerprint in active_fingerprints:
+--- a/services/incident_ticket_service.py
++++ b/services/incident_ticket_service.py
+@@ -524,10 +524,15 @@
+             continue
+         try:
+             from api.change_orders.core import _require_change_order_access
+-
+-            _require_change_order_access(order, user, "view")
+-        except HTTPException:
+-            continue
++        except ImportError:
++            # sxdevops 只 vendoring 引擎，不包含上游 FastAPI 的 api/ 包。
++            # 租户与资源范围已在上面校验，这里跳过仅上游 API 层才有的补充检查。
++            _require_change_order_access = None
++        if _require_change_order_access is not None:
++            try:
++                _require_change_order_access(order, user, "view")
++            except HTTPException:
++                continue
+         targets = order.get("target_devices") if isinstance(order.get("target_devices"), list) else []
+         hidden_target = False
+         for target in targets:
+--- a/services/interface_collection_service.py
++++ b/services/interface_collection_service.py
+@@ -926,6 +926,14 @@
+                             existing["id"],
+                         ),
+                     )
++                    old_oper = str(existing.get("oper_status") or "")
++                    if complete_state and old_oper and old_oper != oper_stat:
++                        conn.execute(
++                            "INSERT INTO interface_status_history "
++                            "(interface_id, old_status, new_status, reason) "
++                            "VALUES (?, ?, ?, ?)",
++                            (existing["id"], old_oper, oper_stat, "SNMP status refresh"),
++                        )
+                     updated += 1
+             else:
+                 detected_type = infer_interface_type(raw_name)
+@@ -982,6 +990,12 @@
+                         mtu_value,
+                     ),
+                 )
++                conn.execute(
++                    "INSERT INTO interface_status_history "
++                    "(interface_id, old_status, new_status, reason) "
++                    "VALUES (?, ?, ?, ?)",
++                    (new_id, "None", oper_stat, "Interface discovered"),
++                )
+                 existing_by_key.setdefault(key, []).append({"id": new_id, "interface_name": raw_name})
+                 updated += 1
+ 
+--- a/services/librenms_runtime_client.py
++++ b/services/librenms_runtime_client.py
+@@ -540,6 +540,27 @@
+             for row in rows[:max(0, int(max_rows))]
+         ]
+ 
++    async def get_alerts(self, *, state: int = 1, max_rows: int = 1000) -> list[dict[str, Any]]:
++        """Read LibreNMS alert rows with a bounded, allowlisted projection."""
++        try:
++            selected_state = int(state)
++        except (TypeError, ValueError):
++            raise LibreNMSAPIError("invalid_alert_state") from None
++        if selected_state not in {0, 1, 2}:
++            raise LibreNMSAPIError("invalid_alert_state")
++        payload = await self._get_json(
++            "/api/v0/alerts", params={"state": selected_state}
++        )
++        rows = _records(payload, "alerts")
++        safe_fields = (
++            "id", "device_id", "rule_id", "state", "severity", "timestamp",
++            "name", "message", "rule", "device", "alerted", "open",
++        )
++        return [
++            {field: row[field] for field in safe_fields if field in row}
++            for row in rows[: max(0, int(max_rows))]
++        ]
++
+     async def get_device_ip_addresses(self, native_device_id: str) -> list[dict[str, Any]]:
+         """Read the documented IP address list for one native device."""
+         device_id = quote(str(native_device_id or "").strip(), safe="")
+--- a/services/monitoring_incident_service.py
++++ b/services/monitoring_incident_service.py
+@@ -133,22 +133,58 @@
+     return value if value in SEVERITY_RANK else "warning"
+ 
+ 
+-def incident_group_key(alert: dict[str, Any]) -> str:
++def _grouping_value(alert: dict[str, Any], dimension: str) -> str:
++    if dimension == "device":
++        return str(alert.get("device_id") or "").strip()
++    if dimension == "site":
++        return str(alert.get("site") or "").strip()
++    if dimension == "severity":
++        return _severity(alert)
++    return str(alert.get("dedupe_key") or alert.get("id") or "").strip()
++
++
++def incident_group_key(
++    alert: dict[str, Any],
++    policy: dict[str, Any] | None = None,
++) -> str:
+     """Return a deterministic grouping key for one active alert.
+ 
+     Connectivity failures from the same device are intentionally grouped so
+     Ping/SNMP/SSH failures do not create three operator-facing incidents.  All
+     other alert types retain their dedupe key to avoid merging unrelated
+     capacity or interface problems.
++
++    An operator-configured policy can group alerts by device, site, alert type,
++    and severity.  When the policy is disabled (``None``) the legacy behaviour
++    above is preserved, so grouping remains stable while rules are rolled out.
+     """
+     device_id = str(alert.get("device_id") or "").strip()
+     text = " ".join(
+         str(alert.get(field) or "").lower()
+         for field in ("dedupe_key", "source", "title", "message")
+     )
+-    if device_id and any(marker in text for marker in _REACHABILITY_MARKERS):
++    reachability = bool(device_id) and any(
++        marker in text for marker in _REACHABILITY_MARKERS
++    )
++    rules = policy if isinstance(policy, dict) else None
++    if not rules or not rules.get("enabled", True):
++        if reachability:
++            return f"device:{device_id}:reachability"
++        return f"alert:{str(alert.get('dedupe_key') or alert.get('id') or '').strip()}"
++    dimensions = [
++        str(value).strip().lower()
++        for value in rules.get("group_by") or []
++        if str(value).strip().lower() in {"device", "site", "alert_type", "severity"}
++    ]
++    if not dimensions:
++        dimensions = ["alert_type"]
++    if reachability and rules.get("reachability_merge", True):
+         return f"device:{device_id}:reachability"
+-    return f"alert:{str(alert.get('dedupe_key') or alert.get('id') or '').strip()}"
++    parts = [
++        f"{dimension}={_grouping_value(alert, dimension) or '-'}"
++        for dimension in dimensions
++    ]
++    return "policy:" + "|".join(parts)
+ 
+ 
+ def incident_id(group_key: str, first_seen_at: str) -> tuple[str, str]:
+@@ -183,6 +219,7 @@
+     conn,
+     *,
+     return_incidents: bool = True,
++    grouping_policy: dict[str, Any] | None = None,
+ ) -> list[dict[str, Any]] | None:
+     """Reconcile active alert events into the incident projection.
+ 
+@@ -194,7 +231,7 @@
+     now = utc_now_iso()
+     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+     for alert in _active_alerts(conn):
+-        groups[incident_group_key(alert)].append(alert)
++        groups[incident_group_key(alert, grouping_policy)].append(alert)
+ 
+     active_ids: list[str] = []
+     incident_rows: list[tuple[Any, ...]] = []
+@@ -380,11 +417,15 @@
+     return list_incidents(conn, status="all", sync=False)["items"]
+ 
+ 
+-def run_scheduled_incident_projection_sync() -> None:
++def run_scheduled_incident_projection_sync(
++    grouping_policy: dict[str, Any] | None = None,
++) -> None:
+     """Refresh incidents from the single-owner APScheduler job."""
+     conn = get_db_connection()
+     try:
+-        sync_incidents(conn, return_incidents=False)
++        sync_incidents(
++            conn, return_incidents=False, grouping_policy=grouping_policy,
++        )
+     except Exception:
+         conn.rollback()
+         raise
+@@ -405,9 +446,12 @@
+     site_ids: tuple[str, ...] | list[str] | None = None,
+     device_group_ids: tuple[str, ...] | list[str] | None = None,
+     sync: bool = False,
++    grouping_policy: dict[str, Any] | None = None,
+ ) -> dict[str, Any]:
+     if sync:
+-        sync_incidents(conn, return_incidents=False)
++        sync_incidents(
++            conn, return_incidents=False, grouping_policy=grouping_policy,
++        )
+     clauses: list[str] = []
+     params: list[Any] = []
+     status_value = (status or "active").lower()
+@@ -494,9 +538,17 @@
+     }
+ 
+ 
+-def get_incident(conn, incident_id_value: str, *, sync: bool = False) -> dict[str, Any] | None:
++def get_incident(
++    conn,
++    incident_id_value: str,
++    *,
++    sync: bool = False,
++    grouping_policy: dict[str, Any] | None = None,
++) -> dict[str, Any] | None:
+     if sync:
+-        sync_incidents(conn, return_incidents=False)
++        sync_incidents(
++            conn, return_incidents=False, grouping_policy=grouping_policy,
++        )
+     row = conn.execute(
+         """
+         SELECT i.*, d.hostname, d.ip_address
+--- a/services/notification_service.py
++++ b/services/notification_service.py
+@@ -22,6 +22,7 @@
+ import socket
+ import ssl
+ import threading
++import time
+ from datetime import datetime
+ from email.message import EmailMessage
+ from email.utils import formataddr
+@@ -35,25 +36,68 @@
+ 
+ _AUTOMATIC_NOTIFICATIONS_ENV = "NEXORA_AUTOMATIC_NOTIFICATIONS_ENABLED"
+ _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
++_DB_SWITCH_CACHE_TTL = 15.0
++_db_switch_cache: tuple[float, bool] | None = None
+ _email_rate_lock = threading.Lock()
+ _email_rate_history: dict[str, list[float]] = {}
+ 
+ 
++def _db_automatic_notifications_enabled() -> bool:
++    """Read the platform-level switch stored in system_settings.platform_settings."""
++
++    global _db_switch_cache
++    now = time.monotonic()
++    if _db_switch_cache and now - _db_switch_cache[0] < _DB_SWITCH_CACHE_TTL:
++        return _db_switch_cache[1]
++    allowed = True
++    try:
++        from netops.engine.database import get_db_connection
++
++        conn = get_db_connection()
++        try:
++            row = conn.execute(
++                "SELECT value FROM system_settings WHERE key = 'platform_settings'"
++            ).fetchone()
++            if row:
++                import json as _json
++
++                value = row[0] if isinstance(row, (list, tuple)) else row['value']
++                settings = _json.loads(value or '{}')
++                stored = settings.get('automatic_notifications_enabled') if isinstance(settings, dict) else None
++                if isinstance(stored, bool):
++                    allowed = stored
++        finally:
++            conn.close()
++    except Exception:  # noqa: BLE001
++        logger.debug('读取自动通知开关失败，按允许处理', exc_info=True)
++    _db_switch_cache = (now, allowed)
++    return allowed
++
++
++def refresh_automatic_notifications_cache() -> None:
++    global _db_switch_cache
++
++    _db_switch_cache = None
++
++
+ def automatic_notifications_enabled() -> bool:
+     """Return whether background/tenant notification dispatch is allowed.
+ 
+     Production keeps the historical default (enabled when the variable is not
+     set). The development launcher sets this variable to ``0`` so starting a
+     local service cannot replay existing alert state into real webhooks. An
+-    operator can explicitly opt in by setting it to a true value. Explicit
++    operator can explicitly opt in by setting it to a true value. When the
++    environment allows dispatch, the persisted platform switch
++    ``system_settings.platform_settings.automatic_notifications_enabled`` can
++    still turn it off (or back on) from the alert configuration page. Explicit
+     user-triggered webhook test functions call ``send_*`` directly and are not
+     silently disabled by this automatic-dispatch guard.
+     """
+ 
+     configured = os.environ.get(_AUTOMATIC_NOTIFICATIONS_ENV)
+-    if configured is None:
+-        return True
+-    return configured.strip().lower() in _TRUE_VALUES
++    if configured is not None and configured.strip().lower() not in _TRUE_VALUES:
++        return False
++    return _db_automatic_notifications_enabled()
+ 
+ # ── 级别映射 ──────────────────────────────────────────────
+ _SEVERITY_EMOJI = {
+--- a/services/scheduled_job_authorization.py
++++ b/services/scheduled_job_authorization.py
+@@ -414,12 +414,18 @@
+         from netops.engine.services.service_request_service import get_service_request_detail
+         get_service_request_detail(conn, normalized["ticket_id"], user)
+     if normalized.get("change_order_id"):
+-        from api.change_orders.core import _require_change_order_access
+         from netops.engine.services.change_order_service import get_change_order
++        from netops.engine.core.rbac import is_global_administrator
++        from netops.engine.core.tenant_policy import tenant_id_for_write
++
+         order = get_change_order(conn, normalized["change_order_id"])
+         if not order:
+             raise ValueError("关联变更单不存在")
+-        _require_change_order_access(order, user, "view")
++        if not is_global_administrator(user):
++            order_tenant = str(order.get("tenant_id") or "").strip()
++            user_tenant = str(tenant_id_for_write(user=user) or "").strip()
++            if order_tenant and user_tenant and order_tenant != user_tenant:
++                raise PermissionError("关联变更单不在当前租户范围内")
+ 
+ 
+ def create_authorization_grant(
+--- a/services/service_request_service.py
++++ b/services/service_request_service.py
+@@ -1531,14 +1531,20 @@
+ def _visible_change_order_summary(
+     conn, change_order_id: str, user: dict[str, Any], *, expected_tenant_id: str,
+ ) -> dict[str, Any] | None:
+-    from api.change_orders.core import _require_change_order_access
++    try:
++        from api.change_orders.core import _require_change_order_access
++    except ImportError:
++        # sxdevops 只 vendoring 引擎，不包含上游 FastAPI 的 api/ 包。
++        # 租户与资源范围由下方 enforce_resource_scope 校验。
++        _require_change_order_access = None
+     from netops.engine.services.change_order_service import get_change_order
+ 
+     order = get_change_order(conn, change_order_id)
+     if not order or str(order.get("tenant_id") or DEFAULT_TENANT_ID) != expected_tenant_id:
+         return None
+     try:
+-        _require_change_order_access(order, user, "view")
++        if _require_change_order_access is not None:
++            _require_change_order_access(order, user, "view")
+         enforce_resource_scope(user, "change_order", "view", tenant_id=expected_tenant_id)
+         targets = order.get("target_devices") if isinstance(order.get("target_devices"), list) else []
+         for target in targets:
+--- a/services/storage_service.py
++++ b/services/storage_service.py
+@@ -669,7 +669,7 @@
+     return StorageProviderConfig(
+         id=str(_row_value(row, "id", provider_id)),
+         name=str(_row_value(row, "name", "")),
+-        backend=str(_row_value(row, "backend", "s3") or "s3").strip().lower(),
++        backend=backend,
+         endpoint_url=str(_row_value(row, "endpoint_url", "") or ""),
+         bucket=str(_row_value(row, "bucket", "") or ""),
+         region=str(_row_value(row, "region", "us-east-1") or "us-east-1"),
+--- a/services/wan_circuit_service.py
++++ b/services/wan_circuit_service.py
+@@ -1722,7 +1722,52 @@
+         conn.close()
+ 
+ 
++def list_wan_circuit_sla_history(
++    link_id: str, *, tenant_id: str | None, page: int = 1, page_size: int = 20,
++) -> dict | None:
++    """Return versioned SLA policy changes, newest first, without exposing chunks."""
++    page = max(1, int(page or 1))
++    page_size = max(1, min(int(page_size or 20), 200))
++    conn = get_db_connection()
++    try:
++        link = _row_dict(conn.execute("SELECT id, tenant_id FROM wan_links WHERE id = ?", (link_id,)).fetchone())
++        if not link or (tenant_id and _text(link.get("tenant_id")) != tenant_id):
++            return None
++        total_row = _row_dict(conn.execute(
++            "SELECT COUNT(*) AS total FROM wan_link_sla_policy_history WHERE link_id = ?",
++            (link_id,),
++        ).fetchone())
++        rows = conn.execute(
++            """SELECT id, policy_version, policy_json, changed_by, created_at
++                 FROM wan_link_sla_policy_history
++                WHERE link_id = ?
++                ORDER BY created_at DESC, id DESC
++                LIMIT ? OFFSET ?""",
++            (link_id, page_size, (page - 1) * page_size),
++        ).fetchall()
++        items = [
++            {
++                "id": _text(row.get("id")),
++                "policy_version": int(row.get("policy_version") or 0),
++                "policy": _json_object(row.get("policy_json")),
++                "changed_by": _text(row.get("changed_by")),
++                "created_at": row.get("created_at"),
++            }
++            for row in (_row_dict(item) for item in rows)
++        ]
++        return {
++            "link_id": link_id,
++            "items": items,
++            "total": int((total_row or {}).get("total") or 0),
++            "page": page,
++            "page_size": page_size,
++        }
++    finally:
++        conn.close()
++
++
+ __all__ = [
+     "save_wan_circuit", "list_wan_circuits", "list_wan_link_options_scoped", "get_wan_circuit", "get_wan_circuit_sla",
+     "upsert_wan_circuit_sla_policy", "replace_wan_circuit_endpoints", "list_wan_circuit_endpoint_history", "archive_wan_circuit",
++    "list_wan_circuit_sla_history",
+ ]
+--- a/services/wan_p1_service.py
++++ b/services/wan_p1_service.py
+@@ -843,3 +843,52 @@
+         return next(group for group in list_wan_link_groups() if group["id"] == item_id)
+     finally:
+         conn.close()
++
++
++class WanLinkGroupInUseError(ValueError):
++    """Raised when a WAN link group still has member links."""
++
++
++def delete_wan_link_group(group_id: str, actor: dict[str, Any]) -> dict[str, Any]:
++    """Delete an empty WAN link group after tenant and resource-scope checks."""
++    item_id = str(group_id or "").strip()
++    conn = get_db_connection()
++    try:
++        group_row = conn.execute(
++            "SELECT id, group_name, site_id FROM wan_link_groups WHERE id = ?",
++            (item_id,),
++        ).fetchone()
++        if not group_row:
++            raise LookupError("WAN link group does not exist")
++        group = dict(group_row)
++        actor_tenant = str(actor.get("tenant_id") or "").strip()
++        actor_site_ids = _actor_site_ids(actor)
++        if actor_site_ids == ():
++            raise ValueError("No authorized WAN resource sites")
++        member_row = conn.execute(
++            "SELECT l.tenant_id, l.site_id FROM wan_link_group_members m JOIN wan_links l ON l.id = m.link_id WHERE m.group_id = ? ORDER BY m.link_id LIMIT 1",
++            (item_id,),
++        ).fetchone()
++        if member_row:
++            member = dict(member_row)
++            if actor_tenant and str(member.get("tenant_id") or "tenant-default") != actor_tenant:
++                raise ValueError("WAN link group belongs to another tenant")
++            if actor_site_ids is not None and str(member.get("site_id") or "") not in actor_site_ids:
++                raise ValueError("WAN link group is outside the allowed resource scope")
++            raise WanLinkGroupInUseError("WAN link group still has members")
++        group_site = str(group.get("site_id") or "")
++        if actor_tenant and group_site:
++            site_row = conn.execute("SELECT tenant_id FROM sites WHERE id = ?", (group_site,)).fetchone()
++            if site_row and str(dict(site_row).get("tenant_id") or "tenant-default") != actor_tenant:
++                raise ValueError("WAN link group belongs to another tenant")
++        if actor_site_ids is not None and group_site and group_site not in actor_site_ids:
++            raise ValueError("WAN link group is outside the allowed resource scope")
++        conn.execute("DELETE FROM wan_link_group_members WHERE group_id = ?", (item_id,))
++        conn.execute("DELETE FROM wan_link_groups WHERE id = ?", (item_id,))
++        conn.commit()
++        return {"id": item_id, "group_name": str(group.get("group_name") or ""), "deleted": True}
++    except Exception:
++        conn.rollback()
++        raise
++    finally:
++        conn.close()
+--- a/services/snmp_v3_aes_ext.py
++++ b/services/snmp_v3_aes_ext.py
+@@ -330,7 +330,7 @@
+             return
+         import puresnmp.plugins.priv as priv_mod
+         import puresnmp.util as puresnmp_util
+-        import netops.engine.puresnmp_plugins.security.usm as usm_mod
++        import puresnmp_plugins.security.usm as usm_mod
+ 
+         original_priv_create = priv_mod.create
+ 

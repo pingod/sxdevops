@@ -1,8 +1,8 @@
 {
   "source": "Release-netops (NEXORA)",
   "license": "Apache-2.0",
-  "commit": "c283b7089d86984eef40c1b5004ea8d163da0171",
-  "describe": "c283b708",
+  "commit": "599d416ab42639b777fbfabaffb8b6a4766badaa",
+  "describe": "599d416a",
   "vendored_packages": [
     "ai",
     "collectors",
@@ -32,8 +32,8 @@
     "database/migrations/"
   ],
   "files_copied": {
-    "services": 232,
-    "core": 23,
+    "services": 251,
+    "core": 24,
     "database": 10,
     "drivers": 8,
     "collectors": 5,
@@ -44,10 +44,10 @@
     "puresnmp_plugins": 5,
     "scripts": 7,
     "models": 2,
-    "ai": 115
+    "ai": 119
   },
-  "python_files": 435,
-  "import_lines_rewritten": 1477,
+  "python_files": 483,
+  "import_lines_rewritten": 1663,
   "patches": [
     "imports -> netops.engine.*",
     "api.playbooks.scenarios -> netops.engine.playbook_scenarios",
@@ -56,6 +56,8 @@
     "database/schema.py: PG 16-18 版本检查",
     "database/schema.py: NETOPS_SCHEMA_MANAGED 时跳过 init_db",
     "services/ip_locator_service.py: 移除 import 期 init_db 调用",
-    "services/storage_service.py: 本地 Provider 允许空凭据"
+    "services/storage_service.py: 本地 Provider 允许空凭据",
+    "database/migrations/m0348-m0370: 随引擎 vendored，由 Django 迁移 0033 执行",
+    "integrations/nexora/local-engine.patch: sxdevops 本地引擎补丁"
   ]
 }

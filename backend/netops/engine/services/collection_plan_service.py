@@ -232,9 +232,9 @@ def _default_plan(device: dict[str, Any]) -> dict[str, bool]:
     """Return the lightweight default plan used for ordinary device inventory.
 
     The default plan contains basic telemetry and interface facts. L3 roles
-    retain ARP, route-table, and BGP eligibility for explicit/manual NSOT
-    refreshes; background B-Loop protocol polling is separately disabled.
-    Other topology, L2 tables, and routing protocols remain opt-in.
+    retain ARP and route-table eligibility for NSOT refreshes and use SNMP
+    for BGP and BFD alert polling. Other topology and protocol collectors
+    remain opt-in.
     """
     if _is_server(device):
         return {
@@ -268,7 +268,7 @@ def _default_plan(device: dict[str, Any]) -> dict[str, bool]:
                 )
             )
             or (collector == "routes" and _role(device) in _ROUTE_TABLE_ROLES)
-            or (collector == "bgp" and _role(device) in _ROUTING_ROLES)
+            or (collector in {"bgp", "bfd"} and _role(device) in _ROUTING_ROLES)
         )
         for collector in COLLECTORS
     }
@@ -511,7 +511,7 @@ def collection_catalog() -> list[dict[str, Any]]:
         {"key": "eigrp", "name_zh": "EIGRP", "transport": "Cisco CISCO-EIGRP-MIB 优先；不支持时 CLI 回退", "default_interval": "5m when enabled"},
         {"key": "isis", "name_zh": "IS-IS", "transport": "SNMP 优先（CLI 回退）", "default_interval": "5m when enabled"},
         {"key": "rip", "name_zh": "RIP", "transport": "RIPv2-MIB 优先；不支持时 CLI 回退", "default_interval": "5m when enabled"},
-        {"key": "bfd", "name_zh": "BFD", "transport": "ssh", "default_interval": "5m"},
+        {"key": "bfd", "name_zh": "BFD", "transport": "SNMP 告警 / CLI 即时查询", "default_interval": "按设备角色"},
         {"key": "endpoint_location", "name_zh": "终端定位", "transport": "database", "default_interval": "5m"},
         {"key": "prefix_projection", "name_zh": "Prefix 投影", "transport": "database", "default_interval": "event"},
     ]
@@ -873,24 +873,27 @@ def apply_bulk_collection_plan(
             raise BulkSnapshotConflict("bulk preview is stale; create a new preview")
 
         target_template = template_id if operation == "apply" else "role_default"
-        stored_policy = json.dumps(
-            {"template": target_template, "collectors": {}},
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-        target_ids = [str(row["id"]) for row in rows if row.get("id")]
+        targets_by_optical_power: dict[bool | None, list[str]] = {}
+        for row in rows:
+            if not row.get("id"):
+                continue
+            optical_power = parse_collection_policy(row.get("collection_policy_json")).get("snmp_optical_power")
+            key = optical_power if isinstance(optical_power, bool) else None
+            targets_by_optical_power.setdefault(key, []).append(str(row["id"]))
         affected_count = 0
-        if target_ids:
-            # One parameterized PostgreSQL array update keeps large device-group
-            # operations within a single atomic statement/transaction.
+        for optical_power, target_ids in targets_by_optical_power.items():
+            policy = {"template": target_template, "collectors": {}}
+            if optical_power is not None:
+                policy["snmp_optical_power"] = optical_power
+            stored_policy = json.dumps(policy, ensure_ascii=False, separators=(",", ":"))
             result = conn.execute(
                 "UPDATE devices SET collection_policy_json = ? WHERE id = ANY(?)",
                 (stored_policy, target_ids),
             )
-            affected_count = int(result.rowcount)
-            if affected_count != len(target_ids):
+            if result.rowcount != len(target_ids):
                 conn.rollback()
                 raise BulkSnapshotConflict("bulk target changed; create a new preview")
+            affected_count += int(result.rowcount)
         conn.commit()
         return {
             "affected_count": affected_count,

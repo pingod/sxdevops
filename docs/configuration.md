@@ -85,6 +85,8 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `NETOPS_SNMP_EXPORTER_RELOAD_URL` | 可选，snmp-exporter 热加载地址（如 `http://snmp-exporter:9116/-/reload`）；留空时只发布运行目录并标记 `not_configured`，配置后下发/回滚会 POST 该地址，失败返回 503 且保持待加载状态 |
 | `PLAYBOOK_RAW_OUTPUT_RETENTION_DAYS` | Playbook 执行输出加密列的保留天数，默认 `30`，超期后自动清理 |
 | `NETOPS_LIBRENMS_ALLOWED_HOSTS` | LibreNMS 实例 Base URL 允许的主机白名单（逗号分隔，可带端口），默认沿用引擎的 `librenms,localhost,127.0.0.1`；为空时不覆盖引擎默认值 |
+| `NETWORK_SNMP_PER_DEVICE_CONCURRENCY` | 可选，引擎 SNMP 采集单设备并发数，默认 `4`；不设置时使用引擎默认值 |
+| `NETWORK_PROBE_PER_DEVICE_CONCURRENCY` | 可选，引擎探测单设备并发数，默认 `4`；不设置时使用引擎默认值 |
 | `GUACAMOLE_JSON_SECRET_KEY` | Guacamole 网关的 JSON 鉴权密钥，必须为 32 位十六进制（16 字节）；`start.sh` / `start.ps1` 首次启动会生成并写入 `.env`，已有部署需补齐；未配置时远程桌面接口返回「网关不可用」，不建立隧道 |
 | `GUACAMOLE_BASE_URL` | Guacamole 服务地址，默认 `http://guacamole:8080/guacamole`（Compose 内置网关）；只允许 `http/https`，不能包含账号、查询串或片段 |
 | `GUACAMOLE_RECORDING_DIR` | 后端可见的远程桌面录像目录，Compose 中为 `/app/backend/remote_desktop_recordings`，挂载与 guacd 共享的 `netops_remote_desktop_recordings` 卷；本地源码运行时默认 `NETOPS_SPOOL_ROOT/remote_desktop_recordings` |
